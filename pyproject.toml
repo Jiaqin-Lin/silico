@@ -1,0 +1,8 @@
+[project]
+name = "reuben-agent"
+version = "0.1.0"
+requires-python = ">=3.13"
+dependencies = [
+    "litellm>=1.109.1",
+    "python-dotenv>=1.2.4",
+]
