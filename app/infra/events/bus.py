@@ -50,14 +50,14 @@ class RunEvents:
         self.session_id = session_id
         self.run_id = run_id
 
-    async def emit(self, event_type: EventType, **data: object) -> Event:
+    async def emit(self, event_type: EventType, **payload: object) -> Event:
         self._seq += 1
         event = Event(
             type=event_type,
             session_id=self.session_id,
             run_id=self.run_id,
             seq=self._seq,
-            data=dict(data),
+            payload=dict(payload),
         )
         await self._bus.publish(event)
         return event

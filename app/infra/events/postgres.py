@@ -3,33 +3,21 @@ from __future__ import annotations
 import asyncio
 import contextlib
 import itertools
-import json
 import logging
 from collections import deque
 from collections.abc import Collection
 
-from psycopg.types.json import Jsonb
-
 from app.infra.db import Database
 
+from . import mapper
 from .bus import EventBus
 from .types import Event, EventType
 
 logger = logging.getLogger(__name__)
 
-_INSERT_SQL = """
-insert into run_event (id, session_id, run_id, seq, type, payload, created_at)
-values (%s, %s, %s, %s, %s, %s, %s)
-on conflict (id) do nothing
-"""
-
 _TERMINAL: frozenset[EventType] = frozenset(
     {"run_finished", "run_failed", "run_cancelled"}
 )
-
-
-def _dumps(value: object) -> str:
-    return json.dumps(value, ensure_ascii=False, default=str)
 
 
 class PostgresEventSink:
@@ -121,24 +109,9 @@ class PostgresEventSink:
 
     async def _write(self, batch: list[Event]) -> bool:
         """True when the rows landed. The caller dequeues either way."""
-        rows = [
-            (
-                event.id,
-                event.session_id,
-                event.run_id,
-                event.seq,
-                event.type,
-                Jsonb(event.data, dumps=_dumps),
-                event.timestamp,
-            )
-            for event in batch
-        ]
         try:
-            async with (
-                self._db.connection() as connection,
-                connection.cursor() as cursor,
-            ):
-                await cursor.executemany(_INSERT_SQL, rows)
+            async with self._db.connection() as connection:
+                await mapper.insert_events(connection, batch)
         except Exception:
             logger.exception(
                 "dropping %d events: the database refused the write", len(batch)

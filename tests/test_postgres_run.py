@@ -13,7 +13,7 @@ from app.agent import Conversation
 from app.agent.loop import AgentLoop
 from app.core.messages import TextContent, ThinkingContent, ToolCallContent
 from app.infra.db import Database
-from app.infra.events import EventBus
+from app.infra.events import Event, EventBus, mapper
 from app.infra.events.postgres import PostgresEventSink
 from app.infra.session import PostgresSessionStore
 from tests.checks import assert_no_question_below_a_question
@@ -21,13 +21,9 @@ from tests.fakes import FakeLLM, assistant, make_profile, make_registry
 from tests.pg import postgres
 
 
-async def run_events(database: Database, run_id: str) -> list[dict[str, Any]]:
+async def run_events(database: Database, run_id: str) -> list[Event]:
     async with database.connection() as connection:
-        cursor = await connection.execute(
-            "select seq, type, payload from run_event where run_id = %s order by seq",
-            (run_id,),
-        )
-        return list(await cursor.fetchall())
+        return await mapper.select_run(connection, run_id)
 
 
 def test_a_run_lands_in_the_transcript_and_the_trace() -> None:
@@ -82,31 +78,31 @@ def test_a_run_lands_in_the_transcript_and_the_trace() -> None:
 
             # The trace says how it got there, and points into the transcript.
             events = await run_events(database, result.run_id)
-            assert events[0]["type"] == "run_started"
-            assert events[-1]["type"] == "run_finished"
-            assert [event["seq"] for event in events] == list(range(1, len(events) + 1))
+            assert events[0].type == "run_started"
+            assert events[-1].type == "run_finished"
+            assert [event.seq for event in events] == list(range(1, len(events) + 1))
 
             stored_ids = {entry.id for entry in entries}
             announced = [
                 event
                 for event in events
-                if event["type"] in {"message_end", "tool_finished"}
+                if event.type in {"message_end", "tool_finished"}
             ]
             # Two answers and the question announce a stored message; the tool
             # result announces itself through tool_finished.
             assert len(announced) == 4
             for event in announced:
-                assert event["payload"]["message_id"] in stored_ids
+                assert event.payload["message_id"] in stored_ids
 
             tool_finished = next(
-                event for event in events if event["type"] == "tool_finished"
+                event for event in events if event.type == "tool_finished"
             )
-            assert tool_finished["payload"]["content"] == "echo: hi"
-            assert tool_finished["payload"]["is_error"] is False
-            assert tool_finished["payload"]["duration_ms"] >= 0
+            assert tool_finished.payload["content"] == "echo: hi"
+            assert tool_finished.payload["is_error"] is False
+            assert tool_finished.payload["duration_ms"] >= 0
 
-            assert events[0]["payload"]["request"]["model"] == "fake-model"
-            assert events[0]["payload"]["request"]["tools"] == ["echo"]
+            assert events[0].payload["request"]["model"] == "fake-model"
+            assert events[0].payload["request"]["tools"] == ["echo"]
 
             await sink.close()
 
@@ -221,7 +217,7 @@ def test_a_fork_below_an_answer_writes_a_second_path() -> None:
             # The run recorded where it started, so a trace can show the fork.
             await sink.flush()
             started = (await run_events(database, result.run_id))[0]
-            assert started["payload"]["current_entry_id"] == answer
+            assert started.payload["current_entry_id"] == answer
 
             await assert_no_question_below_a_question(store, "s1")
 

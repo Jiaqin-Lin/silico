@@ -34,6 +34,7 @@ from app.core.messages import (
     ToolCallContent,
 )
 from app.infra.db import Database
+from app.infra.events import Event, mapper
 from app.infra.session import Entry, SessionStore
 from app.infra.tools import ToolContext, ToolRegistry, tool
 
@@ -312,48 +313,48 @@ def print_context(label: str, messages: list[Message]) -> None:
     print()
 
 
-def print_runs(first_run: str, last_run: str, events: list[dict[str, Any]]) -> None:
+def print_runs(first_run: str, last_run: str, events: list[Event]) -> None:
     for label, run_id in (("first", first_run), ("last", last_run)):
-        rows = [event for event in events if event["run_id"] == run_id]
+        rows = [event for event in events if event.run_id == run_id]
         print(f"the {label} run: {len(rows)} events, {_ms(rows)} ms")
         for event in rows:
-            print(f"  {event['seq']:>3} {event['type']:<15} {detail(event)}")
+            print(f"  {event.seq:>3} {event.type:<15} {detail(event)}")
         print()
 
 
-def detail(event: dict[str, Any]) -> str:
-    payload = event["payload"]
-    if event["type"] == "run_started":
+def detail(event: Event) -> str:
+    payload = event.payload
+    if event.type == "run_started":
         request = payload["request"]
         start = payload["current_entry_id"]
         return (
             f"model={request['model']} tools={request['tools']} "
             f"from={short(start) if start else '(new session)'}"
         )
-    if event["type"] in {"message_start", "message_end"}:
+    if event.type in {"message_start", "message_end"}:
         return f"step={payload['step']} entry={short(payload['message_id'])}"
-    if event["type"] == "message_delta":
+    if event.type == "message_delta":
         return f"{payload['kind']}: {payload['delta']!r}"
-    if event["type"] == "tool_started":
+    if event.type == "tool_started":
         return f"{payload['tool_name']}({payload['arguments']})"
-    if event["type"] == "tool_finished":
+    if event.type == "tool_finished":
         return (
             f"{payload['tool_name']} -> {payload['content']!r} "
             f"in {payload['duration_ms']:.1f} ms"
         )
-    if event["type"] == "turn_end":
+    if event.type == "turn_end":
         return f"step={payload['step']} stop_reason={payload['stop_reason']}"
-    if event["type"] == "run_finished":
+    if event.type == "run_finished":
         return f"{payload['stop_reason']}, {payload['steps']} steps"
-    if event["type"] == "run_failed":
+    if event.type == "run_failed":
         return payload["error_message"]
-    if event["type"] == "run_cancelled":
+    if event.type == "run_cancelled":
         return f"cancelled after {payload['steps']} steps, {payload['output']!r}"
     return ""
 
 
 def _ms(rows: list[dict[str, Any]]) -> str:
-    last = rows[-1]["payload"] if rows else {}
+    last = rows[-1].payload if rows else {}
     value = last.get("duration_ms")
     return f"{value:.1f}" if isinstance(value, (int, float)) else "?"
 
@@ -372,14 +373,9 @@ def print_queries(session_id: str) -> None:
     )
 
 
-async def _events(database: Database, session_id: str) -> list[dict[str, Any]]:
+async def _events(database: Database, session_id: str) -> list[Event]:
     async with database.connection() as connection:
-        cursor = await connection.execute(
-            "select run_id, seq, type, payload from run_event "
-            "where session_id = %s order by created_at, seq",
-            (session_id,),
-        )
-        return list(await cursor.fetchall())
+        return await mapper.select_session(connection, session_id)
 
 
 if __name__ == "__main__":

@@ -11,6 +11,7 @@ import asyncio
 
 from app.bootstrap import Runtime, build_runtime
 from app.core.messages import Delta, TextContent
+from app.infra.events import mapper
 from tests.fakes import (
     StreamingFakeLLM,
     assistant,
@@ -22,11 +23,7 @@ from tests.pg import TEST_DSN, empty_database
 
 async def event_types(runtime: Runtime, run_id: str) -> list[str]:
     async with runtime.database.connection() as connection:
-        cursor = await connection.execute(
-            "select type from run_event where run_id = %s order by seq",
-            (run_id,),
-        )
-        return [row["type"] for row in await cursor.fetchall()]
+        return [event.type for event in await mapper.select_run(connection, run_id)]
 
 
 def test_a_runtime_answers_and_writes_both_records() -> None:

@@ -28,7 +28,7 @@ class Event:
     session_id: str
     run_id: str
     seq: int
-    data: dict[str, Any] = field(default_factory=dict)
+    payload: dict[str, Any] = field(default_factory=dict)
     id: str = field(default_factory=new_id)
     timestamp: datetime = field(default_factory=lambda: datetime.now(UTC))
 

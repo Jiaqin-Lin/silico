@@ -91,14 +91,16 @@ def test_plain_answer_completes() -> None:
         assert [event.seq for event in events] == list(range(1, len(events) + 1))
 
         # The run records what it asked for, not just what came back.
-        request = events[0].data["request"]
+        request = events[0].payload["request"]
         assert request["system_prompt"] == "You are a test agent."
         assert request["tools"] == []
 
         # A message_end names an entry that is really stored.
         entries = await store.path("s1")
         assert [entry.id for entry in entries] == [
-            event.data["message_id"] for event in events if event.type == "message_end"
+            event.payload["message_id"]
+            for event in events
+            if event.type == "message_end"
         ]
         assert [entry.message.role for entry in entries] == ["user", "assistant"]
 
@@ -141,7 +143,7 @@ def test_streaming_answer_emits_deltas_between_start_and_end() -> None:
         assert types[first_delta - 1] == "message_start"
         assert types[last_delta + 1] == "message_end"
 
-        deltas = [event.data for event in events if event.type == "message_delta"]
+        deltas = [event.payload for event in events if event.type == "message_delta"]
         assert [delta["kind"] for delta in deltas] == [
             "thinking",
             "thinking",
@@ -151,8 +153,8 @@ def test_streaming_answer_emits_deltas_between_start_and_end() -> None:
         assert "".join(delta["delta"] for delta in deltas) == "let me thinkhi"
 
         # The started message is empty; the ended one is complete.
-        started = events[types.index("message_start", 3)].data["message"]
-        ended = events[types.index("message_end", 3)].data["message"]
+        started = events[types.index("message_start", 3)].payload["message"]
+        ended = events[types.index("message_end", 3)].payload["message"]
         assert started["content"] == []
         assert [block["type"] for block in ended["content"]] == ["thinking", "text"]
         assert ended["content"][0]["thinking"] == "let me think"
@@ -213,15 +215,15 @@ def test_tool_call_runs_and_feeds_result_back() -> None:
         assert types.count("tool_finished") == 1
         assert types.index("tool_started") < types.index("tool_finished")
         tool_finished = next(event for event in events if event.type == "tool_finished")
-        assert tool_finished.data["is_error"] is False
-        assert tool_finished.data["content"] == "echo: hi"
+        assert tool_finished.payload["is_error"] is False
+        assert tool_finished.payload["content"] == "echo: hi"
 
         # The tool result is stored before it is announced, and the event points
         # at the entry, not at a copy of the content.
         entries = await store.path("s1")
-        assert tool_finished.data["message_id"] in [entry.id for entry in entries]
-        assert tool_finished.data["tool_call_id"] == "c1"
-        assert tool_finished.data["step"] == 1
+        assert tool_finished.payload["message_id"] in [entry.id for entry in entries]
+        assert tool_finished.payload["tool_call_id"] == "c1"
+        assert tool_finished.payload["step"] == 1
 
     asyncio.run(scenario())
 
@@ -318,8 +320,8 @@ def test_model_error_fails_the_run() -> None:
         assert result.stop_reason == "error"
         assert result.error_message == "provider exploded"
         assert events[-1].type == "run_failed"
-        assert events[-1].data["error_message"] == "provider exploded"
-        assert events[-1].data["error"] is None
+        assert events[-1].payload["error_message"] == "provider exploded"
+        assert events[-1].payload["error"] is None
 
         # The failed assistant message is still stored for inspection.
         stored = await store.messages("s1")
@@ -365,7 +367,7 @@ def test_truncated_reply_does_not_execute_tool_calls() -> None:
         # The call that was skipped is still announced as finished, with the
         # reason the model will see.
         tool_finished = next(event for event in events if event.type == "tool_finished")
-        assert tool_finished.data["is_error"] is True
+        assert tool_finished.payload["is_error"] is True
 
     asyncio.run(scenario())
 
@@ -450,15 +452,15 @@ def test_cancellation_emits_terminal_event_and_propagates() -> None:
             await task
 
         assert events[-1].type == "run_cancelled"
-        assert events[-1].data["steps"] == 1
-        assert events[-1].data["output"] == ""
-        assert events[-1].data["usage"]["total_tokens"] == 0
-        assert events[-1].data["duration_ms"] > 0
+        assert events[-1].payload["steps"] == 1
+        assert events[-1].payload["output"] == ""
+        assert events[-1].payload["usage"]["total_tokens"] == 0
+        assert events[-1].payload["duration_ms"] > 0
 
         # The answer that started is closed and stored, empty, so the session
         # does not end on a question nobody answered.
         assert events[-2].type == "message_end"
-        assert events[-2].data["message"]["stop_reason"] == "aborted"
+        assert events[-2].payload["message"]["stop_reason"] == "aborted"
 
         stored = await store.messages("s1")
         assert [message.role for message in stored] == ["user", "assistant"]
@@ -516,7 +518,7 @@ def test_cancellation_keeps_the_part_of_the_answer_that_arrived() -> None:
         assert stored[-1].text == "Let me check the clock."
         assert stored[-1].thinking == "I have a tool"
         assert is_aborted(stored[-1])
-        assert events[-1].data["output"] == "Let me check the clock."
+        assert events[-1].payload["output"] == "Let me check the clock."
 
     asyncio.run(scenario())
 
@@ -627,8 +629,8 @@ def test_failed_run_keeps_the_provider_detail() -> None:
         assert result.error_message == "RateLimitError: slow down"
         failed = events[-1]
         assert failed.type == "run_failed"
-        assert failed.data["error"]["status_code"] == 429
-        assert failed.data["error"]["body"] == '{"error": "rate"}'
+        assert failed.payload["error"]["status_code"] == 429
+        assert failed.payload["error"]["body"] == '{"error": "rate"}'
 
         # The transcript explains the gap too, without the trace.
         stored = await store.messages("s1")
