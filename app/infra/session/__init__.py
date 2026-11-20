@@ -1,4 +1,3 @@
-from .memory import InMemorySessionStore
 from .postgres import PostgresSessionStore
 from .protocol import SessionStore
 from .types import (
@@ -13,7 +12,6 @@ from .types import (
 __all__ = [
     "Entry",
     "EntryKind",
-    "InMemorySessionStore",
     "PostgresSessionStore",
     "SessionError",
     "SessionRecord",

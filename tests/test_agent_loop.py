@@ -16,11 +16,11 @@ from app.core.messages import (
     is_aborted,
 )
 from app.infra.events import Event
-from app.infra.session import InMemorySessionStore
 from app.infra.tools import ToolRegistry
 from tests.checks import assert_no_question_below_a_question
 from tests.fakes import (
     FakeLLM,
+    InMemorySessionStore,
     StreamingFakeLLM,
     assistant,
     make_bus,

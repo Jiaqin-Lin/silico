@@ -25,8 +25,7 @@ app/
     llm/          the LiteLLM adapter
     session/      the transcript
       protocol.py   what a store promises: the only type `agent/` sees
-      memory.py     an implementation for tests
-      postgres.py   the real one
+      postgres.py   the implementation
       mapper.py     every statement, and the row shape it returns
     events/       the trace
       protocol.py   what an event store promises
@@ -36,7 +35,8 @@ app/
     tools/        the tool framework: decorator, registry, base types
   config.py     environment settings, read in one place
   bootstrap.py  the composition root: build everything once
-tests/          unit tests plus Postgres integration tests
+tests/          unit tests, Postgres integration tests, and the doubles
+                they share (a scripted model, a dict-backed store)
 scripts/        the demo
 ```
 

@@ -20,12 +20,12 @@ from app.core.messages import (
     UserMessage,
 )
 from app.infra.session import (
-    InMemorySessionStore,
     PostgresSessionStore,
     SessionStore,
     UnknownEntry,
     UnknownSession,
 )
+from tests.fakes import InMemorySessionStore
 from tests.pg import postgres
 
 Scene = Callable[[SessionStore], Awaitable[None]]
