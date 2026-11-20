@@ -58,7 +58,7 @@ class Conversation:
         profile: AgentProfile,
     ) -> RunResult:
         with self._exclusive(session_id):
-            entry = await self._store.entry(session_id, from_entry_id)
+            entry = await self._store.get_entry(session_id, from_entry_id)
             if entry.kind != "assistant":
                 raise CannotFork(
                     f"entry {entry.id} is a {entry.kind} message; a fork starts below "
@@ -69,7 +69,7 @@ class Conversation:
                     f"entry {entry.id} is a tool call, not a finished answer; wait for "
                     "the answer it leads to and fork there"
                 )
-            await self._store.branch(session_id, from_entry_id)
+            await self._store.move_to(session_id, from_entry_id)
             return await self._loop.run(
                 session_id=session_id,
                 user_input=text,

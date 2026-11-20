@@ -81,7 +81,7 @@ def test_append_chains_and_moves_the_current_entry(backend: str) -> None:
         second = await store.append("s1", [answer("hello")], ids=["a1"])
         assert second[0].parent_id == "u1"
         assert (await store.get("s1")).current_entry_id == "a1"
-        assert (await store.entry("s1", "a1")).kind == "assistant"
+        assert (await store.get_entry("s1", "a1")).kind == "assistant"
 
         # Several messages in one call are chained in the order given.
         both = await store.append("s1", [user("one"), user("two")], ids=["u2", "u3"])
@@ -91,7 +91,7 @@ def test_append_chains_and_moves_the_current_entry(backend: str) -> None:
         ]
         assert (await store.get("s1")).current_entry_id == "u3"
 
-        assert [message.role for message in await store.load("s1")] == [
+        assert [message.role for message in await store.messages("s1")] == [
             "user",
             "assistant",
             "user",
@@ -108,16 +108,16 @@ def test_branch_keeps_the_path_it_leaves(backend: str) -> None:
         await store.append("s1", [user()], ids=["u1"])
         await store.append("s1", [answer("first")], ids=["a1"])
 
-        await store.branch("s1", "u1")
+        await store.move_to("s1", "u1")
         assert (await store.get("s1")).current_entry_id == "u1"
 
         await store.append("s1", [answer("second")], ids=["a2"])
-        path = await store.load("s1")
+        path = await store.messages("s1")
         assert [message.role for message in path] == ["user", "assistant"]
         assert path[-1].text == "second"
 
         # The answer that was left behind is still there, reachable by id.
-        assert [entry.id for entry in await store.entries("s1", up_to="a1")] == [
+        assert [entry.id for entry in await store.path("s1", up_to="a1")] == [
             "u1",
             "a1",
         ]
@@ -134,7 +134,7 @@ def test_appending_an_existing_id_changes_nothing(backend: str) -> None:
 
         again = await store.append("s1", [user()], ids=["u1"])
         assert again == []
-        assert len(await store.entries("s1")) == 1
+        assert len(await store.path("s1")) == 1
 
         # A later message still grows from the entry that is really there.
         second = await store.append("s1", [answer("ok")], ids=["a1"])
@@ -153,7 +153,7 @@ def test_retrying_an_old_batch_does_not_move_the_current_entry(backend: str) -> 
 
         assert await store.append("s1", [user("one")], ids=["u1"]) == []
         assert (await store.get("s1")).current_entry_id == "u2"
-        assert [entry.id for entry in await store.entries("s1")] == [
+        assert [entry.id for entry in await store.path("s1")] == [
             "u1",
             "a1",
             "u2",
@@ -187,13 +187,13 @@ def test_ids_that_do_not_belong_are_refused(backend: str) -> None:
         with pytest.raises(UnknownEntry):
             await store.append("s1", [user()], ids=["u2"], parent_id="missing")
         with pytest.raises(UnknownEntry):
-            await store.branch("s1", "missing")
+            await store.move_to("s1", "missing")
         with pytest.raises(UnknownEntry):
-            await store.entries("s1", up_to="missing")
+            await store.path("s1", up_to="missing")
         with pytest.raises(UnknownEntry):
-            await store.entry("s1", "missing")
+            await store.get_entry("s1", "missing")
         with pytest.raises(UnknownSession):
-            await store.entry("nope", "u1")
+            await store.get_entry("nope", "u1")
         with pytest.raises(ValueError):
             await store.append("s1", [user()], ids=["only-one", "for-two"])
 
@@ -215,7 +215,7 @@ def test_stored_message_keeps_what_the_model_said(backend: str) -> None:
         )
         await store.append("s1", [message], ids=["a1"])
 
-        stored = (await store.load("s1"))[0]
+        stored = (await store.messages("s1"))[0]
         assert stored == message
         assert stored.thinking == "weigh the options"
         assert stored.tool_calls[0].arguments == {"text": "hi"}
@@ -232,7 +232,7 @@ def test_delete_removes_the_whole_tree(backend: str) -> None:
 
         assert await store.get("s1") is None
         with pytest.raises(UnknownSession):
-            await store.entries("s1")
+            await store.path("s1")
 
     run(backend, scene)
 

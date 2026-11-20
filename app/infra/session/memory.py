@@ -1,57 +1,21 @@
+"""The transcript in a dict, for tests that do not need a database.
+
+It is the second implementation of `protocol.SessionStore`, so the rules live
+here in their plainest form: a pointer, a parent link, and the checks that keep
+a caller from stepping outside one session. `tests/test_session_store.py` runs
+the same assertions against this and against Postgres.
+"""
+
 from __future__ import annotations
 
 from collections.abc import Sequence
 from dataclasses import replace
 from datetime import UTC, datetime
-from typing import Protocol
 
 from app.core.ids import new_id
 from app.core.messages import Message
 
 from .types import Entry, SessionRecord, UnknownEntry, UnknownSession
-
-
-class SessionStore(Protocol):
-    async def ensure(
-        self, session_id: str, *, agent: str, model: str | None = None
-    ) -> SessionRecord:
-        pass
-
-    async def get(self, session_id: str) -> SessionRecord | None:
-        pass
-
-    async def append(
-        self,
-        session_id: str,
-        messages: Sequence[Message],
-        *,
-        ids: Sequence[str] | None = None,
-        parent_id: str | None = None,
-    ) -> list[Entry]:
-        pass
-
-    async def entries(
-        self, session_id: str, *, up_to: str | None = None
-    ) -> list[Entry]:
-        pass
-
-    async def entry(self, session_id: str, entry_id: str) -> Entry:
-        pass
-
-    async def tree(self, session_id: str) -> list[Entry]:
-        pass
-
-    async def load(self, session_id: str, *, up_to: str | None = None) -> list[Message]:
-        pass
-
-    async def branch(self, session_id: str, entry_id: str | None) -> None:
-        pass
-
-    async def list(self, *, limit: int = 50) -> list[SessionRecord]:
-        pass
-
-    async def delete(self, session_id: str) -> None:
-        pass
 
 
 class InMemorySessionStore:
@@ -115,9 +79,7 @@ class InMemorySessionStore:
             )
         return added
 
-    async def entries(
-        self, session_id: str, *, up_to: str | None = None
-    ) -> list[Entry]:
+    async def path(self, session_id: str, *, up_to: str | None = None) -> list[Entry]:
         record = self._require(session_id)
         cursor = record.current_entry_id if up_to is None else up_to
         path: list[Entry] = []
@@ -134,20 +96,22 @@ class InMemorySessionStore:
         path.reverse()
         return path
 
-    async def load(self, session_id: str, *, up_to: str | None = None) -> list[Message]:
-        return [entry.message for entry in await self.entries(session_id, up_to=up_to)]
+    async def messages(
+        self, session_id: str, *, up_to: str | None = None
+    ) -> list[Message]:
+        return [entry.message for entry in await self.path(session_id, up_to=up_to)]
 
-    async def entry(self, session_id: str, entry_id: str) -> Entry:
+    async def get_entry(self, session_id: str, entry_id: str) -> Entry:
         self._require(session_id)
         return self._require_entry(session_id, entry_id)
 
-    async def tree(self, session_id: str) -> list[Entry]:
+    async def all_entries(self, session_id: str) -> list[Entry]:
         self._require(session_id)
         return [
             entry for entry in self._entries.values() if entry.session_id == session_id
         ]
 
-    async def branch(self, session_id: str, entry_id: str | None) -> None:
+    async def move_to(self, session_id: str, entry_id: str | None) -> None:
         record = self._require(session_id)
         if entry_id is not None:
             self._require_entry(session_id, entry_id)
@@ -184,3 +148,6 @@ class InMemorySessionStore:
         if entry is None or entry.session_id != session_id:
             raise UnknownEntry(f"entry {entry_id} is not in session {session_id}")
         return entry
+
+
+__all__ = ["InMemorySessionStore"]

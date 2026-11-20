@@ -85,34 +85,34 @@ class PostgresSessionStore:
                 await mapper.set_current_entry(conn, session_id, parent)
         return added
 
-    async def entries(
-        self, session_id: str, *, up_to: str | None = None
-    ) -> list[Entry]:
+    async def path(self, session_id: str, *, up_to: str | None = None) -> list[Entry]:
         """The path the model reads: root first, ending at the current entry."""
         async with self._session(session_id) as (conn, record):
             cursor_id = record.current_entry_id if up_to is None else up_to
             if cursor_id is None:
                 return []
-            path = await mapper.select_path(conn, session_id, cursor_id)
-        if not path:
+            entries = await mapper.select_path(conn, session_id, cursor_id)
+        if not entries:
             raise UnknownEntry(f"entry {cursor_id} is not in session {session_id}")
-        return path
+        return entries
 
-    async def load(self, session_id: str, *, up_to: str | None = None) -> list[Message]:
-        """`entries()` with the tree structure dropped, for a prompt."""
-        return [entry.message for entry in await self.entries(session_id, up_to=up_to)]
+    async def messages(
+        self, session_id: str, *, up_to: str | None = None
+    ) -> list[Message]:
+        """`path()` with the tree structure dropped, for a prompt."""
+        return [entry.message for entry in await self.path(session_id, up_to=up_to)]
 
-    async def entry(self, session_id: str, entry_id: str) -> Entry:
+    async def get_entry(self, session_id: str, entry_id: str) -> Entry:
         """One entry, and only if it belongs to this session."""
         async with self._session(session_id) as (conn, _):
             return await self._require_entry(conn, session_id, entry_id)
 
-    async def tree(self, session_id: str) -> list[Entry]:
+    async def all_entries(self, session_id: str) -> list[Entry]:
         """Every entry in the session, oldest first, all branches included."""
         async with self._session(session_id) as (conn, _):
             return await mapper.select_entries(conn, session_id)
 
-    async def branch(self, session_id: str, entry_id: str | None) -> None:
+    async def move_to(self, session_id: str, entry_id: str | None) -> None:
         """Move the pointer, so the next message hangs off `entry_id`."""
         async with self._session(session_id) as (conn, _):
             if entry_id is not None:

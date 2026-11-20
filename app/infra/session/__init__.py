@@ -1,5 +1,6 @@
+from .memory import InMemorySessionStore
 from .postgres import PostgresSessionStore
-from .store import InMemorySessionStore, SessionStore
+from .protocol import SessionStore
 from .types import (
     Entry,
     EntryKind,

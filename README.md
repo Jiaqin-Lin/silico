@@ -23,7 +23,11 @@ app/
     db.py         one connection pool + the migration runner
     migrations/   numbered SQL, applied once and recorded
     llm/          the LiteLLM adapter
-    session/      the transcript: protocol, in-memory store, Postgres store
+    session/      the transcript
+      protocol.py   what a store promises: the only type `agent/` sees
+      memory.py     an implementation for tests
+      postgres.py   the real one
+      mapper.py     every statement, and the row shape it returns
     events/       the trace: event types, in-process bus, Postgres sink
     tools/        the tool framework: decorator, registry, base types
   config.py     environment settings, read in one place

@@ -187,7 +187,7 @@ async def main() -> None:
         # Every question below hangs off the same answer. The first `fork` lands
         # where the conversation already is; the second and third are what turn
         # that one continuation into three separate paths.
-        answer = (await store.entries(session_id))[-1].id
+        answer = (await store.path(session_id))[-1].id
         runs = [first.run_id]
         last_context: list[Message] = []
         for text, _ in PATHS:
@@ -204,7 +204,7 @@ async def main() -> None:
             last_context = model.requests[start]
 
         await runtime.sink.flush()
-        tree = await store.tree(session_id)
+        tree = await store.all_entries(session_id)
         current = (await store.get(session_id)).current_entry_id
         events = await _events(runtime.database, session_id)
 
@@ -226,13 +226,13 @@ async def print_paths(
     current: str | None,
 ) -> None:
     """Write each path out. The shared part is printed once, then the tails."""
-    tree = await store.tree(session_id)
+    tree = await store.all_entries(session_id)
     parents = {entry.parent_id for entry in tree if entry.parent_id}
     leaves = [entry for entry in tree if entry.id not in parents]
 
     paths: list[list[Entry]] = []
     for leaf in leaves:
-        paths.append(await store.entries(session_id, up_to=leaf.id))
+        paths.append(await store.path(session_id, up_to=leaf.id))
 
     shared = 0
     while (

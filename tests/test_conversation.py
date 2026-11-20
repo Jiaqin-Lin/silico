@@ -103,7 +103,7 @@ def test_say_extends_the_path_it_is_on() -> None:
         await conversation.say(session_id="s1", text="first", profile=profile)
         await conversation.say(session_id="s1", text="second", profile=profile)
 
-        path = await store.entries("s1")
+        path = await store.path("s1")
         assert [entry.kind for entry in path] == [
             "user",
             "assistant",
@@ -129,9 +129,9 @@ def test_fork_puts_the_new_question_beside_the_path_it_leaves() -> None:
         profile = make_profile(tools=())
 
         await conversation.say(session_id="s1", text="the question", profile=profile)
-        answer = (await store.entries("s1"))[-1].id
+        answer = (await store.path("s1"))[-1].id
         await conversation.say(session_id="s1", text="a follow-up", profile=profile)
-        left_behind = (await store.entries("s1"))[-1].id
+        left_behind = (await store.path("s1"))[-1].id
 
         await conversation.fork(
             session_id="s1",
@@ -141,11 +141,11 @@ def test_fork_puts_the_new_question_beside_the_path_it_leaves() -> None:
         )
 
         # Two questions now hang off the same answer: that is the fork.
-        tree = await store.tree("s1")
+        tree = await store.all_entries("s1")
         assert len([entry for entry in tree if entry.parent_id == answer]) == 2
 
         # The path that was left is unchanged and still readable on its own.
-        abandoned = await store.load("s1", up_to=left_behind)
+        abandoned = await store.messages("s1", up_to=left_behind)
         assert [message.role for message in abandoned] == [
             "user",
             "assistant",
@@ -154,7 +154,7 @@ def test_fork_puts_the_new_question_beside_the_path_it_leaves() -> None:
         ]
         assert abandoned[-1].text == "the follow-up"
 
-        path = await store.entries("s1")
+        path = await store.path("s1")
         assert [entry.message.role for entry in path] == [
             "user",
             "assistant",
@@ -175,7 +175,7 @@ def test_fork_refuses_to_start_below_a_question() -> None:
         profile = make_profile(tools=())
 
         await conversation.say(session_id="s1", text="the question", profile=profile)
-        question = (await store.entries("s1"))[0].id
+        question = (await store.path("s1"))[0].id
 
         with pytest.raises(CannotFork, match="user message"):
             await conversation.fork(
@@ -187,7 +187,7 @@ def test_fork_refuses_to_start_below_a_question() -> None:
 
         # Refusing changed nothing: the session is where it was.
         assert (await store.get("s1")).current_entry_id != question
-        assert len(await store.tree("s1")) == 2
+        assert len(await store.all_entries("s1")) == 2
 
     asyncio.run(scenario())
 
@@ -209,7 +209,7 @@ def test_fork_refuses_an_answer_that_is_still_calling_tools() -> None:
         profile = make_profile(tools=("echo",))
 
         await conversation.say(session_id="s1", text="do it", profile=profile)
-        tool_call = (await store.entries("s1"))[1].id
+        tool_call = (await store.path("s1"))[1].id
 
         with pytest.raises(CannotFork, match="tool call"):
             await conversation.fork(
@@ -235,7 +235,7 @@ def test_fork_refuses_an_entry_from_another_session() -> None:
         profile = make_profile(tools=())
 
         await conversation.say(session_id="s1", text="first", profile=profile)
-        foreign = (await store.entries("s1"))[-1].id
+        foreign = (await store.path("s1"))[-1].id
 
         with pytest.raises(UnknownSession, match="no session"):
             await conversation.fork(
@@ -259,7 +259,7 @@ def test_forking_from_an_aborted_answer_is_allowed() -> None:
         profile = make_profile(tools=())
 
         await conversation.say(session_id="s1", text="first", profile=profile)
-        aborted_id = (await store.entries("s1"))[-1].id
+        aborted_id = (await store.path("s1"))[-1].id
 
         await conversation.fork(
             session_id="s1",

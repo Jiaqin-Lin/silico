@@ -71,7 +71,7 @@ def test_plain_answer_completes() -> None:
         assert sent[0].content == "You are a test agent."
         assert llm.requests[0]["tools"] == []
 
-        stored = await store.load("s1")
+        stored = await store.messages("s1")
         assert [message.role for message in stored] == ["user", "assistant"]
 
         assert [event.type for event in events] == [
@@ -96,7 +96,7 @@ def test_plain_answer_completes() -> None:
         assert request["tools"] == []
 
         # A message_end names an entry that is really stored.
-        entries = await store.entries("s1")
+        entries = await store.path("s1")
         assert [entry.id for entry in entries] == [
             event.data["message_id"] for event in events if event.type == "message_end"
         ]
@@ -196,7 +196,7 @@ def test_tool_call_runs_and_feeds_result_back() -> None:
         # The second request carries the tool result.
         assert llm.requests[1]["messages"][-1].role == "toolResult"
 
-        stored = await store.load("s1")
+        stored = await store.messages("s1")
         assert [message.role for message in stored] == [
             "user",
             "assistant",
@@ -218,7 +218,7 @@ def test_tool_call_runs_and_feeds_result_back() -> None:
 
         # The tool result is stored before it is announced, and the event points
         # at the entry, not at a copy of the content.
-        entries = await store.entries("s1")
+        entries = await store.path("s1")
         assert tool_finished.data["message_id"] in [entry.id for entry in entries]
         assert tool_finished.data["tool_call_id"] == "c1"
         assert tool_finished.data["step"] == 1
@@ -254,7 +254,7 @@ def test_registered_but_unselected_tool_is_rejected() -> None:
 
         assert result.stop_reason == "completed"
         assert recorder == []
-        stored = await store.load("s1")
+        stored = await store.messages("s1")
         tool_message = stored[2]
         assert tool_message.is_error is True
         assert "unknown tool 'other'" in tool_message.content
@@ -322,7 +322,7 @@ def test_model_error_fails_the_run() -> None:
         assert events[-1].data["error"] is None
 
         # The failed assistant message is still stored for inspection.
-        stored = await store.load("s1")
+        stored = await store.messages("s1")
         assert [message.role for message in stored] == ["user", "assistant"]
 
     asyncio.run(scenario())
@@ -357,7 +357,7 @@ def test_truncated_reply_does_not_execute_tool_calls() -> None:
 
         assert result.stop_reason == "completed"
         assert recorder == []
-        stored = await store.load("s1")
+        stored = await store.messages("s1")
         tool_message = stored[2]
         assert tool_message.is_error is True
         assert "output token limit" in tool_message.content
@@ -403,7 +403,7 @@ def test_bad_tool_arguments_are_reported_without_running() -> None:
 
         assert result.stop_reason == "completed"
         assert recorder == []
-        stored = await store.load("s1")
+        stored = await store.messages("s1")
         assert stored[2].is_error is True
         assert "bad json" in stored[2].content
 
@@ -460,7 +460,7 @@ def test_cancellation_emits_terminal_event_and_propagates() -> None:
         assert events[-2].type == "message_end"
         assert events[-2].data["message"]["stop_reason"] == "aborted"
 
-        stored = await store.load("s1")
+        stored = await store.messages("s1")
         assert [message.role for message in stored] == ["user", "assistant"]
         assert is_aborted(stored[-1])
         assert stored[-1].content == []
@@ -512,7 +512,7 @@ def test_cancellation_keeps_the_part_of_the_answer_that_arrived() -> None:
             await task
 
         # What the user saw on screen is still there, and the run says so.
-        stored = await store.load("s1")
+        stored = await store.messages("s1")
         assert stored[-1].text == "Let me check the clock."
         assert stored[-1].thinking == "I have a tool"
         assert is_aborted(stored[-1])
@@ -574,7 +574,7 @@ def test_the_turn_after_a_cancellation_hangs_off_the_partial_answer() -> None:
         # The second question follows the aborted answer, not the first
         # question. Half an answer is not sent back, so the model reads the two
         # questions in a row -- which is what happened.
-        stored = await store.load("s1")
+        stored = await store.messages("s1")
         assert [message.role for message in stored] == [
             "user",
             "assistant",
@@ -631,7 +631,7 @@ def test_failed_run_keeps_the_provider_detail() -> None:
         assert failed.data["error"]["body"] == '{"error": "rate"}'
 
         # The transcript explains the gap too, without the trace.
-        stored = await store.load("s1")
+        stored = await store.messages("s1")
         assert stored[-1].error is not None
         assert stored[-1].error.status_code == 429
 
@@ -667,6 +667,6 @@ def test_a_round_cut_off_during_a_tool_is_not_sent_back() -> None:
         # a row. Nothing was removed from the session.
         sent = llm.requests[0]["messages"]
         assert [message.role for message in sent] == ["system", "user", "user"]
-        assert len(await store.tree("s1")) == 4
+        assert len(await store.all_entries("s1")) == 4
 
     asyncio.run(scenario())

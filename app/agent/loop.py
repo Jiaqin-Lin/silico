@@ -99,7 +99,7 @@ class AgentLoop:
         model = profile.model or self._llm.model
 
         await self._store.ensure(session_id, agent=profile.name, model=model)
-        path = await self._store.entries(session_id)
+        path = await self._store.path(session_id)
 
         history = [
             entry.message

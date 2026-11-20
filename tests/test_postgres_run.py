@@ -67,7 +67,7 @@ def test_a_run_lands_in_the_transcript_and_the_trace() -> None:
             await sink.flush()
 
             # The transcript is one chain: each entry names the one before it.
-            entries = await store.entries("s1")
+            entries = await store.path("s1")
             assert [entry.message.role for entry in entries] == [
                 "user",
                 "assistant",
@@ -153,7 +153,7 @@ def test_the_next_run_reads_the_tree_back() -> None:
             assert sent[1].content == "first question"
             assert sent[2].text == "first answer"
 
-            entries = await store.entries("s1")
+            entries = await store.path("s1")
             assert len(entries) == 4
 
     asyncio.run(scenario())
@@ -186,9 +186,9 @@ def test_a_fork_below_an_answer_writes_a_second_path() -> None:
             await conversation.say(
                 session_id="s1", text="the question", profile=profile
             )
-            answer = (await store.entries("s1"))[-1].id
+            answer = (await store.path("s1"))[-1].id
             await conversation.say(session_id="s1", text="a follow-up", profile=profile)
-            left_behind = (await store.entries("s1"))[-1].id
+            left_behind = (await store.path("s1"))[-1].id
 
             result = await conversation.fork(
                 session_id="s1",
@@ -199,15 +199,17 @@ def test_a_fork_below_an_answer_writes_a_second_path() -> None:
 
             # Both questions hang off the same answer: that is the fork.
             answers_children = [
-                entry for entry in await store.tree("s1") if entry.parent_id == answer
+                entry
+                for entry in await store.all_entries("s1")
+                if entry.parent_id == answer
             ]
             assert len(answers_children) == 2
 
             # The path the fork left is untouched and still readable on its own.
-            old = await store.entries("s1", up_to=left_behind)
+            old = await store.path("s1", up_to=left_behind)
             assert old[-1].message.text == "the follow-up"
 
-            path = await store.entries("s1")
+            path = await store.path("s1")
             assert [entry.kind for entry in path] == [
                 "user",
                 "assistant",

@@ -51,7 +51,7 @@ def test_a_runtime_answers_and_writes_both_records() -> None:
             await runtime.sink.flush()
 
             assert result.output == "hello back"
-            assert [entry.kind for entry in await runtime.store.entries("boot1")] == [
+            assert [entry.kind for entry in await runtime.store.path("boot1")] == [
                 "user",
                 "assistant",
             ]
