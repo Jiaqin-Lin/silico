@@ -68,38 +68,40 @@ class PostgresEventSink:
         return self._dropped
 
     def record(self, event: Event) -> None:
+        """Buffer one event. Never blocks, never raises: the trace may lose a
+        row, the run must not notice."""
         if self._closed or event.type in self._skip:
             return
-        if len(self._pending) >= self._max_pending:
-            self._pending.popleft()
-            self._dropped += 1
-            if self._dropped == 1 or self._dropped % 1000 == 0:
-                logger.warning(
-                    "event buffer full; dropped %d events so far", self._dropped
-                )
+        self._drop_oldest_if_full()
         self._pending.append(event)
-        if len(self._pending) >= self._batch_size or event.type in _TERMINAL:
+        if event.type in _TERMINAL or len(self._pending) >= self._batch_size:
             self._wake.set()
+        self._start_worker()
+
+    def _drop_oldest_if_full(self) -> None:
+        """A reader wants the newest rows, so the oldest are the ones to lose."""
+        if len(self._pending) < self._max_pending:
+            return
+        self._pending.popleft()
+        self._dropped += 1
+        if self._dropped == 1 or self._dropped % 1000 == 0:
+            logger.warning("event buffer full; dropped %d events so far", self._dropped)
+
+    def _start_worker(self) -> None:
         if self._worker is None:
             self._worker = asyncio.create_task(self._run(), name="postgres-event-sink")
 
     async def flush(self) -> None:
+        """Write what is buffered. A failed batch is dropped, not retried."""
         async with self._flush_lock:
             while self._pending:
                 batch = list(itertools.islice(self._pending, self._batch_size))
-                try:
-                    await self._write(batch)
-                except Exception:
-                    logger.exception(
-                        "dropping %d events: the database refused the write",
-                        len(batch),
-                    )
-                    self._dropped += len(batch)
-                    for _ in batch:
-                        self._pending.popleft()
-                    return
+                written = await self._write(batch)
                 for _ in batch:
                     self._pending.popleft()
+                if not written:
+                    self._dropped += len(batch)
+                    return
 
     async def close(self) -> None:
         self._closed = True
@@ -117,7 +119,8 @@ class PostgresEventSink:
             self._wake.clear()
             await self.flush()
 
-    async def _write(self, batch: list[Event]) -> None:
+    async def _write(self, batch: list[Event]) -> bool:
+        """True when the rows landed. The caller dequeues either way."""
         rows = [
             (
                 event.id,
@@ -130,8 +133,15 @@ class PostgresEventSink:
             )
             for event in batch
         ]
-        async with (
-            self._db.connection() as connection,
-            connection.cursor() as cursor,
-        ):
-            await cursor.executemany(_INSERT_SQL, rows)
+        try:
+            async with (
+                self._db.connection() as connection,
+                connection.cursor() as cursor,
+            ):
+                await cursor.executemany(_INSERT_SQL, rows)
+        except Exception:
+            logger.exception(
+                "dropping %d events: the database refused the write", len(batch)
+            )
+            return False
+        return True

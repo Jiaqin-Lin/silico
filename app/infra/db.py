@@ -16,10 +16,17 @@ from psycopg_pool import AsyncConnectionPool
 
 from app.config import Settings
 
+# Any stable number: two processes that migrate at once must ask for the same
+# lock. 0x72657562 is "reub".
 _MIGRATION_LOCK_ID = 0x7265_7562
 
 
 def _migration_files() -> list[tuple[str, str]]:
+    """`(version, sql)` for every file in `migrations/`, in name order.
+
+    The name is the version, so `0002_` runs after `0001_` everywhere, and
+    adding a file is the whole procedure for changing the schema.
+    """
     root = resources.files("app.infra").joinpath("migrations")
     files = sorted(
         (item for item in root.iterdir() if item.name.endswith(".sql")),
@@ -68,35 +75,50 @@ class Database:
             yield connection
 
     async def migrate(self) -> None:
+        """Apply every pending file once, in name order, and record it.
+
+        The lock is held for the whole pass, so two processes starting
+        together take turns instead of both applying 0001.
+        """
         async with self._pool.connection() as connection:
             await connection.execute(
                 "select pg_advisory_lock(%s)", (_MIGRATION_LOCK_ID,)
             )
             try:
-                async with connection.transaction():
-                    await connection.execute(
-                        "create table if not exists schema_migrations ("
-                        "version text primary key, "
-                        "applied_at timestamptz not null default now())"
-                    )
-                    cursor = await connection.execute(
-                        "select version from schema_migrations"
-                    )
-                    applied = {row["version"] for row in await cursor.fetchall()}
-
+                await self._create_registry(connection)
+                applied = await self._applied(connection)
                 for version, sql in _migration_files():
-                    if version in applied:
-                        continue
-                    async with connection.transaction():
-                        await connection.execute(sql)
-                        await connection.execute(
-                            "insert into schema_migrations (version) values (%s)",
-                            (version,),
-                        )
+                    if version not in applied:
+                        await self._apply(connection, version, sql)
             finally:
                 await connection.execute(
                     "select pg_advisory_unlock(%s)", (_MIGRATION_LOCK_ID,)
                 )
+
+    @staticmethod
+    async def _create_registry(connection: AsyncConnection) -> None:
+        async with connection.transaction():
+            await connection.execute(
+                "create table if not exists schema_migrations ("
+                "version text primary key, "
+                "applied_at timestamptz not null default now())"
+            )
+
+    @staticmethod
+    async def _applied(connection: AsyncConnection) -> set[str]:
+        async with connection.transaction():
+            cursor = await connection.execute("select version from schema_migrations")
+            return {row["version"] for row in await cursor.fetchall()}
+
+    @staticmethod
+    async def _apply(connection: AsyncConnection, version: str, sql: str) -> None:
+        """The file's SQL and its version row land together, or not at all."""
+        async with connection.transaction():
+            await connection.execute(sql)
+            await connection.execute(
+                "insert into schema_migrations (version) values (%s)",
+                (version,),
+            )
 
     async def close(self) -> None:
         await self._pool.close()

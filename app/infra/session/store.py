@@ -99,12 +99,11 @@ class InMemorySessionStore:
                     )
                 parent = existing.id
                 continue
-            entry = Entry(
-                id=entry_id,
+            entry = Entry.of(
+                message,
                 session_id=session_id,
+                entry_id=entry_id,
                 parent_id=parent,
-                kind=message.role,
-                message=message,
             )
             self._entries[entry_id] = entry
             added.append(entry)

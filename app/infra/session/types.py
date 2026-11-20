@@ -30,6 +30,24 @@ class Entry:
     message: Message
     created_at: datetime = field(default_factory=lambda: datetime.now(UTC))
 
+    @classmethod
+    def of(
+        cls,
+        message: Message,
+        *,
+        session_id: str,
+        entry_id: str,
+        parent_id: str | None,
+    ) -> Entry:
+        """An entry named by the caller, so the id exists before the row does."""
+        return cls(
+            id=entry_id,
+            session_id=session_id,
+            parent_id=parent_id,
+            kind=message.role,
+            message=message,
+        )
+
 
 @dataclass(frozen=True, slots=True)
 class SessionRecord:
