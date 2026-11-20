@@ -1,6 +1,6 @@
 from .conversation import CannotFork, Conversation
 from .loop import AgentLoop, RunResult, RunStopReason
-from .profile import AgentProfile, load_profile
+from .profile import AgentProfile
 
 __all__ = [
     "AgentLoop",
@@ -9,5 +9,4 @@ __all__ = [
     "Conversation",
     "RunResult",
     "RunStopReason",
-    "load_profile",
 ]

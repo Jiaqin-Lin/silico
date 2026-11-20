@@ -9,7 +9,6 @@ dependencies = [
     "psycopg[binary,pool]>=3.2",
     "pydantic>=2.12",
     "python-dotenv>=1.2.4",
-    "pyyaml>=6.0.2",
 ]
 
 [dependency-groups]

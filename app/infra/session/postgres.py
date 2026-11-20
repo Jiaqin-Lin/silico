@@ -5,12 +5,15 @@ from typing import Any
 
 from psycopg import AsyncConnection
 from psycopg.types.json import Jsonb
+from pydantic import TypeAdapter
 
 from app.core.ids import new_id
-from app.core.messages import Message, message_from_dict, message_to_dict
+from app.core.messages import Message
 from app.infra.db import Database
 
-from .types import Entry, SessionRecord, UnknownEntry, UnknownSession, kind_of
+from .types import Entry, SessionRecord, UnknownEntry, UnknownSession
+
+_MESSAGE = TypeAdapter(Message)
 
 _SESSION_COLUMNS = (
     "id, agent, model, title, parent_session_id, current_entry_id, "
@@ -84,7 +87,7 @@ class PostgresSessionStore:
                     id=entry_id,
                     session_id=session_id,
                     parent_id=parent,
-                    kind=kind_of(message),
+                    kind=message.role,
                     message=message,
                 )
                 cursor = await conn.execute(
@@ -97,7 +100,7 @@ class PostgresSessionStore:
                         entry.session_id,
                         entry.parent_id,
                         entry.kind,
-                        Jsonb(message_to_dict(message)),
+                        Jsonb(message.model_dump(mode="json")),
                         entry.created_at,
                     ),
                 )
@@ -219,7 +222,7 @@ def _entry(row: dict[str, Any]) -> Entry:
         session_id=row["session_id"],
         parent_id=row["parent_id"],
         kind=row["kind"],
-        message=message_from_dict(row["payload"]),
+        message=_MESSAGE.validate_python(dict(row["payload"])),
         created_at=row["created_at"],
     )
 

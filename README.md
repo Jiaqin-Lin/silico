@@ -27,7 +27,7 @@ app/
   config.py     environment settings, read in one place
   bootstrap.py  the composition root: build everything once
 tests/          unit tests plus Postgres integration tests
-scripts/        the demo and one-off probes
+scripts/        the demo
 ```
 
 The dependency direction is `agent -> core`, `infra -> core`, and

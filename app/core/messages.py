@@ -1,10 +1,9 @@
 from __future__ import annotations
 
-from collections.abc import Mapping
 from datetime import UTC, datetime
 from typing import Annotated, Any, Literal
 
-from pydantic import BaseModel, ConfigDict, Field, TypeAdapter
+from pydantic import BaseModel, ConfigDict, Field
 
 StopReason = Literal["stop", "length", "tool_use", "error", "aborted"]
 
@@ -155,14 +154,3 @@ Message = Annotated[
 
 def is_aborted(message: Message) -> bool:
     return isinstance(message, AssistantMessage) and message.stop_reason == "aborted"
-
-
-_message_adapter: TypeAdapter[Any] = TypeAdapter(Message)
-
-
-def message_to_dict(message: Message) -> dict[str, Any]:
-    return message.model_dump(mode="json")
-
-
-def message_from_dict(payload: Mapping[str, Any]) -> Message:
-    return _message_adapter.validate_python(dict(payload))

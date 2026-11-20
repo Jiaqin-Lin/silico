@@ -1,11 +1,11 @@
 import asyncio
 import logging
 
-from app.core.ids import id_created_at, id_time_ms, new_id
+from app.core.ids import id_time_ms, new_id
 from app.infra.events import Event, EventBus
 
 
-def test_subscribe_emit_and_unsubscribe() -> None:
+def test_subscribe_and_emit() -> None:
     async def scenario() -> None:
         bus = EventBus()
         run = bus.start_run("s1")
@@ -16,8 +16,7 @@ def test_subscribe_emit_and_unsubscribe() -> None:
 
         bus.subscribe("run_started", handler)
         await run.emit("run_started", agent="test")
-        bus.unsubscribe("run_started", handler)
-        await run.emit("run_started", agent="test")
+        await run.emit("turn_start", step=1)
 
         assert seen == ["run_started"]
 
@@ -108,7 +107,7 @@ def test_ids_are_time_ordered_and_unique() -> None:
     first = new_id()
     second = new_id()
 
-    assert id_created_at(second) >= id_created_at(first)
+    assert id_time_ms(second) >= id_time_ms(first)
     assert first[14] == "7"
     assert first[19] in "89ab"
     assert len({new_id() for _ in range(1000)}) == 1000

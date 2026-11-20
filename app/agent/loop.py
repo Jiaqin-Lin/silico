@@ -21,7 +21,6 @@ from app.core.messages import (
     Usage,
     UserMessage,
     is_aborted,
-    message_to_dict,
 )
 from app.infra.events import EventBus, RunEvents
 from app.infra.session import SessionStore
@@ -96,7 +95,7 @@ class AgentLoop:
 
         selected_tools = self._tools.select(profile.tools)
         available = {tool.name for tool in selected_tools}
-        tool_specs = self._tools.specs(profile.tools)
+        tool_specs = [tool.spec() for tool in selected_tools]
         model = profile.model or self._llm.model
 
         await self._store.ensure(session_id, agent=profile.name, model=model)
@@ -274,7 +273,7 @@ class AgentLoop:
                     session_id=session_id,
                     events=events,
                     in_flight=in_flight,
-                    model=model or "",
+                    model=model,
                 )
                 output = kept or output
             await events.emit(
@@ -439,7 +438,7 @@ class AgentLoop:
             event_type,
             step=step,
             message_id=message_id,
-            message=message_to_dict(message),
+            message=message.model_dump(mode="json"),
         )
 
 

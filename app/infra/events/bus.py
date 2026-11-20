@@ -17,17 +17,6 @@ class EventBus:
     def subscribe(self, event_type: EventSubscription, *handlers: EventHandler) -> None:
         self._handlers.setdefault(event_type, []).extend(handlers)
 
-    def unsubscribe(
-        self, event_type: EventSubscription, *handlers: EventHandler
-    ) -> None:
-        registered = self._handlers.get(event_type)
-        if registered is None:
-            return
-        for handler in handlers:
-            registered[:] = [item for item in registered if item != handler]
-        if not registered:
-            self._handlers.pop(event_type, None)
-
     def start_run(self, session_id: str) -> RunEvents:
         return RunEvents(self, session_id=session_id, run_id=new_id())
 

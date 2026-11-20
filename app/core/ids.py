@@ -2,9 +2,8 @@ from __future__ import annotations
 
 import secrets
 import time
-from datetime import UTC, datetime
 
-__all__ = ["id_created_at", "id_time_ms", "new_id"]
+__all__ = ["id_time_ms", "new_id"]
 
 
 def new_id() -> str:
@@ -19,7 +18,3 @@ def new_id() -> str:
 
 def id_time_ms(identifier: str) -> int:
     return int(identifier.replace("-", "")[:12], 16)
-
-
-def id_created_at(identifier: str) -> datetime:
-    return datetime.fromtimestamp(id_time_ms(identifier) / 1000, tz=UTC)

@@ -8,7 +8,7 @@ from typing import Protocol
 from app.core.ids import new_id
 from app.core.messages import Message
 
-from .types import Entry, SessionRecord, UnknownEntry, UnknownSession, kind_of
+from .types import Entry, SessionRecord, UnknownEntry, UnknownSession
 
 
 class SessionStore(Protocol):
@@ -104,7 +104,7 @@ class InMemorySessionStore:
                 id=entry_id,
                 session_id=session_id,
                 parent_id=parent,
-                kind=kind_of(message),
+                kind=message.role,
                 message=message,
             )
             self._entries[entry_id] = entry

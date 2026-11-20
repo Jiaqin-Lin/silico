@@ -32,16 +32,5 @@ class Event:
     id: str = field(default_factory=new_id)
     timestamp: datetime = field(default_factory=lambda: datetime.now(UTC))
 
-    def to_dict(self) -> dict[str, Any]:
-        return {
-            "id": self.id,
-            "type": self.type,
-            "session_id": self.session_id,
-            "run_id": self.run_id,
-            "seq": self.seq,
-            "data": self.data,
-            "timestamp": self.timestamp.isoformat(),
-        }
-
 
 EventHandler = Callable[[Event], Awaitable[None] | None]

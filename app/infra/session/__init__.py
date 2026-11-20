@@ -7,7 +7,6 @@ from .types import (
     SessionRecord,
     UnknownEntry,
     UnknownSession,
-    kind_of,
 )
 
 __all__ = [
@@ -20,5 +19,4 @@ __all__ = [
     "SessionStore",
     "UnknownEntry",
     "UnknownSession",
-    "kind_of",
 ]

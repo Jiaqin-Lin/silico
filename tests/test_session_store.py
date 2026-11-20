@@ -32,15 +32,14 @@ Scene = Callable[[SessionStore], Awaitable[None]]
 
 
 def run(backend: str, scene: Scene) -> None:
-    asyncio.run(_run(backend, scene))
+    async def execute() -> None:
+        if backend == "memory":
+            await scene(InMemorySessionStore())
+            return
+        async with postgres() as database:
+            await scene(PostgresSessionStore(database))
 
-
-async def _run(backend: str, scene: Scene) -> None:
-    if backend == "memory":
-        await scene(InMemorySessionStore())
-        return
-    async with postgres() as database:
-        await scene(PostgresSessionStore(database))
+    asyncio.run(execute())
 
 
 def user(text: str = "hi") -> UserMessage:

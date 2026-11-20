@@ -45,9 +45,6 @@ class ToolRegistry:
             )
         return [self._tools[name] for name in dict.fromkeys(names)]
 
-    def specs(self, names: list[str]) -> list[dict[str, Any]]:
-        return [item.spec() for item in self.select(names)]
-
     def _truncate(self, content: str) -> str:
         if len(content) <= self.max_output_chars:
             return content
