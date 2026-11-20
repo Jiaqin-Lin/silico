@@ -1,120 +1,36 @@
+"""The trace in Postgres: one insert, and the rows read back.
+
+It is a repository and nothing else. Batching, dropping, and the background
+flush are policy, and policy lives in `sink.py`, so this file stays as boring
+as `session/postgres.py`: a connection, a mapper call, a result.
+"""
+
 from __future__ import annotations
 
-import asyncio
-import contextlib
-import itertools
-import logging
-from collections import deque
-from collections.abc import Collection
+from collections.abc import Sequence
 
 from app.infra.db import Database
 
 from . import mapper
-from .bus import EventBus
-from .types import Event, EventType
-
-logger = logging.getLogger(__name__)
-
-_TERMINAL: frozenset[EventType] = frozenset(
-    {"run_finished", "run_failed", "run_cancelled"}
-)
+from .types import Event
 
 
-class PostgresEventSink:
-    def __init__(
-        self,
-        db: Database,
-        *,
-        batch_size: int = 64,
-        flush_interval_s: float = 0.5,
-        max_pending: int = 10_000,
-        skip: Collection[EventType] = (),
-    ) -> None:
-        if batch_size <= 0 or max_pending <= 0 or flush_interval_s <= 0:
-            raise ValueError(
-                "batch_size, max_pending and flush_interval_s must be positive"
-            )
-        if max_pending < batch_size:
-            raise ValueError("max_pending must be at least batch_size")
+class PostgresEventStore:
+    def __init__(self, db: Database) -> None:
         self._db = db
-        self._batch_size = batch_size
-        self._flush_interval_s = flush_interval_s
-        self._max_pending = max_pending
-        self._skip = frozenset(skip)
-        self._pending: deque[Event] = deque()
-        self._wake = asyncio.Event()
-        self._flush_lock = asyncio.Lock()
-        self._worker: asyncio.Task[None] | None = None
-        self._dropped = 0
-        self._closed = False
 
-    def attach(self, bus: EventBus) -> None:
-        bus.subscribe("*", self.record)
+    async def append(self, events: Sequence[Event]) -> None:
+        """One transaction for the batch; an error here means none of it landed."""
+        async with self._db.connection() as connection:
+            await mapper.insert_events(connection, events)
 
-    @property
-    def dropped(self) -> int:
-        return self._dropped
+    async def read_run(self, run_id: str) -> list[Event]:
+        async with self._db.connection() as connection:
+            return await mapper.select_run(connection, run_id)
 
-    def record(self, event: Event) -> None:
-        """Buffer one event. Never blocks, never raises: the trace may lose a
-        row, the run must not notice."""
-        if self._closed or event.type in self._skip:
-            return
-        self._drop_oldest_if_full()
-        self._pending.append(event)
-        if event.type in _TERMINAL or len(self._pending) >= self._batch_size:
-            self._wake.set()
-        self._start_worker()
+    async def read_session(self, session_id: str) -> list[Event]:
+        async with self._db.connection() as connection:
+            return await mapper.select_session(connection, session_id)
 
-    def _drop_oldest_if_full(self) -> None:
-        """A reader wants the newest rows, so the oldest are the ones to lose."""
-        if len(self._pending) < self._max_pending:
-            return
-        self._pending.popleft()
-        self._dropped += 1
-        if self._dropped == 1 or self._dropped % 1000 == 0:
-            logger.warning("event buffer full; dropped %d events so far", self._dropped)
 
-    def _start_worker(self) -> None:
-        if self._worker is None:
-            self._worker = asyncio.create_task(self._run(), name="postgres-event-sink")
-
-    async def flush(self) -> None:
-        """Write what is buffered. A failed batch is dropped, not retried."""
-        async with self._flush_lock:
-            while self._pending:
-                batch = list(itertools.islice(self._pending, self._batch_size))
-                written = await self._write(batch)
-                for _ in batch:
-                    self._pending.popleft()
-                if not written:
-                    self._dropped += len(batch)
-                    return
-
-    async def close(self) -> None:
-        self._closed = True
-        worker, self._worker = self._worker, None
-        if worker is not None:
-            worker.cancel()
-            with contextlib.suppress(asyncio.CancelledError):
-                await worker
-        await self.flush()
-
-    async def _run(self) -> None:
-        while True:
-            with contextlib.suppress(TimeoutError):
-                await asyncio.wait_for(self._wake.wait(), self._flush_interval_s)
-            self._wake.clear()
-            await self.flush()
-
-    async def _write(self, batch: list[Event]) -> bool:
-        """True when the rows landed. The caller dequeues either way."""
-        try:
-            async with self._db.connection() as connection:
-                await mapper.insert_events(connection, batch)
-        except Exception:
-            logger.exception(
-                "dropping %d events: the database refused the write", len(batch)
-            )
-            return False
-        return True
+__all__ = ["PostgresEventStore"]

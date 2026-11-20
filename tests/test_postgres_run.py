@@ -1,7 +1,7 @@
 """A whole conversation, stored and traced in the real database.
 
 Nothing here fakes storage: the loop writes through `PostgresSessionStore` and
-the bus writes through `PostgresEventSink`, and the checks read the rows back.
+the bus writes through `PostgresEventStore`, and the checks read the rows back.
 """
 
 from __future__ import annotations
@@ -13,8 +13,13 @@ from app.agent import Conversation
 from app.agent.loop import AgentLoop
 from app.core.messages import TextContent, ThinkingContent, ToolCallContent
 from app.infra.db import Database
-from app.infra.events import Event, EventBus, mapper
-from app.infra.events.postgres import PostgresEventSink
+from app.infra.events import (
+    BatchedEventSink,
+    Event,
+    EventBus,
+    PostgresEventStore,
+    mapper,
+)
 from app.infra.session import PostgresSessionStore
 from tests.checks import assert_no_question_below_a_question
 from tests.fakes import FakeLLM, assistant, make_profile, make_registry
@@ -31,7 +36,9 @@ def test_a_run_lands_in_the_transcript_and_the_trace() -> None:
         async with postgres() as database:
             store = PostgresSessionStore(database)
             bus = EventBus()
-            sink = PostgresEventSink(database, batch_size=8, flush_interval_s=30)
+            sink = BatchedEventSink(
+                PostgresEventStore(database), batch_size=8, flush_interval_s=30
+            )
             sink.attach(bus)
 
             recorder: list[dict[str, Any]] = []
@@ -160,7 +167,9 @@ def test_a_fork_below_an_answer_writes_a_second_path() -> None:
         async with postgres() as database:
             store = PostgresSessionStore(database)
             bus = EventBus()
-            sink = PostgresEventSink(database, batch_size=8, flush_interval_s=30)
+            sink = BatchedEventSink(
+                PostgresEventStore(database), batch_size=8, flush_interval_s=30
+            )
             sink.attach(bus)
             conversation = Conversation(
                 loop=AgentLoop(

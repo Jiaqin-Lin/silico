@@ -8,8 +8,8 @@ A small, readable agent runtime in Python. It does three things:
   remembers one entry as its current position, so a conversation can continue
   or fork below an answer.
 - **The trace** is an append-only event log in the same database: what the run
-  did, in order, for live rendering. A reader belongs with the UI; today the
-  demo reads the table directly.
+  did, in order, for live rendering. The store reads it back; rendering it
+  belongs with the UI.
 
 LiteLLM is the only provider dependency, and it sits behind one adapter.
 
@@ -28,7 +28,11 @@ app/
       memory.py     an implementation for tests
       postgres.py   the real one
       mapper.py     every statement, and the row shape it returns
-    events/       the trace: event types, in-process bus, Postgres sink
+    events/       the trace
+      protocol.py   what an event store promises
+      postgres.py   the real one
+      mapper.py     every statement, and the row shape it returns
+      sink.py       the buffer: batches, drops, never blocks a run
     tools/        the tool framework: decorator, registry, base types
   config.py     environment settings, read in one place
   bootstrap.py  the composition root: build everything once
@@ -111,6 +115,13 @@ survive a crash, so a failed write fails the run.
 best-effort record of one step. It is written in batches by a background task
 and dropped rather than back-pressuring the model. Losing a trace row costs
 detail, not truth.
+
+The two records go through the same shape — a protocol, a mapper, and a
+Postgres implementation — because they are both just tables. Only the trace has
+one extra file, `events/sink.py`, and that is where the difference lives: a
+session write is awaited and its failure fails the run, while an event write is
+buffered and a failure only increments `dropped`. The store raises either way;
+the sink decides that the raise does not matter.
 
 The runtime does not store `message_delta`: a delta is for live rendering, and
 `message_end` already carries the full message. Pass `event_skip=()` to

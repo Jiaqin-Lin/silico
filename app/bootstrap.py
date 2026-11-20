@@ -17,7 +17,7 @@ from app.agent import AgentLoop, Conversation
 from app.config import Settings
 from app.core.llm import LLM
 from app.infra.db import Database
-from app.infra.events import EventBus, EventType, PostgresEventSink
+from app.infra.events import BatchedEventSink, EventBus, EventType, PostgresEventStore
 from app.infra.llm import LLMClient, LLMConfig
 from app.infra.session import PostgresSessionStore
 from app.infra.tools import ToolRegistry
@@ -30,7 +30,7 @@ class Runtime:
     database: Database
     store: PostgresSessionStore
     events: EventBus
-    sink: PostgresEventSink
+    sink: BatchedEventSink
     conversation: Conversation
 
     async def close(self) -> None:
@@ -54,8 +54,8 @@ async def build_runtime(
     database = await Database.open(database_url or settings.require_database_url())
     store = PostgresSessionStore(database)
     events = EventBus()
-    sink = PostgresEventSink(
-        database,
+    sink = BatchedEventSink(
+        PostgresEventStore(database),
         flush_interval_s=event_flush_interval_s,
         skip=event_skip,
     )

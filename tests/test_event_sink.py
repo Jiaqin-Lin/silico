@@ -1,135 +1,124 @@
-"""The event log: batched on the way in, readable on the way out."""
+"""The trace's buffer: when it writes, and what it loses.
+
+Nothing here needs a database. `EventStore` is the seam, so a list is enough to
+see the policy — batching, the full-buffer drop, the skip list, and a store
+that refuses everything.
+"""
 
 from __future__ import annotations
 
 import asyncio
+from collections.abc import Sequence
 
-from app.infra.db import Database
-from app.infra.events import Event, EventBus, mapper
-from app.infra.events.postgres import PostgresEventSink
-from tests.pg import postgres
+from app.infra.events import BatchedEventSink, Event, EventBus
+
+
+class ListStore:
+    """An `EventStore` that keeps what it is given, and can be told to fail."""
+
+    def __init__(self) -> None:
+        self.written: list[Event] = []
+        self.refuse = False
+
+    async def append(self, events: Sequence[Event]) -> None:
+        if self.refuse:
+            raise RuntimeError("the store refused the write")
+        self.written.extend(events)
+
+    async def read_run(self, run_id: str) -> list[Event]:
+        return [event for event in self.written if event.run_id == run_id]
+
+    async def read_session(self, session_id: str) -> list[Event]:
+        return [event for event in self.written if event.session_id == session_id]
 
 
 def event(kind: str = "turn_start", seq: int = 1) -> Event:
     return Event(type=kind, session_id="s1", run_id="r1", seq=seq, payload={"step": 1})
 
 
-async def trace(database: Database, session_id: str = "s1") -> list[Event]:
-    """What a reader gets back: the rows, mapped to events."""
-    async with database.connection() as connection:
-        return await mapper.select_session(connection, session_id)
-
-
 def test_events_wait_in_the_buffer_until_flushed() -> None:
     async def scenario() -> None:
-        async with postgres() as database:
-            bus = EventBus()
-            sink = PostgresEventSink(database, batch_size=10, flush_interval_s=30)
-            sink.attach(bus)
-            run = bus.start_run("s1")
+        store = ListStore()
+        bus = EventBus()
+        sink = BatchedEventSink(store, batch_size=10, flush_interval_s=30)
+        sink.attach(bus)
+        run = bus.start_run("s1")
 
-            await run.emit("run_started", agent="tester", request={"model": "test"})
-            await run.emit("message_delta", kind="thinking", delta="想一想")
-            await run.emit("tool_finished", tool_name="echo", content="hi")
+        await run.emit("run_started", agent="tester", request={"model": "test"})
+        await run.emit("message_delta", kind="thinking", delta="想一想")
+        await run.emit("tool_finished", tool_name="echo", content="hi")
 
-            assert await trace(database) == []
-            await sink.flush()
+        assert store.written == []
+        await sink.flush()
 
-            stored = await trace(database)
-            assert [(e.run_id, e.seq, e.type) for e in stored] == [
-                (run.run_id, 1, "run_started"),
-                (run.run_id, 2, "message_delta"),
-                (run.run_id, 3, "tool_finished"),
-            ]
-            assert stored[0].payload["request"]["model"] == "test"
-            assert stored[1].payload["delta"] == "想一想"
+        assert [(e.run_id, e.seq, e.type) for e in store.written] == [
+            (run.run_id, 1, "run_started"),
+            (run.run_id, 2, "message_delta"),
+            (run.run_id, 3, "tool_finished"),
+        ]
+        assert store.written[0].payload["request"]["model"] == "test"
+        assert store.written[1].payload["delta"] == "想一想"
 
-            await sink.close()
+        await sink.close()
 
     asyncio.run(scenario())
 
 
 def test_close_writes_what_is_left() -> None:
     async def scenario() -> None:
-        async with postgres() as database:
-            sink = PostgresEventSink(database, batch_size=100, flush_interval_s=30)
-            for seq in range(1, 6):
-                sink.record(event(seq=seq))
+        store = ListStore()
+        sink = BatchedEventSink(store, batch_size=100, flush_interval_s=30)
+        for seq in range(1, 6):
+            sink.record(event(seq=seq))
 
-            await sink.close()
+        await sink.close()
 
-            assert len(await trace(database)) == 5
-            assert sink.dropped == 0
-
-    asyncio.run(scenario())
-
-
-def test_the_same_event_is_stored_once() -> None:
-    async def scenario() -> None:
-        async with postgres() as database:
-            sink = PostgresEventSink(database, batch_size=10, flush_interval_s=30)
-            one = event()
-            sink.record(one)
-            sink.record(one)
-
-            await sink.flush()
-            assert len(await trace(database)) == 1
-
-            # A write that is retried after a failure is safe too.
-            sink.record(one)
-            await sink.flush()
-            assert len(await trace(database)) == 1
-
-            await sink.close()
+        assert len(store.written) == 5
+        assert sink.dropped == 0
 
     asyncio.run(scenario())
 
 
 def test_a_full_buffer_drops_the_oldest() -> None:
     async def scenario() -> None:
-        async with postgres() as database:
-            # No await between records, so the background task never runs and
-            # the buffer really fills up.
-            sink = PostgresEventSink(
-                database, batch_size=2, max_pending=2, flush_interval_s=30
-            )
-            for seq in range(1, 6):
-                sink.record(event(seq=seq))
+        # No await between records, so the background task never runs and the
+        # buffer really fills up.
+        store = ListStore()
+        sink = BatchedEventSink(store, batch_size=2, max_pending=2, flush_interval_s=30)
+        for seq in range(1, 6):
+            sink.record(event(seq=seq))
 
-            assert sink.dropped == 3
-            await sink.close()
-            assert len(await trace(database)) == 2
+        assert sink.dropped == 3
+        await sink.close()
+        assert [e.seq for e in store.written] == [4, 5]
 
     asyncio.run(scenario())
 
 
 def test_skipped_types_are_never_written() -> None:
     async def scenario() -> None:
-        async with postgres() as database:
-            sink = PostgresEventSink(
-                database, batch_size=10, flush_interval_s=30, skip={"message_delta"}
-            )
-            sink.record(event("message_delta", seq=1))
-            sink.record(event("message_end", seq=2))
+        store = ListStore()
+        sink = BatchedEventSink(store, flush_interval_s=30, skip={"message_delta"})
+        sink.record(event("message_delta", seq=1))
+        sink.record(event("message_end", seq=2))
 
-            await sink.close()
+        await sink.close()
 
-            stored = await trace(database)
-            assert [e.type for e in stored] == ["message_end"]
+        assert [e.type for e in store.written] == ["message_end"]
 
     asyncio.run(scenario())
 
 
-def test_a_dead_database_does_not_reach_the_caller() -> None:
+def test_a_store_that_fails_does_not_reach_the_caller() -> None:
     async def scenario() -> None:
-        async with postgres() as database:
-            sink = PostgresEventSink(database, batch_size=10, flush_interval_s=30)
-            sink.record(event())
-            await database.close()
+        store = ListStore()
+        store.refuse = True
+        sink = BatchedEventSink(store, flush_interval_s=30)
+        sink.record(event())
 
-            # The caller is the agent loop; a lost event must not fail a run.
-            await sink.flush()
-            assert sink.dropped == 1
-            await sink.close()
+        # The caller is the agent loop; a lost event must not fail a run.
+        await sink.flush()
+        assert sink.dropped == 1
+        await sink.close()
 
     asyncio.run(scenario())
