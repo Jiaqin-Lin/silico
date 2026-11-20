@@ -2,116 +2,37 @@ import asyncio
 from typing import Any
 
 import pytest
-from pydantic import BaseModel
 
 from app.agent.loop import AgentLoop
-from app.agent.profile import AgentProfile
-from app.infra.events import Event, EventBus
-from app.infra.llm import (
+from app.core.messages import (
     AssistantMessage,
     Delta,
+    ModelError,
     TextContent,
     ThinkingContent,
     ToolCallContent,
     Usage,
+    UserMessage,
+    is_aborted,
 )
-from app.infra.store import InMemoryMessageStore
-from app.infra.tools import ToolContext, ToolRegistry, tool
-
-
-def make_registry(recorder: list[dict[str, Any]]) -> ToolRegistry:
-    class EchoArgs(BaseModel):
-        text: str
-
-    @tool(EchoArgs, name="echo", description="Echo text", timeout_s=5.0)
-    def echo(args: EchoArgs, ctx: ToolContext) -> str:
-        recorder.append({"tool": "echo", "text": args.text})
-        return f"echo: {args.text}"
-
-    class OtherArgs(BaseModel):
-        text: str = ""
-
-    @tool(OtherArgs, name="other", description="Another tool", timeout_s=5.0)
-    def other(args: OtherArgs, ctx: ToolContext) -> str:
-        recorder.append({"tool": "other", "text": args.text})
-        return "other"
-
-    return ToolRegistry([echo, other])
-
-
-def make_profile(
-    *, tools: tuple[str, ...] = ("echo",), max_steps: int = 4
-) -> AgentProfile:
-    return AgentProfile(
-        name="test",
-        system_prompt="You are a test agent.",
-        tools=list(tools),
-        max_steps=max_steps,
-    )
-
-
-def make_bus(events: list[Event]) -> EventBus:
-    bus = EventBus()
-
-    async def record(event: Event) -> None:
-        events.append(event)
-
-    bus.subscribe("*", record)
-    return bus
-
-
-class FakeLLM:
-    def __init__(self, replies: list[AssistantMessage]) -> None:
-        self._replies = list(replies)
-        self.requests: list[dict[str, Any]] = []
-
-    async def complete(
-        self,
-        messages: list[Any],
-        tools: list[dict[str, Any]] | None = None,
-        **kwargs: Any,
-    ) -> AssistantMessage:
-        self.requests.append({"messages": list(messages), "tools": tools, **kwargs})
-        if not self._replies:
-            raise AssertionError("FakeLLM ran out of replies")
-        return self._replies.pop(0)
-
-
-class StreamingFakeLLM(FakeLLM):
-    """Reports deltas the way the real client does, before returning."""
-
-    def __init__(self, replies: list[AssistantMessage], deltas: list[Delta]) -> None:
-        super().__init__(replies)
-        self._deltas = deltas
-
-    async def complete(self, messages, tools=None, **kwargs):  # type: ignore[no-untyped-def]
-        on_delta = kwargs.get("on_delta")
-        for delta in self._deltas:
-            result = on_delta(delta)
-            if asyncio.iscoroutine(result):
-                await result
-        return await super().complete(messages, tools, **kwargs)
-
-
-def assistant(
-    *content: TextContent | ThinkingContent | ToolCallContent,
-    stop_reason: str = "stop",
-    usage: Usage | None = None,
-    error_message: str | None = None,
-) -> AssistantMessage:
-    return AssistantMessage(
-        content=list(content),
-        model="fake",
-        stop_reason=stop_reason,
-        usage=usage or Usage(),
-        error_message=error_message,
-    )
+from app.infra.events import Event
+from app.infra.session import InMemorySessionStore
+from app.infra.tools import ToolRegistry
+from tests.checks import assert_no_question_below_a_question
+from tests.fakes import (
+    FakeLLM,
+    StreamingFakeLLM,
+    assistant,
+    make_bus,
+    make_profile,
+    make_registry,
+)
 
 
 def test_plain_answer_completes() -> None:
     async def scenario() -> None:
         events: list[Event] = []
-        store = InMemoryMessageStore()
+        store = InMemorySessionStore()
         llm = FakeLLM(
             [
                 assistant(
@@ -163,9 +84,23 @@ def test_plain_answer_completes() -> None:
             "turn_end",
             "run_finished",
         ]
-        # Every event belongs to the session and is numbered in order.
+        # Every event belongs to the session and the run, and is numbered in
+        # order inside that run.
         assert {event.session_id for event in events} == {"s1"}
+        assert {event.run_id for event in events} == {result.run_id}
         assert [event.seq for event in events] == list(range(1, len(events) + 1))
+
+        # The run records what it asked for, not just what came back.
+        request = events[0].data["request"]
+        assert request["system_prompt"] == "You are a test agent."
+        assert request["tools"] == []
+
+        # A message_end names an entry that is really stored.
+        entries = await store.entries("s1")
+        assert [entry.id for entry in entries] == [
+            event.data["message_id"] for event in events if event.type == "message_end"
+        ]
+        assert [entry.message.role for entry in entries] == ["user", "assistant"]
 
     asyncio.run(scenario())
 
@@ -190,7 +125,7 @@ def test_streaming_answer_emits_deltas_between_start_and_end() -> None:
             llm=llm,
             tools=make_registry([]),
             events=make_bus(events),
-            store=InMemoryMessageStore(),
+            store=InMemorySessionStore(),
         )
 
         result = await loop.run(
@@ -229,7 +164,7 @@ def test_tool_call_runs_and_feeds_result_back() -> None:
     async def scenario() -> None:
         recorder: list[dict[str, Any]] = []
         events: list[Event] = []
-        store = InMemoryMessageStore()
+        store = InMemorySessionStore()
         llm = FakeLLM(
             [
                 assistant(
@@ -281,13 +216,20 @@ def test_tool_call_runs_and_feeds_result_back() -> None:
         assert tool_finished.data["is_error"] is False
         assert tool_finished.data["content"] == "echo: hi"
 
+        # The tool result is stored before it is announced, and the event points
+        # at the entry, not at a copy of the content.
+        entries = await store.entries("s1")
+        assert tool_finished.data["message_id"] in [entry.id for entry in entries]
+        assert tool_finished.data["tool_call_id"] == "c1"
+        assert tool_finished.data["step"] == 1
+
     asyncio.run(scenario())
 
 
 def test_registered_but_unselected_tool_is_rejected() -> None:
     async def scenario() -> None:
         recorder: list[dict[str, Any]] = []
-        store = InMemoryMessageStore()
+        store = InMemorySessionStore()
         llm = FakeLLM(
             [
                 assistant(
@@ -332,7 +274,7 @@ def test_max_steps_stops_the_loop() -> None:
             llm=llm,
             tools=make_registry(recorder),
             events=make_bus([]),
-            store=InMemoryMessageStore(),
+            store=InMemorySessionStore(),
         )
 
         result = await loop.run(
@@ -351,7 +293,7 @@ def test_max_steps_stops_the_loop() -> None:
 def test_model_error_fails_the_run() -> None:
     async def scenario() -> None:
         events: list[Event] = []
-        store = InMemoryMessageStore()
+        store = InMemorySessionStore()
         llm = FakeLLM(
             [
                 assistant(
@@ -377,6 +319,7 @@ def test_model_error_fails_the_run() -> None:
         assert result.error_message == "provider exploded"
         assert events[-1].type == "run_failed"
         assert events[-1].data["error_message"] == "provider exploded"
+        assert events[-1].data["error"] is None
 
         # The failed assistant message is still stored for inspection.
         stored = await store.load("s1")
@@ -389,7 +332,7 @@ def test_truncated_reply_does_not_execute_tool_calls() -> None:
     async def scenario() -> None:
         recorder: list[dict[str, Any]] = []
         events: list[Event] = []
-        store = InMemoryMessageStore()
+        store = InMemorySessionStore()
         llm = FakeLLM(
             [
                 assistant(
@@ -419,7 +362,10 @@ def test_truncated_reply_does_not_execute_tool_calls() -> None:
         assert tool_message.is_error is True
         assert "output token limit" in tool_message.content
 
+        # The call that was skipped is still announced as finished, with the
+        # reason the model will see.
         tool_finished = next(event for event in events if event.type == "tool_finished")
+        assert tool_finished.data["is_error"] is True
 
     asyncio.run(scenario())
 
@@ -427,7 +373,7 @@ def test_truncated_reply_does_not_execute_tool_calls() -> None:
 def test_bad_tool_arguments_are_reported_without_running() -> None:
     async def scenario() -> None:
         recorder: list[dict[str, Any]] = []
-        store = InMemoryMessageStore()
+        store = InMemorySessionStore()
         llm = FakeLLM(
             [
                 assistant(
@@ -470,6 +416,8 @@ def test_cancellation_emits_terminal_event_and_propagates() -> None:
         started = asyncio.Event()
 
         class SlowLLM:
+            model = "test-model"
+
             async def complete(
                 self,
                 messages: list[Any],
@@ -480,7 +428,7 @@ def test_cancellation_emits_terminal_event_and_propagates() -> None:
                 await asyncio.sleep(10)
                 raise AssertionError("unreachable")
 
-        store = InMemoryMessageStore()
+        store = InMemorySessionStore()
         loop = AgentLoop(
             llm=SlowLLM(),
             tools=ToolRegistry(),
@@ -507,10 +455,218 @@ def test_cancellation_emits_terminal_event_and_propagates() -> None:
         assert events[-1].data["usage"]["total_tokens"] == 0
         assert events[-1].data["duration_ms"] > 0
 
-        # The started assistant message is intentionally left unterminated.
-        assert events[-2].type == "message_start"
+        # The answer that started is closed and stored, empty, so the session
+        # does not end on a question nobody answered.
+        assert events[-2].type == "message_end"
+        assert events[-2].data["message"]["stop_reason"] == "aborted"
 
         stored = await store.load("s1")
-        assert [message.role for message in stored] == ["user"]
+        assert [message.role for message in stored] == ["user", "assistant"]
+        assert is_aborted(stored[-1])
+        assert stored[-1].content == []
+
+    asyncio.run(scenario())
+
+
+def test_cancellation_keeps_the_part_of_the_answer_that_arrived() -> None:
+    async def scenario() -> None:
+        events: list[Event] = []
+        started = asyncio.Event()
+
+        class HalfThenStuck:
+            model = "test-model"
+
+            async def complete(
+                self,
+                messages: list[Any],
+                tools: list[Any] | None = None,
+                **kwargs: Any,
+            ) -> AssistantMessage:
+                on_delta = kwargs["on_delta"]
+                await on_delta(Delta(kind="thinking", text="I have a tool"))
+                await on_delta(Delta(kind="text", text="Let me check"))
+                await on_delta(Delta(kind="text", text=" the clock."))
+                started.set()
+                await asyncio.sleep(10)
+                raise AssertionError("unreachable")
+
+        store = InMemorySessionStore()
+        loop = AgentLoop(
+            llm=HalfThenStuck(),
+            tools=ToolRegistry(),
+            events=make_bus(events),
+            store=store,
+        )
+        task = asyncio.create_task(
+            loop.run(
+                session_id="s1",
+                user_input="what time is it",
+                profile=make_profile(tools=()),
+            )
+        )
+
+        await asyncio.wait_for(started.wait(), timeout=1)
+        task.cancel()
+
+        with pytest.raises(asyncio.CancelledError):
+            await task
+
+        # What the user saw on screen is still there, and the run says so.
+        stored = await store.load("s1")
+        assert stored[-1].text == "Let me check the clock."
+        assert stored[-1].thinking == "I have a tool"
+        assert is_aborted(stored[-1])
+        assert events[-1].data["output"] == "Let me check the clock."
+
+    asyncio.run(scenario())
+
+
+def test_the_turn_after_a_cancellation_hangs_off_the_partial_answer() -> None:
+    async def scenario() -> None:
+        started = asyncio.Event()
+
+        class HalfThenStuck:
+            model = "test-model"
+
+            async def complete(
+                self,
+                messages: list[Any],
+                tools: list[Any] | None = None,
+                **kwargs: Any,
+            ) -> AssistantMessage:
+                on_delta = kwargs["on_delta"]
+                await on_delta(Delta(kind="text", text="half an ans"))
+                started.set()
+                await asyncio.sleep(10)
+                raise AssertionError("unreachable")
+
+        store = InMemorySessionStore()
+        interrupted = AgentLoop(
+            llm=HalfThenStuck(),
+            tools=ToolRegistry(),
+            events=make_bus([]),
+            store=store,
+        )
+        task = asyncio.create_task(
+            interrupted.run(
+                session_id="s1",
+                user_input="first",
+                profile=make_profile(tools=()),
+            )
+        )
+        await asyncio.wait_for(started.wait(), timeout=1)
+        task.cancel()
+        with pytest.raises(asyncio.CancelledError):
+            await task
+
+        llm = FakeLLM([assistant(TextContent(text="second answer"))])
+        await AgentLoop(
+            llm=llm,
+            tools=ToolRegistry(),
+            events=make_bus([]),
+            store=store,
+        ).run(
+            session_id="s1",
+            user_input="second",
+            profile=make_profile(tools=()),
+        )
+
+        # The second question follows the aborted answer, not the first
+        # question. Half an answer is not sent back, so the model reads the two
+        # questions in a row -- which is what happened.
+        stored = await store.load("s1")
+        assert [message.role for message in stored] == [
+            "user",
+            "assistant",
+            "user",
+            "assistant",
+        ]
+        assert is_aborted(stored[1])
+        assert stored[3].text == "second answer"
+        sent = llm.requests[0]["messages"]
+        assert [message.role for message in sent] == ["system", "user", "user"]
+
+        await assert_no_question_below_a_question(store, "s1")
+
+    asyncio.run(scenario())
+
+
+def test_failed_run_keeps_the_provider_detail() -> None:
+    async def scenario() -> None:
+        events: list[Event] = []
+        store = InMemorySessionStore()
+        detail = ModelError(
+            type="RateLimitError",
+            message="slow down",
+            provider="deepseek",
+            status_code=429,
+            body='{"error": "rate"}',
+        )
+        llm = FakeLLM(
+            [
+                assistant(
+                    stop_reason="error",
+                    error_message="RateLimitError: slow down",
+                    error=detail,
+                )
+            ]
+        )
+        loop = AgentLoop(
+            llm=llm,
+            tools=make_registry([]),
+            events=make_bus(events),
+            store=store,
+        )
+
+        result = await loop.run(
+            session_id="s1",
+            user_input="hi",
+            profile=make_profile(),
+        )
+
+        assert result.error_message == "RateLimitError: slow down"
+        failed = events[-1]
+        assert failed.type == "run_failed"
+        assert failed.data["error"]["status_code"] == 429
+        assert failed.data["error"]["body"] == '{"error": "rate"}'
+
+        # The transcript explains the gap too, without the trace.
+        stored = await store.load("s1")
+        assert stored[-1].error is not None
+        assert stored[-1].error.status_code == 429
+
+    asyncio.run(scenario())
+
+
+def test_a_round_cut_off_during_a_tool_is_not_sent_back() -> None:
+    async def scenario() -> None:
+        store = InMemorySessionStore()
+        await store.ensure("s1", agent="test")
+        await store.append("s1", [UserMessage(content="do it")], ids=["u1"])
+        # What a run cancelled mid-tool leaves behind: a call with no result.
+        await store.append(
+            "s1",
+            [
+                assistant(
+                    ToolCallContent(id="c1", name="echo", arguments={"text": "hi"}),
+                    stop_reason="tool_use",
+                )
+            ],
+            ids=["a1"],
+        )
+
+        llm = FakeLLM([assistant(TextContent(text="ok"))])
+        await AgentLoop(
+            llm=llm,
+            tools=make_registry([]),
+            events=make_bus([]),
+            store=store,
+        ).run(session_id="s1", user_input="again", profile=make_profile())
+
+        # The unanswered call is not replayed, so the two questions are read in
+        # a row. Nothing was removed from the session.
+        sent = llm.requests[0]["messages"]
+        assert [message.role for message in sent] == ["system", "user", "user"]
+        assert len(await store.tree("s1")) == 4
 
     asyncio.run(scenario())

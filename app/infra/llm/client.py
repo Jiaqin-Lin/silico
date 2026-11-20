@@ -3,14 +3,15 @@
 from __future__ import annotations
 
 import inspect
-import os
 import time
-from collections.abc import Awaitable, Callable
 from dataclasses import dataclass, field
 from typing import Any
 
 import litellm
-from dotenv import load_dotenv
+
+from app.config import Settings
+from app.core.llm import DeltaHandler
+from app.core.messages import AssistantMessage, Message
 
 from .convert import (
     delta_from_chunk,
@@ -18,10 +19,8 @@ from .convert import (
     from_litellm_response,
     to_openai_messages,
 )
+from .errors import model_error
 from .estimate import estimated_usage
-from .types import AssistantMessage, Delta, Message
-
-DeltaHandler = Callable[[Delta], Awaitable[None] | None]
 
 
 @dataclass(frozen=True, slots=True)
@@ -30,25 +29,17 @@ class LLMConfig:
     api_key: str | None = None
     base_url: str | None = None
     temperature: float | None = None
-    max_tokens: int | None = None
     timeout_s: float | None = 120.0
     max_retries: int = 3
     # Anything else LiteLLM accepts, e.g. drop_params or reasoning_effort.
     extra: dict[str, Any] = field(default_factory=dict)
 
     @classmethod
-    def from_env(cls) -> LLMConfig:
-        load_dotenv()
-        model = os.getenv("MODEL")
-        if not model:
-            raise ValueError(
-                "MODEL is not set; copy .env.example to .env and fill it in"
-            )
+    def from_settings(cls, settings: Settings) -> LLMConfig:
         return cls(
-            model=model,
-            api_key=os.getenv("API_KEY") or None,
-            base_url=os.getenv("BASE_URL") or None,
-            max_tokens=_positive_int_from_env("MAX_TOKENS"),
+            model=settings.require_model(),
+            api_key=settings.api_key,
+            base_url=settings.base_url,
         )
 
 
@@ -65,6 +56,11 @@ class LLMClient:
 
     def __init__(self, config: LLMConfig) -> None:
         self._config = config
+
+    @property
+    def model(self) -> str:
+        """The model used when a profile does not name one."""
+        return self._config.model
 
     async def complete(
         self,
@@ -90,9 +86,7 @@ class LLMClient:
             "temperature": (
                 temperature if temperature is not None else self._config.temperature
             ),
-            "max_tokens": (
-                max_tokens if max_tokens is not None else self._config.max_tokens
-            ),
+            "max_tokens": max_tokens,
             "api_key": self._config.api_key,
             "base_url": self._config.base_url,
             "timeout": self._config.timeout_s,
@@ -161,6 +155,7 @@ class LLMClient:
                 update={
                     "stop_reason": "error",
                     "error_message": f"{type(exc).__name__}: {exc}",
+                    "error": model_error(exc),
                     "duration_ms": _elapsed_ms(started),
                 }
             )
@@ -174,19 +169,6 @@ class LLMClient:
 
 def _elapsed_ms(started: float) -> float:
     return (time.perf_counter() - started) * 1000
-
-
-def _positive_int_from_env(name: str) -> int | None:
-    raw = os.getenv(name)
-    if raw is None or not raw.strip():
-        return None
-    try:
-        value = int(raw)
-    except ValueError:
-        raise ValueError(f"{name} must be an integer, got {raw!r}") from None
-    if value <= 0:
-        raise ValueError(f"{name} must be positive")
-    return value
 
 
 def _with_usage(
@@ -208,9 +190,11 @@ def _with_usage(
 
 
 def _error(requested_model: str, exc: Exception, started: float) -> AssistantMessage:
+    detail = model_error(exc)
     return AssistantMessage(
         model=requested_model,
         stop_reason="error",
-        error_message=f"{type(exc).__name__}: {exc}",
+        error_message=f"{detail.type}: {detail.message}",
+        error=detail,
         duration_ms=_elapsed_ms(started),
     )

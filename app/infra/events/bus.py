@@ -1,5 +1,9 @@
+from __future__ import annotations
+
 import inspect
 import logging
+
+from app.core.ids import new_id
 
 from .types import Event, EventHandler, EventSubscription, EventType
 
@@ -7,42 +11,28 @@ logger = logging.getLogger(__name__)
 
 
 class EventBus:
-    """Fan out loop events to subscribers, numbered per session.
-
-    A failing subscriber is logged and skipped so it cannot abort a run.
-    """
-
     def __init__(self) -> None:
         self._handlers: dict[EventSubscription, list[EventHandler]] = {}
-        self._seq: dict[str, int] = {}
 
     def subscribe(self, event_type: EventSubscription, *handlers: EventHandler) -> None:
         self._handlers.setdefault(event_type, []).extend(handlers)
 
-    # def unsubscribe(
-    #     self, event_type: EventSubscription, *handlers: EventHandler
-    # ) -> None:
-    #     registered = self._handlers.get(event_type)
-    #     if registered is None:
-    #         return
-    #     for handler in handlers:
-    #         registered[:] = [item for item in registered if item != handler]
-    #     if not registered:
-    #         self._handlers.pop(event_type, None)
-
-    async def emit(
-        self, event_type: EventType, session_id: str, **data: object
+    def unsubscribe(
+        self, event_type: EventSubscription, *handlers: EventHandler
     ) -> None:
-        """Number the event, then hand it to every subscriber.
+        registered = self._handlers.get(event_type)
+        if registered is None:
+            return
+        for handler in handlers:
+            registered[:] = [item for item in registered if item != handler]
+        if not registered:
+            self._handlers.pop(event_type, None)
 
-        Numbering lives in memory, so it restarts with the process. A sink that
-        outlives the process must compare against the last seq it stored.
-        """
-        seq = self._seq.get(session_id, 0) + 1
-        self._seq[session_id] = seq
+    def start_run(self, session_id: str) -> RunEvents:
+        return RunEvents(self, session_id=session_id, run_id=new_id())
 
-        event = Event(type=event_type, session_id=session_id, seq=seq, data=dict(data))
-        handlers = self._handlers.get(event_type, []) + self._handlers.get("*", [])
+    async def publish(self, event: Event) -> None:
+        handlers = self._handlers.get(event.type, []) + self._handlers.get("*", [])
         for handler in handlers:
             try:
                 result = handler(event)
@@ -52,9 +42,33 @@ class EventBus:
                 logger.exception(
                     "event handler failed",
                     extra={
-                        "event_type": event_type,
-                        "session_id": session_id,
-                        "seq": seq,
+                        "event_id": event.id,
+                        "event_type": event.type,
+                        "session_id": event.session_id,
+                        "run_id": event.run_id,
+                        "seq": event.seq,
                         "handler": getattr(handler, "__qualname__", repr(handler)),
                     },
                 )
+
+
+class RunEvents:
+    __slots__ = ("_bus", "_seq", "run_id", "session_id")
+
+    def __init__(self, bus: EventBus, *, session_id: str, run_id: str) -> None:
+        self._bus = bus
+        self._seq = 0
+        self.session_id = session_id
+        self.run_id = run_id
+
+    async def emit(self, event_type: EventType, **data: object) -> Event:
+        self._seq += 1
+        event = Event(
+            type=event_type,
+            session_id=self.session_id,
+            run_id=self.run_id,
+            seq=self._seq,
+            data=dict(data),
+        )
+        await self._bus.publish(event)
+        return event

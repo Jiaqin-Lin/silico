@@ -1,6 +1,6 @@
 from math import ceil
 
-from app.infra.llm import (
+from app.core.messages import (
     AssistantMessage,
     SystemMessage,
     TextContent,

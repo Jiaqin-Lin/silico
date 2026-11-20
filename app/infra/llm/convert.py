@@ -7,11 +7,12 @@ from typing import Any
 
 import litellm
 
-from .types import (
+from app.core.messages import (
     AssistantContent,
     AssistantMessage,
     Delta,
     Message,
+    ModelError,
     StopReason,
     SystemMessage,
     TextContent,
@@ -141,6 +142,11 @@ def from_litellm_response(
         usage=_map_usage(_get(response, "usage"), cost_usd=_response_cost(response)),
         stop_reason=stop_reason,
         error_message=error_message,
+        error=(
+            ModelError(type="provider_stop", message=error_message)
+            if error_message is not None
+            else None
+        ),
         duration_ms=duration_ms,
     )
 
@@ -252,6 +258,11 @@ def from_litellm_chunks(
         usage=usage,
         stop_reason=stop_reason,
         error_message=error_message,
+        error=(
+            ModelError(type="provider_stop", message=error_message)
+            if error_message is not None
+            else None
+        ),
         duration_ms=duration_ms,
     )
 
@@ -421,5 +432,6 @@ def _error_message(
         model=requested_model,
         stop_reason="error",
         error_message=text,
+        error=ModelError(type="provider_payload", message=text),
         duration_ms=duration_ms,
     )

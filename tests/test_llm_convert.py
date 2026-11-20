@@ -2,7 +2,7 @@ import json
 from types import SimpleNamespace
 from typing import Any
 
-from app.infra.llm import (
+from app.core.messages import (
     AssistantMessage,
     Delta,
     SystemMessage,

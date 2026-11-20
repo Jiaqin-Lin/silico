@@ -1,4 +1,5 @@
-from .bus import EventBus
+from .bus import EventBus, RunEvents
+from .postgres import PostgresEventSink
 from .types import Event, EventHandler, EventSubscription, EventType
 
 __all__ = [
@@ -7,4 +8,6 @@ __all__ = [
     "EventHandler",
     "EventSubscription",
     "EventType",
+    "PostgresEventSink",
+    "RunEvents",
 ]

@@ -29,3 +29,8 @@ htmlcov/
 
 # Local data
 data/
+
+# Build output
+dist/
+build/
+*.egg-info/

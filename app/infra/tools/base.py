@@ -9,12 +9,6 @@ from pydantic import BaseModel
 
 @dataclass(slots=True)
 class ToolResult:
-    """Outcome of one tool call.
-
-    `content` is what the model sees, `details` is the raw value kept for
-    logs/UI. A `ToolResultMessage` is this shape plus call identity.
-    """
-
     content: str
     is_error: bool = False
     details: Any = None
@@ -23,8 +17,6 @@ class ToolResult:
 
 @dataclass(slots=True, frozen=True)
 class ToolContext:
-    """Per-run values a tool may need. Kept empty of app dependencies."""
-
     session_id: str = ""
 
 

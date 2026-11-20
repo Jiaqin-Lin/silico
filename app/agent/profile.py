@@ -8,7 +8,6 @@ class AgentProfile(BaseModel):
     model_config = ConfigDict(extra="forbid", frozen=True)
 
     name: str = Field(min_length=1)
-    # Overrides LLMConfig.model for this agent when set.
     model: str | None = None
     system_prompt: str = Field(min_length=1)
     tools: list[str] = Field(default_factory=list)

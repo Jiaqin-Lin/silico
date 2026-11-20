@@ -1,0 +1,56 @@
+"""The composition root builds something that really runs.
+
+The model is scripted and the tools are the test doubles, but the database is
+real: the point is that `build_runtime` wires the same store, bus, and sink the
+rest of the suite checks one at a time.
+"""
+
+from __future__ import annotations
+
+import asyncio
+
+from app.bootstrap import Runtime, build_runtime
+from app.core.messages import TextContent
+from tests.fakes import FakeLLM, assistant, make_profile, make_registry
+from tests.pg import TEST_DSN, empty_database
+
+
+async def event_types(runtime: Runtime, run_id: str) -> list[str]:
+    async with runtime.database.connection() as connection:
+        cursor = await connection.execute(
+            "select type from run_event where run_id = %s order by seq",
+            (run_id,),
+        )
+        return [row["type"] for row in await cursor.fetchall()]
+
+
+def test_a_runtime_answers_and_writes_both_records() -> None:
+    async def scenario() -> None:
+        # Skips when Postgres is absent and starts from empty tables.
+        await empty_database()
+
+        runtime = await build_runtime(
+            database_url=TEST_DSN,
+            llm=FakeLLM([assistant(TextContent(text="hello back"))]),
+            tools=make_registry([]),
+        )
+        try:
+            result = await runtime.conversation.say(
+                session_id="boot1",
+                text="hello",
+                profile=make_profile(),
+            )
+            await runtime.sink.flush()
+
+            assert result.output == "hello back"
+            assert [entry.kind for entry in await runtime.store.entries("boot1")] == [
+                "user",
+                "assistant",
+            ]
+            types = await event_types(runtime, result.run_id)
+            assert types[0] == "run_started"
+            assert types[-1] == "run_finished"
+        finally:
+            await runtime.close()
+
+    asyncio.run(scenario())

@@ -1,18 +1,3 @@
-"""The agent loop: ask the model, run its tools, repeat until it stops.
-
-One run is:
-    run_started
-    turn_start -> message_start -> message_delta* -> message_end
-               -> tool_started / tool_finished (+ the tool result message)
-               -> turn_end
-    ...
-    run_finished | run_failed | run_cancelled
-
-Tools run one at a time. That is deliberate: parallel calls make ordering,
-cancellation, and partial failures harder to reason about, and there is no
-measurable need for it yet.
-"""
-
 from __future__ import annotations
 
 import asyncio
@@ -21,38 +6,61 @@ import time
 from dataclasses import dataclass
 from typing import Any, Literal
 
-from app.infra.events import EventBus
-from app.infra.llm import (
+from app.core.ids import new_id
+from app.core.llm import LLM
+from app.core.messages import (
+    AssistantContent,
     AssistantMessage,
     Delta,
-    LLMClient,
     Message,
     SystemMessage,
+    TextContent,
+    ThinkingContent,
     ToolCallContent,
     ToolResultMessage,
     Usage,
     UserMessage,
+    is_aborted,
+    message_to_dict,
 )
-from app.infra.store import MessageStore
-from app.infra.tools import ToolContext, ToolResult, ToolRegistry
+from app.infra.events import EventBus, RunEvents
+from app.infra.session import SessionStore
+from app.infra.tools import ToolContext, ToolRegistry, ToolResult
 
 from .profile import AgentProfile
 
 RunStopReason = Literal["completed", "max_steps", "error"]
 
 
+class _InFlight:
+    def __init__(self, *, entry_id: str, step: int) -> None:
+        self.entry_id = entry_id
+        self.step = step
+        self._text: list[str] = []
+        self._thinking: list[str] = []
+
+    def add(self, delta: Delta) -> None:
+        if delta.kind == "text":
+            self._text.append(delta.text)
+        else:
+            self._thinking.append(delta.text)
+
+    def message(self, model: str) -> AssistantMessage:
+        content: list[AssistantContent] = []
+        thinking = "".join(self._thinking)
+        if thinking:
+            content.append(ThinkingContent(thinking=thinking))
+        text = "".join(self._text)
+        if text:
+            content.append(TextContent(text=text))
+        return AssistantMessage(content=content, model=model, stop_reason="aborted")
+
+
 @dataclass(slots=True)
 class RunResult:
-    """Outcome of one run.
-
-    `output` is the text of the last assistant message.
-    `messages` only contains messages produced by this run, not prior history.
-    Errors are returned here (with `stop_reason="error"`); cancellation is the
-    only path that raises.
-    """
-
     agent: str
     session_id: str
+    run_id: str
     output: str
     steps: int
     usage: Usage
@@ -66,10 +74,10 @@ class AgentLoop:
     def __init__(
         self,
         *,
-        llm: LLMClient,
+        llm: LLM,
         tools: ToolRegistry,
         events: EventBus,
-        store: MessageStore,
+        store: SessionStore,
     ) -> None:
         self._llm = llm
         self._tools = tools
@@ -89,14 +97,20 @@ class AgentLoop:
         selected_tools = self._tools.select(profile.tools)
         available = {tool.name for tool in selected_tools}
         tool_specs = self._tools.specs(profile.tools)
+        model = profile.model or self._llm.model
 
-        # The profile owns the system prompt, so stored system messages from an
-        # older profile are dropped instead of stacking up.
+        await self._store.ensure(session_id, agent=profile.name, model=model)
+        path = await self._store.entries(session_id)
+
         history = [
-            message
-            for message in await self._store.load(session_id)
-            if not isinstance(message, SystemMessage)
+            entry.message
+            for entry in path
+            if not isinstance(entry.message, SystemMessage)
+            and not is_aborted(entry.message)
         ]
+        history = _complete_tool_rounds(history)
+
+        events = self._events.start_run(session_id)
 
         user_message = UserMessage(content=user_input)
         messages: list[Message] = [
@@ -106,19 +120,41 @@ class AgentLoop:
         ]
         new_messages: list[Message] = [user_message]
 
-        await self._events.emit(
+        await events.emit(
             "run_started",
-            session_id,
             agent=profile.name,
             input=user_input,
+            request={
+                "model": model,
+                "temperature": profile.temperature,
+                "max_tokens": profile.max_tokens,
+                "tools": [spec["function"]["name"] for spec in tool_specs],
+                "system_prompt": profile.system_prompt,
+            },
+            current_entry_id=path[-1].id if path else None,
         )
-        await self._emit_message("message_start", session_id, user_message)
-        await self._emit_message("message_end", session_id, user_message)
-        await self._store.append(session_id, [user_message])
+
+        user_entry_id = new_id()
+        await self._emit_message(
+            events,
+            "message_start",
+            step=0,
+            message_id=user_entry_id,
+            message=user_message,
+        )
+        await self._store.append(session_id, [user_message], ids=[user_entry_id])
+        await self._emit_message(
+            events,
+            "message_end",
+            step=0,
+            message_id=user_entry_id,
+            message=user_message,
+        )
 
         steps = 0
         output = ""
         usage = Usage()
+        in_flight: _InFlight | None = None
 
         def elapsed_ms() -> float:
             return (time.perf_counter() - started) * 1000
@@ -129,6 +165,7 @@ class AgentLoop:
             return RunResult(
                 agent=profile.name,
                 session_id=session_id,
+                run_id=events.run_id,
                 output=output,
                 steps=steps,
                 usage=usage,
@@ -141,18 +178,23 @@ class AgentLoop:
         try:
             while steps < profile.max_steps:
                 steps += 1
-                await self._events.emit("turn_start", session_id, step=steps)
+                await events.emit("turn_start", step=steps)
 
-                # Opened before the request so deltas have something to land in.
-                # message_end carries the finished message; this one is empty.
+                reply_id = new_id()
+                in_flight = _InFlight(entry_id=reply_id, step=steps)
                 await self._emit_message(
+                    events,
                     "message_start",
-                    session_id,
-                    AssistantMessage(model=profile.model or ""),
+                    step=steps,
+                    message_id=reply_id,
+                    message=AssistantMessage(model=model),
                 )
 
                 reply = await self._ask(
-                    session_id=session_id,
+                    events=events,
+                    step=steps,
+                    message_id=reply_id,
+                    in_flight=in_flight,
                     messages=messages,
                     tool_specs=tool_specs,
                     profile=profile,
@@ -161,21 +203,29 @@ class AgentLoop:
                 output = reply.text
                 messages.append(reply)
                 new_messages.append(reply)
-                await self._store.append(session_id, [reply])
-                await self._emit_message("message_end", session_id, reply)
+                await self._store.append(session_id, [reply], ids=[reply_id])
+                await self._emit_message(
+                    events,
+                    "message_end",
+                    step=steps,
+                    message_id=reply_id,
+                    message=reply,
+                )
+                in_flight = None
 
                 if reply.stop_reason == "error":
                     error_message = reply.error_message or "model request failed"
-                    await self._events.emit(
-                        "turn_end",
-                        session_id,
-                        step=steps,
-                        stop_reason=reply.stop_reason,
+                    await events.emit(
+                        "turn_end", step=steps, stop_reason=reply.stop_reason
                     )
-                    await self._events.emit(
+                    await events.emit(
                         "run_failed",
-                        session_id,
                         error_message=error_message,
+                        error=(
+                            reply.error.model_dump(mode="json")
+                            if reply.error is not None
+                            else None
+                        ),
                         steps=steps,
                         duration_ms=elapsed_ms(),
                     )
@@ -183,15 +233,11 @@ class AgentLoop:
 
                 tool_calls = reply.tool_calls
                 if not tool_calls:
-                    await self._events.emit(
-                        "turn_end",
-                        session_id,
-                        step=steps,
-                        stop_reason=reply.stop_reason,
+                    await events.emit(
+                        "turn_end", step=steps, stop_reason=reply.stop_reason
                     )
-                    await self._events.emit(
+                    await events.emit(
                         "run_finished",
-                        session_id,
                         stop_reason="completed",
                         output=output,
                         steps=steps,
@@ -202,6 +248,8 @@ class AgentLoop:
 
                 tool_results = await self._run_tool_calls(
                     session_id=session_id,
+                    events=events,
+                    step=steps,
                     reply=reply,
                     tool_context=tool_context,
                     available=available,
@@ -209,17 +257,10 @@ class AgentLoop:
                 )
                 messages.extend(tool_results)
                 new_messages.extend(tool_results)
-                await self._store.append(session_id, tool_results)
-                await self._events.emit(
-                    "turn_end",
-                    session_id,
-                    step=steps,
-                    stop_reason=reply.stop_reason,
-                )
+                await events.emit("turn_end", step=steps, stop_reason=reply.stop_reason)
 
-            await self._events.emit(
+            await events.emit(
                 "run_finished",
-                session_id,
                 stop_reason="max_steps",
                 output=output,
                 steps=steps,
@@ -228,9 +269,16 @@ class AgentLoop:
             )
             return result("max_steps")
         except asyncio.CancelledError:
-            await self._events.emit(
+            if in_flight is not None:
+                kept = await self._keep_in_flight(
+                    session_id=session_id,
+                    events=events,
+                    in_flight=in_flight,
+                    model=model or "",
+                )
+                output = kept or output
+            await events.emit(
                 "run_cancelled",
-                session_id,
                 output=output,
                 steps=steps,
                 usage=usage.model_dump(mode="json"),
@@ -238,18 +286,42 @@ class AgentLoop:
             )
             raise
 
-    async def _ask(
+    async def _keep_in_flight(
         self,
         *,
         session_id: str,
+        events: RunEvents,
+        in_flight: _InFlight,
+        model: str,
+    ) -> str:
+        message = in_flight.message(model)
+        await self._store.append(session_id, [message], ids=[in_flight.entry_id])
+        await self._emit_message(
+            events,
+            "message_end",
+            step=in_flight.step,
+            message_id=in_flight.entry_id,
+            message=message,
+        )
+        return message.text
+
+    async def _ask(
+        self,
+        *,
+        events: RunEvents,
+        step: int,
+        message_id: str,
+        in_flight: _InFlight,
         messages: list[Message],
         tool_specs: list[dict[str, Any]],
         profile: AgentProfile,
     ) -> AssistantMessage:
         async def on_delta(delta: Delta) -> None:
-            await self._events.emit(
+            in_flight.add(delta)
+            await events.emit(
                 "message_delta",
-                session_id,
+                step=step,
+                message_id=message_id,
                 kind=delta.kind,
                 delta=delta.text,
             )
@@ -267,6 +339,8 @@ class AgentLoop:
         self,
         *,
         session_id: str,
+        events: RunEvents,
+        step: int,
         reply: AssistantMessage,
         tool_context: ToolContext,
         available: set[str],
@@ -275,9 +349,9 @@ class AgentLoop:
         results: list[ToolResultMessage] = []
 
         for call in reply.tool_calls:
-            await self._events.emit(
+            await events.emit(
                 "tool_started",
-                session_id,
+                step=step,
                 tool_call_id=call.id,
                 tool_name=call.name,
                 arguments=call.arguments,
@@ -301,19 +375,20 @@ class AgentLoop:
             )
             results.append(message)
 
-            # `content` is what the model saw; the raw `details` stays on the
-            # tool result message so this payload does not duplicate it.
-            await self._events.emit(
+            # Stored first, then announced: `message_id` names an entry that
+            # already holds the content and the raw `details`.
+            entry_id = new_id()
+            await self._store.append(session_id, [message], ids=[entry_id])
+            await events.emit(
                 "tool_finished",
-                session_id,
+                step=step,
                 tool_call_id=call.id,
                 tool_name=call.name,
+                message_id=entry_id,
                 is_error=result.is_error,
                 content=result.content,
                 duration_ms=result.duration_ms,
             )
-            await self._emit_message("message_start", session_id, message)
-            await self._emit_message("message_end", session_id, message)
 
         return results
 
@@ -353,15 +428,45 @@ class AgentLoop:
 
     async def _emit_message(
         self,
+        events: RunEvents,
         event_type: Literal["message_start", "message_end"],
-        session_id: str,
+        *,
+        step: int,
+        message_id: str,
         message: Message,
     ) -> None:
-        await self._events.emit(
+        await events.emit(
             event_type,
-            session_id,
-            message=message.model_dump(mode="json"),
+            step=step,
+            message_id=message_id,
+            message=message_to_dict(message),
         )
+
+
+def _complete_tool_rounds(messages: list[Message]) -> list[Message]:
+    """Drop a round of tool calls whose results were never all stored.
+
+    A run cancelled (or a process killed) while a tool was running leaves an
+    answer that asks for results which do not exist. Providers reject that
+    shape, so the round is left out of what the model reads next. The tree keeps
+    it: what happened is still in the transcript, it is only not replayed.
+
+    Only the last round can be incomplete -- the next message is written after
+    the round before it finished -- so this looks backwards once and stops.
+    """
+    for index in range(len(messages) - 1, -1, -1):
+        message = messages[index]
+        if not isinstance(message, AssistantMessage) or not message.tool_calls:
+            continue
+        answered = {
+            later.tool_call_id
+            for later in messages[index + 1 :]
+            if isinstance(later, ToolResultMessage)
+        }
+        if all(call.id in answered for call in message.tool_calls):
+            return messages
+        return messages[:index]
+    return messages
 
 
 def _json_safe(value: Any) -> Any:

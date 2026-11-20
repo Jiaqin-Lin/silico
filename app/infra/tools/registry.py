@@ -62,11 +62,6 @@ class ToolRegistry:
         *,
         available: set[str] | None = None,
     ) -> ToolResult:
-        """Validate and run one tool call. Never raises for tool failures.
-
-        `available` is the set the current agent profile may use. Registered
-        tools outside that set are reported as unknown, not executed.
-        """
         started = time.perf_counter()
 
         def elapsed_ms() -> float:
@@ -127,7 +122,8 @@ class ToolRegistry:
         except Exception as exc:
             logger.exception("tool '%s' returned unserializable output", name)
             return fail(
-                f"tool '{name}' returned unserializable output: {type(exc).__name__}: {exc}",
+                f"tool '{name}' returned unserializable output: "
+                f"{type(exc).__name__}: {exc}",
             )
 
         return ToolResult(

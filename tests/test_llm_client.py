@@ -4,11 +4,10 @@ from typing import Any
 
 import litellm
 
+from app.core.messages import SystemMessage, UserMessage
 from app.infra.llm import (
     LLMClient,
     LLMConfig,
-    SystemMessage,
-    UserMessage,
 )
 
 
@@ -40,7 +39,6 @@ def test_complete_sends_the_expected_request(monkeypatch: Any) -> None:
             api_key="key",
             base_url="https://example.invalid",
             temperature=0.2,
-            max_tokens=100,
             max_retries=0,
         )
     )
@@ -56,6 +54,7 @@ def test_complete_sends_the_expected_request(monkeypatch: Any) -> None:
             ],
             model="profile-model",
             temperature=0.5,
+            max_tokens=100,
         )
 
         assert message.text == "hello"
@@ -318,12 +317,3 @@ def test_reasoning_effort_drops_temperature(monkeypatch: Any) -> None:
 
     assert captured["reasoning_effort"] == "high"
     assert captured["temperature"] is None
-
-
-def test_from_env_reads_max_tokens(monkeypatch: Any) -> None:
-    monkeypatch.setenv("MODEL", "configured-model")
-    monkeypatch.setenv("MAX_TOKENS", "8192")
-
-    config = LLMConfig.from_env()
-
-    assert config.max_tokens == 8192

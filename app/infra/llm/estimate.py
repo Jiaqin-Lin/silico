@@ -13,7 +13,7 @@ import json
 from math import ceil
 from typing import Any
 
-from .types import (
+from app.core.messages import (
     AssistantMessage,
     Message,
     SystemMessage,

@@ -1,17 +1,12 @@
-"""Messages exchanged with the model, in a format the app owns.
-
-LiteLLM/OpenAI shapes only exist at the client boundary (`convert.py`).
-Everything else, including the agent loop and the store, uses these types.
-"""
-
 from __future__ import annotations
 
+from collections.abc import Mapping
 from datetime import UTC, datetime
 from typing import Annotated, Any, Literal
 
-from pydantic import BaseModel, ConfigDict, Field
+from pydantic import BaseModel, ConfigDict, Field, TypeAdapter
 
-StopReason = Literal["stop", "length", "tool_use", "error"]
+StopReason = Literal["stop", "length", "tool_use", "error", "aborted"]
 
 
 def _now() -> datetime:
@@ -19,15 +14,6 @@ def _now() -> datetime:
 
 
 class Usage(BaseModel):
-    """Token counts and cost for one request.
-
-    `input_tokens` excludes cached tokens; `total_tokens` is the sum of all
-    four counts. This matches how pi reports usage.
-
-    `estimated` is True when the provider reported nothing and the counts were
-    measured from the text instead. Read the numbers, but do not bill on them.
-    """
-
     model_config = ConfigDict(extra="forbid", frozen=True)
 
     input_tokens: int = 0
@@ -62,8 +48,6 @@ class TextContent(BaseModel):
 
 
 class ThinkingContent(BaseModel):
-    """What the model reasoned before answering."""
-
     model_config = ConfigDict(extra="forbid", frozen=True)
 
     type: Literal["thinking"] = "thinking"
@@ -77,8 +61,6 @@ class ToolCallContent(BaseModel):
     id: str
     name: str
     arguments: dict[str, Any] = Field(default_factory=dict)
-    # Set when the provider sent arguments that are not a JSON object. The
-    # agent loop turns this into an error tool result so the model can retry.
     arguments_error: str | None = None
 
 
@@ -89,12 +71,20 @@ AssistantContent = Annotated[
 
 
 class Delta(BaseModel):
-    """One piece of a message, emitted while it streams."""
-
     model_config = ConfigDict(extra="forbid", frozen=True)
 
     kind: Literal["text", "thinking"]
     text: str
+
+
+class ModelError(BaseModel):
+    model_config = ConfigDict(extra="forbid", frozen=True)
+
+    type: str = "Exception"
+    message: str = ""
+    provider: str | None = None
+    status_code: int | None = None
+    body: str | None = None
 
 
 class SystemMessage(BaseModel):
@@ -121,6 +111,7 @@ class AssistantMessage(BaseModel):
     usage: Usage = Field(default_factory=Usage)
     stop_reason: StopReason = "stop"
     error_message: str | None = None
+    error: ModelError | None = None
     duration_ms: float | None = None
     timestamp: datetime = Field(default_factory=_now)
 
@@ -149,10 +140,8 @@ class ToolResultMessage(BaseModel):
     role: Literal["toolResult"] = "toolResult"
     tool_call_id: str
     tool_name: str
-    # Mirrors `ToolResult`: content for the model, the rest for logs/UI.
     content: str
     is_error: bool = False
-    # Raw tool value for logs/UI. JSON-safe; never sent to the model.
     details: Any | None = None
     duration_ms: float = 0.0
     timestamp: datetime = Field(default_factory=_now)
@@ -162,3 +151,18 @@ Message = Annotated[
     SystemMessage | UserMessage | AssistantMessage | ToolResultMessage,
     Field(discriminator="role"),
 ]
+
+
+def is_aborted(message: Message) -> bool:
+    return isinstance(message, AssistantMessage) and message.stop_reason == "aborted"
+
+
+_message_adapter: TypeAdapter[Any] = TypeAdapter(Message)
+
+
+def message_to_dict(message: Message) -> dict[str, Any]:
+    return message.model_dump(mode="json")
+
+
+def message_from_dict(payload: Mapping[str, Any]) -> Message:
+    return _message_adapter.validate_python(dict(payload))
