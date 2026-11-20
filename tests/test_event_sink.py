@@ -11,8 +11,8 @@ from app.infra.events.postgres import PostgresEventSink
 from tests.pg import postgres
 
 
-def event(kind: str = "turn_start") -> Event:
-    return Event(type=kind, session_id="s1", run_id="r1", seq=1, data={"step": 1})
+def event(kind: str = "turn_start", seq: int = 1) -> Event:
+    return Event(type=kind, session_id="s1", run_id="r1", seq=seq, data={"step": 1})
 
 
 async def rows(database: Database, session_id: str = "s1") -> list[dict[str, Any]]:
@@ -58,8 +58,8 @@ def test_close_writes_what_is_left() -> None:
     async def scenario() -> None:
         async with postgres() as database:
             sink = PostgresEventSink(database, batch_size=100, flush_interval_s=30)
-            for _ in range(5):
-                sink.record(event())
+            for seq in range(1, 6):
+                sink.record(event(seq=seq))
 
             await sink.close()
 
@@ -98,8 +98,8 @@ def test_a_full_buffer_drops_the_oldest() -> None:
             sink = PostgresEventSink(
                 database, batch_size=2, max_pending=2, flush_interval_s=30
             )
-            for _ in range(5):
-                sink.record(event())
+            for seq in range(1, 6):
+                sink.record(event(seq=seq))
 
             assert sink.dropped == 3
             await sink.close()
@@ -114,8 +114,8 @@ def test_skipped_types_are_never_written() -> None:
             sink = PostgresEventSink(
                 database, batch_size=10, flush_interval_s=30, skip={"message_delta"}
             )
-            sink.record(event("message_delta"))
-            sink.record(event("message_end"))
+            sink.record(event("message_delta", seq=1))
+            sink.record(event("message_end", seq=2))
 
             await sink.close()
 
@@ -134,6 +134,7 @@ def test_a_dead_database_does_not_reach_the_caller() -> None:
 
             # The caller is the agent loop; a lost event must not fail a run.
             await sink.flush()
+            assert sink.dropped == 1
             await sink.close()
 
     asyncio.run(scenario())

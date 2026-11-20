@@ -11,7 +11,7 @@ import asyncio
 
 import pytest
 
-from app.agent import CannotFork, Conversation
+from app.agent import CannotFork, Conversation, SessionBusy
 from app.agent.loop import AgentLoop
 from app.core.messages import AssistantMessage, TextContent, ToolCallContent
 from app.infra.events import EventBus
@@ -31,6 +31,61 @@ def build(
         store=store,
     )
     return Conversation(loop=loop, store=store), llm
+
+
+class BlockingLLM(FakeLLM):
+    def __init__(
+        self,
+        replies: list[AssistantMessage],
+        started: asyncio.Event,
+        release: asyncio.Event,
+    ) -> None:
+        super().__init__(replies)
+        self._started = started
+        self._release = release
+
+    async def complete(self, messages, tools=None, **kwargs):  # type: ignore[no-untyped-def]
+        self._started.set()
+        await self._release.wait()
+        return await super().complete(messages, tools, **kwargs)
+
+
+def test_a_second_turn_in_one_session_is_refused_while_it_runs() -> None:
+    async def scenario() -> None:
+        store = InMemorySessionStore()
+        started = asyncio.Event()
+        release = asyncio.Event()
+        llm = BlockingLLM(
+            [assistant(TextContent(text="one")), assistant(TextContent(text="two"))],
+            started,
+            release,
+        )
+        conversation = Conversation(
+            loop=AgentLoop(
+                llm=llm,
+                tools=make_registry([]),
+                events=EventBus(),
+                store=store,
+            ),
+            store=store,
+        )
+        profile = make_profile(tools=())
+
+        first = asyncio.create_task(
+            conversation.say(session_id="s1", text="first", profile=profile)
+        )
+        await started.wait()
+
+        with pytest.raises(SessionBusy, match="already running"):
+            await conversation.say(session_id="s1", text="second", profile=profile)
+
+        release.set()
+        assert (await first).output == "one"
+
+        second = await conversation.say(session_id="s1", text="second", profile=profile)
+        assert second.output == "two"
+
+    asyncio.run(scenario())
 
 
 def test_say_extends_the_path_it_is_on() -> None:

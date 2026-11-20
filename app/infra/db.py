@@ -16,14 +16,22 @@ from psycopg_pool import AsyncConnectionPool
 
 from app.config import Settings
 
+_MIGRATION_LOCK_ID = 0x7265_7562
+
+
+def _migration_files() -> list[tuple[str, str]]:
+    root = resources.files("app.infra").joinpath("migrations")
+    files = sorted(
+        (item for item in root.iterdir() if item.name.endswith(".sql")),
+        key=lambda item: item.name,
+    )
+    return [
+        (item.name.removesuffix(".sql"), item.read_text(encoding="utf-8"))
+        for item in files
+    ]
+
 
 class Database:
-    """A small wrapper over one connection pool.
-
-    `open()` also creates the tables when they are missing, which is enough for
-    one app with one schema. Anything beyond that wants real migrations.
-    """
-
     def __init__(self, pool: AsyncConnectionPool) -> None:
         self._pool = pool
 
@@ -60,16 +68,35 @@ class Database:
             yield connection
 
     async def migrate(self) -> None:
-        """Apply `schema.sql`. Safe to run on every start."""
-        # Read as a package resource, not a path beside this file: the path
-        # form breaks as soon as the package is installed from a wheel.
-        sql = (
-            resources.files("app.infra")
-            .joinpath("schema.sql")
-            .read_text(encoding="utf-8")
-        )
         async with self._pool.connection() as connection:
-            await connection.execute(sql)
+            await connection.execute(
+                "select pg_advisory_lock(%s)", (_MIGRATION_LOCK_ID,)
+            )
+            try:
+                async with connection.transaction():
+                    await connection.execute(
+                        "create table if not exists schema_migrations ("
+                        "version text primary key, "
+                        "applied_at timestamptz not null default now())"
+                    )
+                    cursor = await connection.execute(
+                        "select version from schema_migrations"
+                    )
+                    applied = {row["version"] for row in await cursor.fetchall()}
+
+                for version, sql in _migration_files():
+                    if version in applied:
+                        continue
+                    async with connection.transaction():
+                        await connection.execute(sql)
+                        await connection.execute(
+                            "insert into schema_migrations (version) values (%s)",
+                            (version,),
+                        )
+            finally:
+                await connection.execute(
+                    "select pg_advisory_unlock(%s)", (_MIGRATION_LOCK_ID,)
+                )
 
     async def close(self) -> None:
         await self._pool.close()

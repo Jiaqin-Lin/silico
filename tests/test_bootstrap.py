@@ -10,8 +10,13 @@ from __future__ import annotations
 import asyncio
 
 from app.bootstrap import Runtime, build_runtime
-from app.core.messages import TextContent
-from tests.fakes import FakeLLM, assistant, make_profile, make_registry
+from app.core.messages import Delta, TextContent
+from tests.fakes import (
+    StreamingFakeLLM,
+    assistant,
+    make_profile,
+    make_registry,
+)
 from tests.pg import TEST_DSN, empty_database
 
 
@@ -31,7 +36,10 @@ def test_a_runtime_answers_and_writes_both_records() -> None:
 
         runtime = await build_runtime(
             database_url=TEST_DSN,
-            llm=FakeLLM([assistant(TextContent(text="hello back"))]),
+            llm=StreamingFakeLLM(
+                [assistant(TextContent(text="hello back"))],
+                [Delta(kind="text", text="hello "), Delta(kind="text", text="back")],
+            ),
             tools=make_registry([]),
         )
         try:
@@ -50,6 +58,8 @@ def test_a_runtime_answers_and_writes_both_records() -> None:
             types = await event_types(runtime, result.run_id)
             assert types[0] == "run_started"
             assert types[-1] == "run_finished"
+            assert "message_delta" not in types
+            assert types.count("message_end") == 2
         finally:
             await runtime.close()
 

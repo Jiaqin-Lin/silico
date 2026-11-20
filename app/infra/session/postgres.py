@@ -15,10 +15,7 @@ from .types import Entry, SessionRecord, UnknownEntry, UnknownSession
 
 _MESSAGE = TypeAdapter(Message)
 
-_SESSION_COLUMNS = (
-    "id, agent, model, title, parent_session_id, current_entry_id, "
-    "created_at, updated_at"
-)
+_SESSION_COLUMNS = "id, agent, model, title, current_entry_id, created_at, updated_at"
 
 _PATH_SQL = """
 with recursive path as (
@@ -110,11 +107,12 @@ class PostgresSessionStore:
                     added.append(entry)
                 parent = entry_id
 
-            await conn.execute(
-                "update session set current_entry_id = %s, updated_at = now() "
-                "where id = %s",
-                (parent, session_id),
-            )
+            if added:
+                await conn.execute(
+                    "update session set current_entry_id = %s, updated_at = now() "
+                    "where id = %s",
+                    (parent, session_id),
+                )
             return added
 
     async def entries(
@@ -233,7 +231,6 @@ def _record(row: dict[str, Any]) -> SessionRecord:
         agent=row["agent"],
         model=row["model"],
         title=row["title"],
-        parent_session_id=row["parent_session_id"],
         current_entry_id=row["current_entry_id"],
         created_at=row["created_at"],
         updated_at=row["updated_at"],

@@ -8,7 +8,8 @@ A small, readable agent runtime in Python. It does three things:
   remembers one entry as its current position, so a conversation can continue
   or fork below an answer.
 - **The trace** is an append-only event log in the same database: what the run
-  did, in order, for live rendering and later reading.
+  did, in order, for live rendering. A reader belongs with the UI; today the
+  demo reads the table directly.
 
 LiteLLM is the only provider dependency, and it sits behind one adapter.
 
@@ -19,7 +20,8 @@ app/
   agent/        the policy: loop, conversation, profiles
   core/         shared vocabulary: messages, ids, the LLM protocol
   infra/        adapters and I/O
-    db.py         one connection pool + schema.sql
+    db.py         one connection pool + the migration runner
+    migrations/   numbered SQL, applied once and recorded
     llm/          the LiteLLM adapter
     session/      the transcript: protocol, in-memory store, Postgres store
     events/       the trace: event types, in-process bus, Postgres sink
@@ -30,13 +32,14 @@ tests/          unit tests plus Postgres integration tests
 scripts/        the demo
 ```
 
-The dependency direction is `agent -> core`, `infra -> core`, and
-`agent -> infra` only through interfaces (`SessionStore`, `LLM`). `bootstrap`
-is the one module that imports every implementation.
+The dependency direction is `agent -> core` and `infra -> core`. `bootstrap`
+is the one module that imports every implementation; `agent` sees the
+interfaces (`SessionStore`, `LLM`) plus the in-process bus and tool registry.
 
 There is no front end in this repository yet. A web layer would call
 `build_runtime()` once per process and keep `Runtime.conversation`; `say()`
-and `fork()` are the two operations such a UI needs.
+and `fork()` are the two operations such a UI needs. One session runs one turn
+at a time; a second call is refused while the first is running.
 
 ## Quick start
 
@@ -47,7 +50,8 @@ uv run python -m scripts.demo_session
 ```
 
 `DATABASE_URL` must point at a Postgres database the user can create tables
-in. The schema is applied on startup and is safe to run repeatedly.
+in. Pending files in `app/infra/migrations/` are applied on startup; each one
+runs once and its version is recorded in `schema_migrations`.
 
 To use the runtime from code:
 
@@ -104,14 +108,24 @@ best-effort record of one step. It is written in batches by a background task
 and dropped rather than back-pressuring the model. Losing a trace row costs
 detail, not truth.
 
+The runtime does not store `message_delta`: a delta is for live rendering, and
+`message_end` already carries the full message. Pass `event_skip=()` to
+`build_runtime()` when a replay really needs every token.
+
 The ids are UUIDv7 (`app/core/ids.py`), so rows append at the end of the index
 instead of scattering. Ids are chosen before a record exists, so an event can
 name the entry a message becomes.
 
 ## Notes
 
-- `schema.sql` is an idempotent "create if missing" script, not a migration
-  tool. The day a column changes, this wants Alembic or numbered migrations.
+- Migrations are numbered SQL files, applied in name order and recorded in
+  `schema_migrations`. `Database.open()` takes a session-level advisory lock,
+  so two processes starting together do not race. This is enough for one app;
+  if the schema starts branching, Alembic is the next step.
+- `Conversation` allows one run per session. A second `say()` or `fork()` while
+  one is running raises `SessionBusy` instead of queueing; different sessions
+  do not block each other. The guard is process-local, matching the current
+  one-process runtime; a multi-process web tier will need a database lease.
 - Tools run one at a time. Ordering, cancellation, and partial failures stay
   easy to reason about; nothing yet needs parallel calls.
 - The loop is the only thing that decides what a message may hang off; the

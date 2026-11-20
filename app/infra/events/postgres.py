@@ -94,6 +94,7 @@ class PostgresEventSink:
                         "dropping %d events: the database refused the write",
                         len(batch),
                     )
+                    self._dropped += len(batch)
                     for _ in batch:
                         self._pending.popleft()
                     return

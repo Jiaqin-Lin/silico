@@ -94,9 +94,8 @@ class InMemorySessionStore:
             existing = self._entries.get(entry_id)
             if existing is not None:
                 if existing.session_id != session_id:
-                    raise ValueError(
-                        f"entry id {entry_id} already belongs to session "
-                        f"{existing.session_id}"
+                    raise UnknownEntry(
+                        f"entry {entry_id} is not in session {session_id}"
                     )
                 parent = existing.id
                 continue
@@ -111,7 +110,7 @@ class InMemorySessionStore:
             added.append(entry)
             parent = entry_id
 
-        if parent != record.current_entry_id:
+        if added and parent != record.current_entry_id:
             self._sessions[session_id] = replace(
                 record, current_entry_id=parent, updated_at=datetime.now(UTC)
             )

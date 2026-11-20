@@ -144,6 +144,38 @@ def test_appending_an_existing_id_changes_nothing(backend: str) -> None:
 
 
 @pytest.mark.parametrize("backend", ["memory", "postgres"])
+def test_retrying_an_old_batch_does_not_move_the_current_entry(backend: str) -> None:
+    async def scene(store: SessionStore) -> None:
+        await store.ensure("s1", agent="tester")
+        await store.append("s1", [user("one")], ids=["u1"])
+        await store.append("s1", [answer("one")], ids=["a1"])
+        await store.append("s1", [user("two")], ids=["u2"])
+
+        assert await store.append("s1", [user("one")], ids=["u1"]) == []
+        assert (await store.get("s1")).current_entry_id == "u2"
+        assert [entry.id for entry in await store.entries("s1")] == [
+            "u1",
+            "a1",
+            "u2",
+        ]
+
+    run(backend, scene)
+
+
+@pytest.mark.parametrize("backend", ["memory", "postgres"])
+def test_an_id_from_another_session_is_refused(backend: str) -> None:
+    async def scene(store: SessionStore) -> None:
+        await store.ensure("s1", agent="tester")
+        await store.ensure("s2", agent="tester")
+        await store.append("s1", [user()], ids=["u1"])
+
+        with pytest.raises(UnknownEntry):
+            await store.append("s2", [user()], ids=["u1"])
+
+    run(backend, scene)
+
+
+@pytest.mark.parametrize("backend", ["memory", "postgres"])
 def test_ids_that_do_not_belong_are_refused(backend: str) -> None:
     async def scene(store: SessionStore) -> None:
         with pytest.raises(UnknownSession):

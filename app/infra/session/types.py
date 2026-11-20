@@ -37,7 +37,6 @@ class SessionRecord:
     agent: str
     model: str | None = None
     title: str | None = None
-    parent_session_id: str | None = None
     current_entry_id: str | None = None
     created_at: datetime = field(default_factory=lambda: datetime.now(UTC))
     updated_at: datetime = field(default_factory=lambda: datetime.now(UTC))
