@@ -1,4 +1,10 @@
-from .types import Event, EventType, EventSubscription, EventHandler
 from .bus import EventBus
+from .types import Event, EventHandler, EventSubscription, EventType
 
-all = ["Event", "EventType", "EventSubscription", "EventHandler", "EventBus"]
+__all__ = [
+    "Event",
+    "EventBus",
+    "EventHandler",
+    "EventSubscription",
+    "EventType",
+]

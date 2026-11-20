@@ -1,0 +1,329 @@
+import asyncio
+from types import SimpleNamespace
+from typing import Any
+
+import litellm
+
+from app.infra.llm import (
+    LLMClient,
+    LLMConfig,
+    SystemMessage,
+    UserMessage,
+)
+
+
+def fake_response() -> SimpleNamespace:
+    return SimpleNamespace(
+        model="fake-model",
+        choices=[
+            SimpleNamespace(
+                finish_reason="stop",
+                message=SimpleNamespace(content="hello", tool_calls=[]),
+            )
+        ],
+        usage=SimpleNamespace(prompt_tokens=7, completion_tokens=3),
+    )
+
+
+def test_complete_sends_the_expected_request(monkeypatch: Any) -> None:
+    captured: dict[str, Any] = {}
+
+    async def fake_acompletion(**kwargs: Any) -> Any:
+        captured.update(kwargs)
+        return fake_response()
+
+    monkeypatch.setattr(litellm, "acompletion", fake_acompletion)
+
+    client = LLMClient(
+        LLMConfig(
+            model="configured-model",
+            api_key="key",
+            base_url="https://example.invalid",
+            temperature=0.2,
+            max_tokens=100,
+            max_retries=0,
+        )
+    )
+
+    async def scenario() -> None:
+        message = await client.complete(
+            [SystemMessage(content="sys"), UserMessage(content="hi")],
+            tools=[
+                {
+                    "type": "function",
+                    "function": {"name": "echo", "description": "", "parameters": {}},
+                }
+            ],
+            model="profile-model",
+            temperature=0.5,
+        )
+
+        assert message.text == "hello"
+        assert message.stop_reason == "stop"
+        assert message.usage.total_tokens == 10
+
+    asyncio.run(scenario())
+
+    assert captured["model"] == "profile-model"
+    assert captured["api_key"] == "key"
+    assert captured["base_url"] == "https://example.invalid"
+    assert captured["temperature"] == 0.5
+    assert captured["max_tokens"] == 100
+    assert captured["num_retries"] == 0
+    assert captured["tool_choice"] == "auto"
+    assert captured["messages"][0] == {"role": "system", "content": "sys"}
+    assert captured["messages"][1] == {"role": "user", "content": "hi"}
+
+
+def test_complete_without_tools_omits_tool_choice(monkeypatch: Any) -> None:
+    captured: dict[str, Any] = {}
+
+    async def fake_acompletion(**kwargs: Any) -> Any:
+        captured.update(kwargs)
+        return fake_response()
+
+    monkeypatch.setattr(litellm, "acompletion", fake_acompletion)
+
+    client = LLMClient(LLMConfig(model="configured-model", max_retries=0))
+
+    async def scenario() -> None:
+        await client.complete([UserMessage(content="hi")])
+
+    asyncio.run(scenario())
+
+    assert captured["tools"] is None
+    assert captured["tool_choice"] is None
+    assert captured["model"] == "configured-model"
+
+
+def test_complete_turns_exceptions_into_an_error_message(monkeypatch: Any) -> None:
+    async def fake_acompletion(**kwargs: Any) -> Any:
+        raise RuntimeError("network down")
+
+    monkeypatch.setattr(litellm, "acompletion", fake_acompletion)
+
+    client = LLMClient(LLMConfig(model="configured-model", max_retries=0))
+
+    async def scenario() -> None:
+        message = await client.complete([UserMessage(content="hi")])
+
+        assert message.stop_reason == "error"
+        assert message.error_message == "RuntimeError: network down"
+        assert message.content == []
+        assert message.duration_ms is not None
+
+    asyncio.run(scenario())
+
+
+def stream_chunk(
+    *,
+    content: str | None = None,
+    reasoning: str | None = None,
+    finish_reason: str | None = None,
+    usage: Any = None,
+) -> SimpleNamespace:
+    delta = SimpleNamespace(
+        content=content, reasoning_content=reasoning, tool_calls=None
+    )
+    return SimpleNamespace(
+        model="fake-model",
+        choices=[SimpleNamespace(delta=delta, finish_reason=finish_reason)],
+        usage=usage,
+    )
+
+
+def test_streaming_reports_deltas_and_returns_the_whole_message(
+    monkeypatch: Any,
+) -> None:
+    captured: dict[str, Any] = {}
+    chunks = [
+        stream_chunk(reasoning="thinking "),
+        stream_chunk(reasoning="hard"),
+        stream_chunk(content="hel"),
+        stream_chunk(content="lo"),
+        stream_chunk(
+            finish_reason="stop",
+            usage=SimpleNamespace(prompt_tokens=5, completion_tokens=2),
+        ),
+    ]
+
+    async def fake_acompletion(**kwargs: Any) -> Any:
+        captured.update(kwargs)
+
+        async def iterate() -> Any:
+            for chunk in chunks:
+                yield chunk
+
+        return iterate()
+
+    monkeypatch.setattr(litellm, "acompletion", fake_acompletion)
+
+    client = LLMClient(LLMConfig(model="configured-model", max_retries=0))
+    seen: list[tuple[str, str]] = []
+
+    async def on_delta(delta: Any) -> None:
+        seen.append((delta.kind, delta.text))
+
+    async def scenario() -> None:
+        message = await client.complete([UserMessage(content="hi")], on_delta=on_delta)
+
+        assert message.text == "hello"
+        assert message.thinking == "thinking hard"
+        assert message.stop_reason == "stop"
+        assert message.usage.total_tokens == 7
+
+    asyncio.run(scenario())
+
+    assert seen == [
+        ("thinking", "thinking "),
+        ("thinking", "hard"),
+        ("text", "hel"),
+        ("text", "lo"),
+    ]
+    assert captured["stream"] is True
+    assert captured["stream_options"] == {"include_usage": True}
+
+
+def test_a_stream_that_breaks_keeps_what_arrived(monkeypatch: Any) -> None:
+    class Broken:
+        def __aiter__(self) -> Any:
+            async def iterate() -> Any:
+                yield stream_chunk(content="par")
+                raise RuntimeError("connection dropped")
+
+            return iterate()
+
+    async def fake_acompletion(**kwargs: Any) -> Any:
+        return Broken()
+
+    monkeypatch.setattr(litellm, "acompletion", fake_acompletion)
+
+    client = LLMClient(LLMConfig(model="configured-model", max_retries=0))
+
+    async def scenario() -> None:
+        message = await client.complete(
+            [UserMessage(content="hi")], on_delta=lambda delta: None
+        )
+
+        assert message.text == "par"
+        assert message.stop_reason == "error"
+        assert message.error_message == "RuntimeError: connection dropped"
+
+    asyncio.run(scenario())
+
+
+def test_a_stream_that_breaks_before_any_chunk_is_a_plain_error(
+    monkeypatch: Any,
+) -> None:
+    async def fake_acompletion(**kwargs: Any) -> Any:
+        raise RuntimeError("no route")
+
+    monkeypatch.setattr(litellm, "acompletion", fake_acompletion)
+
+    client = LLMClient(LLMConfig(model="configured-model", max_retries=0))
+
+    async def scenario() -> None:
+        message = await client.complete(
+            [UserMessage(content="hi")], on_delta=lambda delta: None
+        )
+
+        assert message.content == []
+        assert message.stop_reason == "error"
+        assert message.error_message == "RuntimeError: no route"
+
+    asyncio.run(scenario())
+
+
+def test_without_a_delta_handler_the_request_does_not_stream(monkeypatch: Any) -> None:
+    captured: dict[str, Any] = {}
+
+    async def fake_acompletion(**kwargs: Any) -> Any:
+        captured.update(kwargs)
+        return fake_response()
+
+    monkeypatch.setattr(litellm, "acompletion", fake_acompletion)
+
+    client = LLMClient(LLMConfig(model="configured-model", max_retries=0))
+
+    async def scenario() -> None:
+        await client.complete([UserMessage(content="hi")])
+
+    asyncio.run(scenario())
+
+    assert "stream" not in captured
+    assert "stream_options" not in captured
+
+
+def test_missing_usage_is_estimated_and_marked(monkeypatch: Any) -> None:
+    async def fake_acompletion(**kwargs: Any) -> Any:
+        response = fake_response()
+        response.usage = None
+        return response
+
+    monkeypatch.setattr(litellm, "acompletion", fake_acompletion)
+
+    client = LLMClient(LLMConfig(model="configured-model", max_retries=0))
+
+    async def scenario() -> None:
+        message = await client.complete([UserMessage(content="a" * 70)])
+
+        assert message.usage.estimated is True
+        assert message.usage.input_tokens == 20
+        assert message.usage.output_tokens == 2
+        assert message.usage.total_tokens == 22
+        assert message.usage.cost_usd is None
+
+    asyncio.run(scenario())
+
+
+def test_reported_usage_is_never_replaced_by_an_estimate(monkeypatch: Any) -> None:
+    async def fake_acompletion(**kwargs: Any) -> Any:
+        return fake_response()
+
+    monkeypatch.setattr(litellm, "acompletion", fake_acompletion)
+
+    client = LLMClient(LLMConfig(model="configured-model", max_retries=0))
+
+    async def scenario() -> None:
+        message = await client.complete([UserMessage(content="a" * 700)])
+
+        assert message.usage.estimated is False
+        assert message.usage.total_tokens == 10
+
+    asyncio.run(scenario())
+
+
+def test_reasoning_effort_drops_temperature(monkeypatch: Any) -> None:
+    captured: dict[str, Any] = {}
+
+    async def fake_acompletion(**kwargs: Any) -> Any:
+        captured.update(kwargs)
+        return fake_response()
+
+    monkeypatch.setattr(litellm, "acompletion", fake_acompletion)
+
+    client = LLMClient(
+        LLMConfig(
+            model="openai/o3",
+            temperature=0.7,
+            extra={"reasoning_effort": "high"},
+            max_retries=0,
+        )
+    )
+
+    async def scenario() -> None:
+        await client.complete([UserMessage(content="hi")])
+
+    asyncio.run(scenario())
+
+    assert captured["reasoning_effort"] == "high"
+    assert captured["temperature"] is None
+
+
+def test_from_env_reads_max_tokens(monkeypatch: Any) -> None:
+    monkeypatch.setenv("MODEL", "configured-model")
+    monkeypatch.setenv("MAX_TOKENS", "8192")
+
+    config = LLMConfig.from_env()
+
+    assert config.max_tokens == 8192

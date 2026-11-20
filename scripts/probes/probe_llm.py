@@ -1,21 +1,95 @@
 import litellm
 import json
-import asyncio
 import os
 from dotenv import load_dotenv
 
+# https://docs.litellm.ai/
+
 load_dotenv()
+MODEL = os.getenv("MODEL")
+API_KEY = os.getenv("API_KEY")
 
-litellm.suppress_debug_info = True
+def get_current_weather(location, unit="fahrenheit"):
+    """Get the current weather in a given location"""
+    if "tokyo" in location.lower():
+        return json.dumps({"location": "Tokyo", "temperature": "10", "unit": "celsius"})
+    elif "san francisco" in location.lower():
+        return json.dumps({"location": "San Francisco", "temperature": "72", "unit": "fahrenheit"})
+    elif "paris" in location.lower():
+        return json.dumps({"location": "Paris", "temperature": "22", "unit": "celsius"})
+    else:
+        return json.dumps({"location": location, "temperature": "unknown"})
 
-async def main() -> None:
-    resp = await litellm.acompletion(
-        model=os.getenv("MODEL"),
-        messages=[{"role": "user", "content": "introduce yourself"}],
-        api_key=os.getenv("API_KEY"),
-    )
 
-    print(json.dumps(resp.model_dump(), ensure_ascii=False, indent=2, default=str))
+def test_parallel_function_call():
+    try:
+        # Step 1: send the conversation and available functions to the model
+        messages = [{"role": "user", "content": "What's the weather like in San Francisco, Tokyo, and Paris?"}]
+        tools = [
+            {
+                "type": "function",
+                "function": {
+                    "name": "get_current_weather",
+                    "description": "Get the current weather in a given location",
+                    "parameters": {
+                        "type": "object",
+                        "properties": {
+                            "location": {
+                                "type": "string",
+                                "description": "The city and state, e.g. San Francisco, CA",
+                            },
+                            "unit": {"type": "string", "enum": ["celsius", "fahrenheit"]},
+                        },
+                        "required": ["location"],
+                    },
+                },
+            }
+        ]
+        response = litellm.completion(
+            model=MODEL,
+            api_key=API_KEY,
+            messages=messages,
+            tools=tools,
+            tool_choice="auto",  # auto is default, but we'll be explicit
+        )
+        print("\nFirst LLM Response:\n", json.dumps(response.model_dump(), ensure_ascii=False, indent=2, default=str))
+        response_message = response.choices[0].message
+        messages.append(response_message)  # extend conversation with assistant's reply
+        tool_calls = response_message.tool_calls
 
-if __name__ == "__main__":
-    asyncio.run(main())
+        # Step 2: check if the model wanted to call a function
+        if tool_calls:
+            # Step 3: call the function
+            # Note: the JSON response may not always be valid; be sure to handle errors
+            available_functions = {
+                "get_current_weather": get_current_weather,
+            }  # only one function in this example, but you can have multiple
+
+            # Step 4: send the info for each function call and function response to the model
+            for tool_call in tool_calls:
+                function_name = tool_call.function.name
+                function_to_call = available_functions[function_name]
+                function_args = json.loads(tool_call.function.arguments)
+                function_response = function_to_call(
+                    location=function_args.get("location"),
+                    unit=function_args.get("unit"),
+                )
+                messages.append(
+                    {
+                        "tool_call_id": tool_call.id,
+                        "role": "tool",
+                        "name": function_name,
+                        "content": function_response,
+                    }
+                )  # extend conversation with function response
+            second_response = litellm.completion(
+                model=MODEL,
+                api_key=API_KEY,
+                messages=messages,
+            )  # get a new response from the model where it can see the function response
+            print("\nSecond LLM response:\n", json.dumps(second_response.model_dump(), ensure_ascii=False, indent=2, default=str))
+            return second_response
+    except Exception as e:
+      print(f"Error occurred: {e}")
+
+test_parallel_function_call()
