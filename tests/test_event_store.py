@@ -7,7 +7,8 @@ from __future__ import annotations
 
 import asyncio
 
-from app.infra.events import Event, PostgresEventStore
+from app.infra.events import Event
+from app.infra.events.postgres import PostgresEventStore
 from tests.pg import postgres
 
 

@@ -127,7 +127,10 @@ class PostgresSessionStore:
             return await mapper.select_recent(conn, limit)
 
     async def delete(self, session_id: str) -> None:
-        """Drop the session and, by cascade, its entries."""
+        """Drop the session and, by cascade, its entries.
+
+        `run_event` is an independent log and is deliberately left alone.
+        """
         async with self._db.connection() as conn:
             await mapper.delete_session(conn, session_id)
 

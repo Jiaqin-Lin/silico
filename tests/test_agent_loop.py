@@ -11,6 +11,7 @@ from app.core.messages import (
     TextContent,
     ThinkingContent,
     ToolCallContent,
+    ToolResultMessage,
     Usage,
     UserMessage,
     is_aborted,
@@ -640,7 +641,7 @@ def test_failed_run_keeps_the_provider_detail() -> None:
     asyncio.run(scenario())
 
 
-def test_a_round_cut_off_during_a_tool_is_not_sent_back() -> None:
+def test_a_round_cut_off_during_a_tool_is_skipped_but_the_rest_is_kept() -> None:
     async def scenario() -> None:
         store = InMemorySessionStore()
         await store.ensure("s1", agent="test")
@@ -670,5 +671,116 @@ def test_a_round_cut_off_during_a_tool_is_not_sent_back() -> None:
         sent = llm.requests[0]["messages"]
         assert [message.role for message in sent] == ["system", "user", "user"]
         assert len(await store.all_entries("s1")) == 4
+
+        # The dangling round is in the middle of the path now. The turn after
+        # next must still see the exchange that followed it.
+        later = FakeLLM([assistant(TextContent(text="third answer"))])
+        await AgentLoop(
+            llm=later,
+            tools=make_registry([]),
+            events=make_bus([]),
+            store=store,
+        ).run(session_id="s1", user_input="third", profile=make_profile())
+
+        sent = later.requests[0]["messages"]
+        assert [message.role for message in sent] == [
+            "system",
+            "user",
+            "user",
+            "assistant",
+            "user",
+        ]
+        assert sent[2].content == "again"
+        assert sent[3].text == "ok"
+        assert len(await store.all_entries("s1")) == 6
+
+    asyncio.run(scenario())
+
+
+def test_a_partly_answered_tool_round_is_dropped_whole() -> None:
+    async def scenario() -> None:
+        store = InMemorySessionStore()
+        await store.ensure("s1", agent="test")
+        await store.append("s1", [UserMessage(content="do both")], ids=["u1"])
+        await store.append(
+            "s1",
+            [
+                assistant(
+                    ToolCallContent(id="c1", name="echo", arguments={"text": "a"}),
+                    ToolCallContent(id="c2", name="echo", arguments={"text": "b"}),
+                    stop_reason="tool_use",
+                )
+            ],
+            ids=["a1"],
+        )
+        # Cancelled after the first result landed: c2 will never have one.
+        await store.append(
+            "s1",
+            [ToolResultMessage(tool_call_id="c1", tool_name="echo", content="a")],
+            ids=["r1"],
+        )
+        await store.append("s1", [UserMessage(content="next")], ids=["u2"])
+        await store.append("s1", [assistant(TextContent(text="after"))], ids=["a2"])
+
+        llm = FakeLLM([assistant(TextContent(text="third"))])
+        await AgentLoop(
+            llm=llm,
+            tools=make_registry([]),
+            events=make_bus([]),
+            store=store,
+        ).run(session_id="s1", user_input="third", profile=make_profile())
+
+        # The whole round goes -- including the result that landed -- so the
+        # model never sees half a tool call.
+        sent = llm.requests[0]["messages"]
+        assert [message.role for message in sent] == [
+            "system",
+            "user",
+            "user",
+            "assistant",
+            "user",
+        ]
+        assert sent[1].content == "do both"
+        assert sent[2].content == "next"
+        assert sent[3].text == "after"
+
+    asyncio.run(scenario())
+
+
+def test_a_store_failure_ends_the_trace_and_still_raises() -> None:
+    class BrokenStore(InMemorySessionStore):
+        def __init__(self) -> None:
+            super().__init__()
+            self.appends = 0
+
+        async def append(self, session_id, messages, *, ids=None, parent_id=None):
+            self.appends += 1
+            if self.appends == 2:
+                raise RuntimeError("disk on fire")
+            return await super().append(
+                session_id, messages, ids=ids, parent_id=parent_id
+            )
+
+    async def scenario() -> None:
+        events: list[Event] = []
+        loop = AgentLoop(
+            llm=FakeLLM([assistant(TextContent(text="hello"))]),
+            tools=make_registry([]),
+            events=make_bus(events),
+            store=BrokenStore(),
+        )
+
+        with pytest.raises(RuntimeError, match="disk on fire"):
+            await loop.run(
+                session_id="s1",
+                user_input="hi",
+                profile=make_profile(tools=()),
+            )
+
+        # The run still raises, but the trace has a reason for ending.
+        assert events[-1].type == "run_failed"
+        assert events[-1].payload["error_message"] == "RuntimeError: disk on fire"
+        assert events[-1].payload["steps"] == 1
+        assert events[-1].payload["duration_ms"] >= 0
 
     asyncio.run(scenario())

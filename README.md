@@ -40,9 +40,11 @@ tests/          unit tests, Postgres integration tests, and the doubles
 scripts/        the demo
 ```
 
-The dependency direction is `agent -> core` and `infra -> core`. `bootstrap`
-is the one module that imports every implementation; `agent` sees the
-interfaces (`SessionStore`, `LLM`) plus the in-process bus and tool registry.
+The rule is `agent -> core`, plus the small contracts in `infra` that it needs
+(`SessionStore`, the event bus, the tool registry); `infra -> core`. Only
+`bootstrap` imports the Postgres implementations. The session and event
+package roots export protocols and types, not concrete adapters, so importing
+`app.agent` does not load psycopg.
 
 There is no front end in this repository yet. A web layer would call
 `build_runtime()` once per process and keep `Runtime.conversation`; `say()`
@@ -114,7 +116,8 @@ survive a crash, so a failed write fails the run.
 `run_event` is the trace: `(run_id, seq)` orders it, and each row is a
 best-effort record of one step. It is written in batches by a background task
 and dropped rather than back-pressuring the model. Losing a trace row costs
-detail, not truth.
+detail, not truth. The trace is an independent log: deleting a session removes
+its entries, not its events.
 
 The two records go through the same shape — a protocol, a mapper, and a
 Postgres implementation — because they are both just tables. Only the trace has
@@ -122,6 +125,13 @@ one extra file, `events/sink.py`, and that is where the difference lives: a
 session write is awaited and its failure fails the run, while an event write is
 buffered and a failure only increments `dropped`. The store raises either way;
 the sink decides that the raise does not matter.
+
+That gives the caller two failure shapes on purpose. A model or provider
+failure is a result: `RunResult` with `stop_reason="error"`. A storage failure
+raises, because the transcript cannot promise what it did not write; flattening
+it into a normal result would hide that. Before it raises, the loop tries once
+to put `run_failed` in the trace, so the trace does not end without a reason.
+That write is as best-effort as any other trace write.
 
 The runtime does not store `message_delta`: a delta is for live rendering, and
 `message_end` already carries the full message. Pass `event_skip=()` to

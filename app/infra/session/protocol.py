@@ -5,8 +5,9 @@ policy layer never imports psycopg and never asks which database it has.
 
 The contract below is the whole reason this file exists, and it is checked
 rather than described: `tests/test_session_store.py` runs one body of
-assertions against both implementations, so `memory.py` and `postgres.py` are
-not allowed to disagree about what "append" means.
+assertions against both implementations, so the dict-backed store in
+`tests/fakes.py` and `postgres.py` are not allowed to disagree about what
+"append" means.
 
 Nothing here is implemented. Each docstring says what the call promises —
 what it returns, and which errors a caller must be ready for.
@@ -101,5 +102,8 @@ class SessionStore(Protocol):
         ...
 
     async def delete(self, session_id: str) -> None:
-        """Remove the session and everything under it. No error if it is gone."""
+        """Remove the session and its entries. No error if it is gone.
+
+        The event trace is a separate log and is not removed with it.
+        """
         ...

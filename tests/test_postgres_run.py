@@ -13,14 +13,9 @@ from app.agent import Conversation
 from app.agent.loop import AgentLoop
 from app.core.messages import TextContent, ThinkingContent, ToolCallContent
 from app.infra.db import Database
-from app.infra.events import (
-    BatchedEventSink,
-    Event,
-    EventBus,
-    PostgresEventStore,
-    mapper,
-)
-from app.infra.session import PostgresSessionStore
+from app.infra.events import BatchedEventSink, Event, EventBus, mapper
+from app.infra.events.postgres import PostgresEventStore
+from app.infra.session.postgres import PostgresSessionStore
 from tests.checks import assert_no_question_below_a_question
 from tests.fakes import FakeLLM, assistant, make_profile, make_registry
 from tests.pg import postgres
@@ -231,5 +226,24 @@ def test_a_fork_below_an_answer_writes_a_second_path() -> None:
             await assert_no_question_below_a_question(store, "s1")
 
             await sink.close()
+
+    asyncio.run(scenario())
+
+
+def test_deleting_a_session_leaves_its_trace() -> None:
+    async def scenario() -> None:
+        async with postgres() as database:
+            store = PostgresSessionStore(database)
+            trace = PostgresEventStore(database)
+            await store.ensure("s1", agent="test")
+            event = Event(type="run_started", session_id="s1", run_id="r1", seq=1)
+            await trace.append([event])
+
+            await store.delete("s1")
+
+            # The transcript is gone; its trace is an independent log.
+            assert await store.get("s1") is None
+            stored = await trace.read_session("s1")
+            assert [item.id for item in stored] == [event.id]
 
     asyncio.run(scenario())

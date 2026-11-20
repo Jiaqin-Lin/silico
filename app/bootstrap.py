@@ -17,9 +17,10 @@ from app.agent import AgentLoop, Conversation
 from app.config import Settings
 from app.core.llm import LLM
 from app.infra.db import Database
-from app.infra.events import BatchedEventSink, EventBus, EventType, PostgresEventStore
+from app.infra.events import BatchedEventSink, EventBus, EventType
+from app.infra.events.postgres import PostgresEventStore
 from app.infra.llm import LLMClient, LLMConfig
-from app.infra.session import PostgresSessionStore
+from app.infra.session.postgres import PostgresSessionStore
 from app.infra.tools import ToolRegistry
 
 __all__ = ["Runtime", "build_runtime"]

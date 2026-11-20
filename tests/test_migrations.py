@@ -40,9 +40,9 @@ def test_every_migration_is_recorded_and_running_again_is_a_no_op() -> None:
                         "and table_name = 'session'"
                     )
                 ).fetchall()
-                assert "parent_session_id" not in {
-                    row["column_name"] for row in columns
-                }
+                column_names = {row["column_name"] for row in columns}
+                assert "parent_session_id" not in column_names
+                assert "title" not in column_names
 
                 indexes = await (
                     await connection.execute(

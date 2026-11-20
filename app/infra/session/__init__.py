@@ -1,4 +1,3 @@
-from .postgres import PostgresSessionStore
 from .protocol import SessionStore
 from .types import (
     Entry,
@@ -12,7 +11,6 @@ from .types import (
 __all__ = [
     "Entry",
     "EntryKind",
-    "PostgresSessionStore",
     "SessionError",
     "SessionRecord",
     "SessionStore",

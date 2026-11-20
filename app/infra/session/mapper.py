@@ -24,7 +24,7 @@ _MESSAGE = TypeAdapter(Message)
 # The row shape `to_session` and `to_entry` expect. Every query below selects
 # exactly these columns in this order, so adding one is a change in two places
 # and the mapper stays the single description of a row.
-SESSION_COLUMNS = "id, agent, model, title, current_entry_id, created_at, updated_at"
+SESSION_COLUMNS = "id, agent, model, current_entry_id, created_at, updated_at"
 ENTRY_COLUMNS = "id, session_id, parent_id, kind, payload, created_at"
 
 _SELECT_SESSION = f"select {SESSION_COLUMNS} from session where id = %s"
@@ -172,7 +172,6 @@ def to_session(row: dict[str, Any]) -> SessionRecord:
         id=row["id"],
         agent=row["agent"],
         model=row["model"],
-        title=row["title"],
         current_entry_id=row["current_entry_id"],
         created_at=row["created_at"],
         updated_at=row["updated_at"],

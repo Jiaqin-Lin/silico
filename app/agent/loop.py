@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import asyncio
+import contextlib
 import json
 import time
 from dataclasses import dataclass
@@ -22,8 +23,8 @@ from app.core.messages import (
     UserMessage,
     is_aborted,
 )
-from app.infra.events import EventBus, RunEvents
-from app.infra.session import SessionStore
+from app.infra.events.bus import EventBus, RunEvents
+from app.infra.session.protocol import SessionStore
 from app.infra.tools import ToolContext, ToolRegistry, ToolResult
 
 from .profile import AgentProfile
@@ -90,6 +91,14 @@ class AgentLoop:
         user_input: str,
         profile: AgentProfile,
     ) -> RunResult:
+        """Run one turn, or raise if the transcript cannot be written.
+
+        A model or provider failure is a result: `stop_reason="error"`. A
+        storage failure raises, because the turn did not land and returning a
+        normal result would hide that. Before any non-cancellation exception
+        leaves the loop, it emits `run_failed` best-effort, so a trace does not
+        end without a reason.
+        """
         started = time.perf_counter()
         tool_context = ToolContext(session_id=session_id)
 
@@ -133,23 +142,6 @@ class AgentLoop:
             current_entry_id=path[-1].id if path else None,
         )
 
-        user_entry_id = new_id()
-        await self._emit_message(
-            events,
-            "message_start",
-            step=0,
-            message_id=user_entry_id,
-            message=user_message,
-        )
-        await self._store.append(session_id, [user_message], ids=[user_entry_id])
-        await self._emit_message(
-            events,
-            "message_end",
-            step=0,
-            message_id=user_entry_id,
-            message=user_message,
-        )
-
         steps = 0
         output = ""
         usage = Usage()
@@ -175,6 +167,23 @@ class AgentLoop:
             )
 
         try:
+            user_entry_id = new_id()
+            await self._emit_message(
+                events,
+                "message_start",
+                step=0,
+                message_id=user_entry_id,
+                message=user_message,
+            )
+            await self._store.append(session_id, [user_message], ids=[user_entry_id])
+            await self._emit_message(
+                events,
+                "message_end",
+                step=0,
+                message_id=user_entry_id,
+                message=user_message,
+            )
+
             while steps < profile.max_steps:
                 steps += 1
                 await events.emit("turn_start", step=steps)
@@ -283,6 +292,16 @@ class AgentLoop:
                 usage=usage.model_dump(mode="json"),
                 duration_ms=elapsed_ms(),
             )
+            raise
+        except Exception as exc:
+            with contextlib.suppress(Exception):
+                await events.emit(
+                    "run_failed",
+                    error_message=f"{type(exc).__name__}: {str(exc) or repr(exc)}",
+                    error=None,
+                    steps=steps,
+                    duration_ms=elapsed_ms(),
+                )
             raise
 
     async def _keep_in_flight(
@@ -450,22 +469,28 @@ def _complete_tool_rounds(messages: list[Message]) -> list[Message]:
     shape, so the round is left out of what the model reads next. The tree keeps
     it: what happened is still in the transcript, it is only not replayed.
 
-    Only the last round can be incomplete -- the next message is written after
-    the round before it finished -- so this looks backwards once and stops.
+    The incomplete round is not necessarily the last one: the next user message
+    is written below whatever entry the run stopped on, so a cancelled tool
+    round can sit in the middle of the path. Drop that round -- and any of its
+    results that did land -- but keep what came after it.
     """
-    for index in range(len(messages) - 1, -1, -1):
-        message = messages[index]
-        if not isinstance(message, AssistantMessage) or not message.tool_calls:
+    answered = {
+        message.tool_call_id
+        for message in messages
+        if isinstance(message, ToolResultMessage)
+    }
+    dropped: set[str] = set()
+    kept: list[Message] = []
+    for message in messages:
+        if isinstance(message, AssistantMessage) and message.tool_calls:
+            calls = {call.id for call in message.tool_calls}
+            if not calls <= answered:
+                dropped |= calls
+                continue
+        if isinstance(message, ToolResultMessage) and message.tool_call_id in dropped:
             continue
-        answered = {
-            later.tool_call_id
-            for later in messages[index + 1 :]
-            if isinstance(later, ToolResultMessage)
-        }
-        if all(call.id in answered for call in message.tool_calls):
-            return messages
-        return messages[:index]
-    return messages
+        kept.append(message)
+    return kept
 
 
 def _json_safe(value: Any) -> Any:
