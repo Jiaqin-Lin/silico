@@ -15,7 +15,11 @@ class CannotFork(SessionError):
 
 
 class SessionBusy(SessionError):
-    pass
+    """同一个进程里，一个 session 同时只允许一个 run。
+
+    `PostgresSessionStore` 会串行化 append，但跨进程的“正在运行”没有做
+    分布式锁；多实例部署时需要额外的租约或队列。
+    """
 
 
 class Conversation:

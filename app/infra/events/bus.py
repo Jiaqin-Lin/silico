@@ -5,6 +5,7 @@ import logging
 
 from app.core.ids import new_id
 
+from .payloads import validate_payload
 from .types import Event, EventHandler, EventSubscription, EventType
 
 logger = logging.getLogger(__name__)
@@ -57,7 +58,7 @@ class RunEvents:
             session_id=self.session_id,
             run_id=self.run_id,
             seq=self._seq,
-            payload=dict(payload),
+            payload=validate_payload(event_type, dict(payload)),
         )
         await self._bus.publish(event)
         return event

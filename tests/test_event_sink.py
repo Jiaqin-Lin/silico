@@ -11,6 +11,7 @@ import asyncio
 from collections.abc import Sequence
 
 from app.infra.events import BatchedEventSink, Event, EventBus
+from tests.fakes import make_payload
 
 
 class ListStore:
@@ -33,7 +34,13 @@ class ListStore:
 
 
 def event(kind: str = "turn_start", seq: int = 1) -> Event:
-    return Event(type=kind, session_id="s1", run_id="r1", seq=seq, payload={"step": 1})
+    return Event(
+        type=kind,
+        session_id="s1",
+        run_id="r1",
+        seq=seq,
+        payload=make_payload(kind),
+    )
 
 
 def test_events_wait_in_the_buffer_until_flushed() -> None:
@@ -44,9 +51,22 @@ def test_events_wait_in_the_buffer_until_flushed() -> None:
         sink.attach(bus)
         run = bus.start_run("s1")
 
-        await run.emit("run_started", agent="tester", request={"model": "test"})
-        await run.emit("message_delta", kind="thinking", delta="想一想")
-        await run.emit("tool_finished", tool_name="echo", content="hi")
+        await run.emit(
+            "run_started",
+            **make_payload(
+                "run_started",
+                agent="tester",
+                request={"model": "test", "system_prompt": "test"},
+            ),
+        )
+        await run.emit(
+            "message_delta",
+            **make_payload("message_delta", kind="thinking", delta="想一想"),
+        )
+        await run.emit(
+            "tool_finished",
+            **make_payload("tool_finished", tool_name="echo", content="hi"),
+        )
 
         assert store.written == []
         await sink.flush()
@@ -109,7 +129,7 @@ def test_skipped_types_are_never_written() -> None:
     asyncio.run(scenario())
 
 
-def test_a_store_that_fails_does_not_reach_the_caller() -> None:
+def test_a_failed_write_keeps_the_events_for_the_next_try() -> None:
     async def scenario() -> None:
         store = ListStore()
         store.refuse = True
@@ -117,6 +137,28 @@ def test_a_store_that_fails_does_not_reach_the_caller() -> None:
         sink.record(event())
 
         # The caller is the agent loop; a lost event must not fail a run.
+        await sink.flush()
+        assert sink.dropped == 0
+        assert store.written == []
+
+        store.refuse = False
+        await sink.flush()
+        assert sink.dropped == 0
+        assert [item.seq for item in store.written] == [1]
+        await sink.close()
+
+    asyncio.run(scenario())
+
+
+def test_a_poison_batch_is_dropped_after_repeated_failures() -> None:
+    async def scenario() -> None:
+        store = ListStore()
+        store.refuse = True
+        sink = BatchedEventSink(store, flush_interval_s=30, max_write_attempts=2)
+        sink.record(event())
+
+        await sink.flush()
+        assert sink.dropped == 0
         await sink.flush()
         assert sink.dropped == 1
         await sink.close()

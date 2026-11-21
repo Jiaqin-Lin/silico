@@ -3,6 +3,7 @@ import logging
 
 from app.core.ids import id_time_ms, new_id
 from app.infra.events import Event, EventBus
+from tests.fakes import make_payload
 
 
 def test_subscribe_and_emit() -> None:
@@ -15,7 +16,9 @@ def test_subscribe_and_emit() -> None:
             seen.append(event.type)
 
         bus.subscribe("run_started", handler)
-        await run.emit("run_started", agent="test")
+        await run.emit(
+            "run_started", **make_payload("run_started", agent="test")
+        )
         await run.emit("turn_start", step=1)
 
         assert seen == ["run_started"]
@@ -30,9 +33,11 @@ def test_wildcard_subscriber_receives_every_event() -> None:
         seen: list[str] = []
 
         bus.subscribe("*", lambda event: seen.append(event.type))
-        await run.emit("run_started")
+        await run.emit("run_started", **make_payload())
         await run.emit("turn_start", step=1)
-        await run.emit("run_finished", stop_reason="completed")
+        await run.emit(
+            "run_finished", **make_payload("run_finished", stop_reason="completed")
+        )
 
         assert seen == ["run_started", "turn_start", "run_finished"]
 
@@ -46,12 +51,14 @@ def test_seq_counts_within_a_run_and_starts_over() -> None:
 
         bus.subscribe("*", seen.append)
         first = bus.start_run("s1")
-        await first.emit("run_started")
+        await first.emit("run_started", **make_payload())
         await first.emit("turn_start", step=1)
-        await first.emit("run_finished", stop_reason="completed")
+        await first.emit(
+            "run_finished", **make_payload("run_finished", stop_reason="completed")
+        )
 
         second = bus.start_run("s1")
-        await second.emit("run_started")
+        await second.emit("run_started", **make_payload())
 
         assert first.run_id != second.run_id
         assert [(event.run_id, event.seq) for event in seen] == [
@@ -95,7 +102,7 @@ def test_a_failing_handler_does_not_stop_the_others(caplog) -> None:  # type: ig
         bus.subscribe("*", boom, lambda event: seen.append(event.id))
 
         with caplog.at_level(logging.ERROR):
-            await run.emit("run_started")
+            await run.emit("run_started", **make_payload())
 
         assert len(seen) == 1
         assert "event handler failed" in caplog.text

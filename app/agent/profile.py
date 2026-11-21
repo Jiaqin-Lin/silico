@@ -1,6 +1,8 @@
-from pydantic import BaseModel, ConfigDict, Field
 from pathlib import Path
+
 import yaml
+from pydantic import BaseModel, ConfigDict, Field
+
 
 class AgentProfile(BaseModel):
     model_config = ConfigDict(extra="forbid", frozen=True)

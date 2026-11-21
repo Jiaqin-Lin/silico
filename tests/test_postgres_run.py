@@ -17,12 +17,12 @@ from app.infra.events import BatchedEventSink, Event, EventBus, mapper
 from app.infra.events.postgres import PostgresEventStore
 from app.infra.session.postgres import PostgresSessionStore
 from tests.checks import assert_no_question_below_a_question
-from tests.fakes import FakeLLM, assistant, make_profile, make_registry
+from tests.fakes import FakeLLM, assistant, make_payload, make_profile, make_registry
 from tests.pg import postgres
 
 
 async def run_events(database: Database, run_id: str) -> list[Event]:
-    async with database.connection() as connection:
+    async with database.transaction(readonly=True) as connection:
         return await mapper.select_run(connection, run_id)
 
 
@@ -236,7 +236,13 @@ def test_deleting_a_session_leaves_its_trace() -> None:
             store = PostgresSessionStore(database)
             trace = PostgresEventStore(database)
             await store.ensure("s1", agent="test")
-            event = Event(type="run_started", session_id="s1", run_id="r1", seq=1)
+            event = Event(
+                type="run_started",
+                session_id="s1",
+                run_id="r1",
+                seq=1,
+                payload=make_payload(),
+            )
             await trace.append([event])
 
             await store.delete("s1")

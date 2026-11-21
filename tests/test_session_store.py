@@ -19,7 +19,12 @@ from app.core.messages import (
     Usage,
     UserMessage,
 )
-from app.infra.session import SessionStore, UnknownEntry, UnknownSession
+from app.infra.session import (
+    EntryConflict,
+    SessionStore,
+    UnknownEntry,
+    UnknownSession,
+)
 from app.infra.session.postgres import PostgresSessionStore
 from tests.fakes import InMemorySessionStore
 from tests.pg import postgres
@@ -245,5 +250,100 @@ def test_list_is_most_recently_used_first(backend: str) -> None:
         assert [record.id for record in await store.list(limit=1)] == ["newer"]
         with pytest.raises(ValueError):
             await store.list(limit=0)
+
+    run(backend, scene)
+
+
+@pytest.mark.parametrize("backend", ["memory", "postgres"])
+def test_an_explicit_root_starts_a_new_chain(backend: str) -> None:
+    async def scene(store: SessionStore) -> None:
+        await store.ensure("s1", agent="tester")
+        await store.append("s1", [user("first")], ids=["u1"])
+        await store.append("s1", [user("second")], ids=["u2"], parent_id=None)
+
+        assert (await store.get_entry("s1", "u2")).parent_id is None
+        assert (await store.get("s1")).current_entry_id == "u2"
+        assert [entry.id for entry in await store.path("s1")] == ["u2"]
+
+    run(backend, scene)
+
+
+@pytest.mark.parametrize("backend", ["memory", "postgres"])
+def test_reusing_an_id_for_different_content_is_refused(backend: str) -> None:
+    async def scene(store: SessionStore) -> None:
+        await store.ensure("s1", agent="tester")
+        await store.append("s1", [user("one")], ids=["u1"])
+
+        with pytest.raises(EntryConflict):
+            await store.append("s1", [user("two")], ids=["u1"])
+
+        assert (await store.get("s1")).current_entry_id == "u1"
+        assert [entry.message.content for entry in await store.path("s1")] == ["one"]
+
+    run(backend, scene)
+
+
+@pytest.mark.parametrize("backend", ["memory", "postgres"])
+def test_an_empty_batch_writes_nothing(backend: str) -> None:
+    async def scene(store: SessionStore) -> None:
+        await store.ensure("s1", agent="tester")
+        assert await store.append("s1", []) == []
+        assert (await store.get("s1")).current_entry_id is None
+
+    run(backend, scene)
+
+
+def test_concurrent_appends_stay_on_one_chain() -> None:
+    """同一 session 的两个 append 不能都从旧链尾分叉。"""
+
+    async def scene(store: SessionStore) -> None:
+        sessions = [f"s{i}" for i in range(10)]
+        for session_id in sessions:
+            await store.ensure(session_id, agent="tester")
+
+        await asyncio.gather(
+            *(
+                store.append(
+                    session_id,
+                    [user(f"{session_id}-{suffix}")],
+                    ids=[f"{session_id}-{suffix}"],
+                )
+                for session_id in sessions
+                for suffix in ("a", "b")
+            )
+        )
+
+        for session_id in sessions:
+            entries = await store.all_entries(session_id)
+            assert len(entries) == 2
+            assert entries[0].parent_id is None
+            assert entries[1].parent_id == entries[0].id
+            assert (await store.get(session_id)).current_entry_id == entries[1].id
+
+    run("postgres", scene)
+
+
+@pytest.mark.parametrize("backend", ["memory", "postgres"])
+def test_set_model_updates_only_the_model(backend: str) -> None:
+    async def scene(store: SessionStore) -> None:
+        await store.ensure("s1", agent="tester", model="old")
+        await store.set_model("s1", "new")
+
+        record = await store.get("s1")
+        assert record.agent == "tester"
+        assert record.model == "new"
+
+        with pytest.raises(UnknownSession):
+            await store.set_model("nope", "new")
+
+    run(backend, scene)
+
+
+@pytest.mark.parametrize("backend", ["memory", "postgres"])
+def test_duplicate_ids_in_one_batch_are_refused(backend: str) -> None:
+    async def scene(store: SessionStore) -> None:
+        await store.ensure("s1", agent="tester")
+        with pytest.raises(ValueError):
+            await store.append("s1", [user(), user()], ids=["x", "x"])
 
     run(backend, scene)

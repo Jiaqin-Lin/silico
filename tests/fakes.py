@@ -22,13 +22,18 @@ from app.core.messages import (
     ThinkingContent,
     ToolCallContent,
     Usage,
+    UserMessage,
 )
 from app.infra.events import Event, EventBus
 from app.infra.session import (
+    CURRENT,
     Entry,
+    EntryConflict,
+    ParentRef,
     SessionRecord,
     UnknownEntry,
     UnknownSession,
+    same_message,
 )
 from app.infra.tools import ToolContext, ToolRegistry, tool
 
@@ -62,6 +67,69 @@ def make_profile(
         tools=list(tools),
         max_steps=max_steps,
     )
+
+
+def make_payload(
+    event_type: str = "run_started", **overrides: Any
+) -> dict[str, Any]:
+    """各事件类型的最小合法 payload，测试按需覆盖字段。"""
+    message = UserMessage(content="hi").model_dump(mode="json")
+    payloads: dict[str, dict[str, Any]] = {
+        "run_started": {
+            "agent": "tester",
+            "input": "hi",
+            "request": {"system_prompt": "test", "model": "test", "tools": []},
+            "current_entry_id": None,
+        },
+        "turn_start": {"step": 1},
+        "message_start": {"step": 1, "message_id": "m1", "message": message},
+        "message_delta": {
+            "step": 1,
+            "message_id": "m1",
+            "kind": "text",
+            "delta": "hi",
+        },
+        "message_end": {"step": 1, "message_id": "m1", "message": message},
+        "tool_started": {
+            "step": 1,
+            "tool_call_id": "c1",
+            "tool_name": "echo",
+            "arguments": {},
+        },
+        "tool_finished": {
+            "step": 1,
+            "tool_call_id": "c1",
+            "tool_name": "echo",
+            "message_id": "m1",
+            "is_error": False,
+            "content": "hi",
+            "duration_ms": 1.0,
+        },
+        "turn_end": {"step": 1, "stop_reason": "stop"},
+        "run_finished": {
+            "stop_reason": "completed",
+            "output": "hi",
+            "steps": 1,
+            "usage": {},
+            "duration_ms": 1.0,
+        },
+        "run_failed": {
+            "error_message": "boom",
+            "error": None,
+            "steps": 1,
+            "duration_ms": 1.0,
+        },
+        "run_cancelled": {
+            "stop_reason": "aborted",
+            "output": "hi",
+            "steps": 1,
+            "usage": {},
+            "duration_ms": 1.0,
+        },
+    }
+    data = dict(payloads[event_type])
+    data.update(overrides)
+    return data
 
 
 def make_bus(events: list[Event]) -> EventBus:
@@ -136,6 +204,7 @@ class InMemorySessionStore:
     def __init__(self) -> None:
         self._sessions: dict[str, SessionRecord] = {}
         self._entries: dict[str, Entry] = {}
+        self._next_ord = 1
 
     async def ensure(
         self, session_id: str, *, agent: str, model: str | None = None
@@ -156,14 +225,16 @@ class InMemorySessionStore:
         messages: Sequence[Message],
         *,
         ids: Sequence[str] | None = None,
-        parent_id: str | None = None,
+        parent_id: ParentRef = CURRENT,
     ) -> list[Entry]:
         record = self._require(session_id)
         assigned = list(ids) if ids is not None else [new_id() for _ in messages]
         if len(assigned) != len(messages):
             raise ValueError(f"got {len(assigned)} ids for {len(messages)} messages")
+        if len(set(assigned)) != len(assigned):
+            raise ValueError("entry ids must be unique within one append")
 
-        parent = record.current_entry_id if parent_id is None else parent_id
+        parent = record.current_entry_id if parent_id is CURRENT else parent_id
         if parent is not None:
             self._require_entry(session_id, parent)
 
@@ -175,6 +246,10 @@ class InMemorySessionStore:
                     raise UnknownEntry(
                         f"entry {entry_id} is not in session {session_id}"
                     )
+                if not same_message(existing.message, message):
+                    raise EntryConflict(
+                        f"entry {entry_id} already exists with different content"
+                    )
                 parent = existing.id
                 continue
             entry = Entry.of(
@@ -183,8 +258,10 @@ class InMemorySessionStore:
                 entry_id=entry_id,
                 parent_id=parent,
             )
-            self._entries[entry_id] = entry
-            added.append(entry)
+            stored = replace(entry, ord=self._next_ord)
+            self._next_ord += 1
+            self._entries[entry_id] = stored
+            added.append(stored)
             parent = entry_id
 
         if added and parent != record.current_entry_id:
@@ -221,9 +298,14 @@ class InMemorySessionStore:
 
     async def all_entries(self, session_id: str) -> list[Entry]:
         self._require(session_id)
-        return [
-            entry for entry in self._entries.values() if entry.session_id == session_id
-        ]
+        return sorted(
+            (
+                entry
+                for entry in self._entries.values()
+                if entry.session_id == session_id
+            ),
+            key=lambda entry: entry.ord or 0,
+        )
 
     async def move_to(self, session_id: str, entry_id: str | None) -> None:
         record = self._require(session_id)
@@ -231,6 +313,12 @@ class InMemorySessionStore:
             self._require_entry(session_id, entry_id)
         self._sessions[session_id] = replace(
             record, current_entry_id=entry_id, updated_at=datetime.now(UTC)
+        )
+
+    async def set_model(self, session_id: str, model: str | None) -> None:
+        record = self._require(session_id)
+        self._sessions[session_id] = replace(
+            record, model=model, updated_at=datetime.now(UTC)
         )
 
     async def list(self, *, limit: int = 50) -> list[SessionRecord]:

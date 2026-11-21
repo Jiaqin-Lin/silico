@@ -22,7 +22,7 @@ from tests.pg import TEST_DSN, empty_database
 
 
 async def event_types(runtime: Runtime, run_id: str) -> list[str]:
-    async with runtime.database.connection() as connection:
+    async with runtime.database.transaction(readonly=True) as connection:
         return [event.type for event in await mapper.select_run(connection, run_id)]
 
 

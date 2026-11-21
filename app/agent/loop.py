@@ -99,7 +99,11 @@ class AgentLoop:
         tool_specs = [tool.spec() for tool in selected_tools]
         model = profile.model or self._llm.model
 
-        await self._store.ensure(session_id, agent=profile.name, model=model)
+        record = await self._store.ensure(
+            session_id, agent=profile.name, model=model
+        )
+        if record.model != model:
+            await self._store.set_model(session_id, model)
         path = await self._store.path(session_id)
 
         history = [

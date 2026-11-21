@@ -37,9 +37,11 @@ async def postgres() -> AsyncIterator[Database]:
 
 
 async def truncate(database: Database) -> None:
-    async with database.connection() as connection:
+    async with database.transaction() as connection:
         await connection.execute(
-            "truncate table session cascade; truncate table run_event"
+            "truncate table session cascade; "
+            "truncate table run_event; "
+            "truncate table run"
         )
 
 

@@ -364,17 +364,17 @@ def print_queries(session_id: str) -> None:
     print(
         '  psql "$DATABASE_URL" -c '
         f"\"select kind, left(payload->>'content', 40) from entry "
-        f"where session_id = '{session_id}' order by created_at\""
+        f"where session_id = '{session_id}' order by ord\""
     )
     print(
         '  psql "$DATABASE_URL" -c '
         f'"select seq, type, payload from run_event '
-        f"where session_id = '{session_id}' order by created_at, seq limit 20\""
+        f"where session_id = '{session_id}' order by ord limit 20\""
     )
 
 
 async def _events(database: Database, session_id: str) -> list[Event]:
-    async with database.connection() as connection:
+    async with database.transaction(readonly=True) as connection:
         return await mapper.select_session(connection, session_id)
 
 

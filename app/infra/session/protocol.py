@@ -5,7 +5,7 @@ from typing import Protocol
 
 from app.core.messages import Message
 
-from .types import Entry, SessionRecord
+from .types import CURRENT, Entry, ParentRef, SessionRecord
 
 
 class SessionStore(Protocol):
@@ -23,11 +23,11 @@ class SessionStore(Protocol):
         messages: Sequence[Message],
         *,
         ids: Sequence[str] | None = None,
-        parent_id: str | None = None,
+        parent_id: ParentRef = CURRENT,
     ) -> list[Entry]:
         ...
 
-    async def path(self, session_id: str, *, up_to: str | None = None) -> list[Entry]:
+    async def path(self, session_id: str) -> list[Entry]:
         ...
 
     async def messages(
@@ -42,6 +42,9 @@ class SessionStore(Protocol):
         ...
 
     async def move_to(self, session_id: str, entry_id: str | None) -> None:
+        ...
+
+    async def set_model(self, session_id: str, model: str | None) -> None:
         ...
 
     async def list(self, *, limit: int = 50) -> list[SessionRecord]:

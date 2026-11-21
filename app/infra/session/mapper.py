@@ -13,13 +13,14 @@ from .types import Entry, SessionRecord
 _MESSAGE = TypeAdapter(Message)
 
 SESSION_COLUMNS = "id, agent, model, current_entry_id, created_at, updated_at"
-ENTRY_COLUMNS = "id, session_id, parent_id, kind, payload, created_at"
+ENTRY_COLUMNS = "id, session_id, parent_id, kind, payload, created_at, ord"
 
 _SELECT_SESSION = f"select {SESSION_COLUMNS} from session where id = %s"
+_SELECT_SESSION_FOR_UPDATE = _SELECT_SESSION + " for update"
 
 _SELECT_RECENT = f"""
 select {SESSION_COLUMNS} from session
-order by updated_at desc
+order by updated_at desc, id
 limit %s
 """
 
@@ -33,6 +34,10 @@ _SET_CURRENT_ENTRY = """
 update session set current_entry_id = %s, updated_at = now() where id = %s
 """
 
+_SET_MODEL = """
+update session set model = %s, updated_at = now() where id = %s
+"""
+
 _DELETE_SESSION = "delete from session where id = %s"
 
 _SELECT_ENTRY = f"""
@@ -42,7 +47,7 @@ select {ENTRY_COLUMNS} from entry where id = %s and session_id = %s
 _SELECT_ENTRIES = f"""
 select {ENTRY_COLUMNS} from entry
 where session_id = %s
-order by created_at, id
+order by ord
 """
 
 _SELECT_PATH = f"""
@@ -52,25 +57,26 @@ with recursive path as (
     where id = %s and session_id = %s
     union all
     select e.id, e.session_id, e.parent_id, e.kind, e.payload, e.created_at,
-           p.depth + 1
+           e.ord, p.depth + 1
     from entry e join path p on e.id = p.parent_id
-    where p.depth < 100000 and e.session_id = %s
+    where p.depth < 2000 and e.session_id = %s
 )
 select {ENTRY_COLUMNS} from path order by depth desc
 """
 
-_INSERT_ENTRY = """
+_INSERT_ENTRY = f"""
 insert into entry (id, session_id, parent_id, kind, payload, created_at)
 values (%s, %s, %s, %s, %s, %s)
 on conflict (id) do nothing
-returning id
+returning {ENTRY_COLUMNS}
 """
 
 
 async def select_session(
-    conn: AsyncConnection, session_id: str
+    conn: AsyncConnection, session_id: str, *, for_update: bool = False
 ) -> SessionRecord | None:
-    cursor = await conn.execute(_SELECT_SESSION, (session_id,))
+    sql = _SELECT_SESSION_FOR_UPDATE if for_update else _SELECT_SESSION
+    cursor = await conn.execute(sql, (session_id,))
     row = await cursor.fetchone()
     return to_session(row) if row is not None else None
 
@@ -92,6 +98,12 @@ async def set_current_entry(
     conn: AsyncConnection, session_id: str, entry_id: str | None
 ) -> None:
     await conn.execute(_SET_CURRENT_ENTRY, (entry_id, session_id))
+
+
+async def set_model(
+    conn: AsyncConnection, session_id: str, model: str | None
+) -> None:
+    await conn.execute(_SET_MODEL, (model, session_id))
 
 
 async def delete_session(conn: AsyncConnection, session_id: str) -> None:
@@ -118,7 +130,7 @@ async def select_path(
     return [to_entry(row) for row in await cursor.fetchall()]
 
 
-async def insert_entry(conn: AsyncConnection, entry: Entry) -> bool:
+async def insert_entry(conn: AsyncConnection, entry: Entry) -> Entry | None:
     cursor = await conn.execute(
         _INSERT_ENTRY,
         (
@@ -130,7 +142,8 @@ async def insert_entry(conn: AsyncConnection, entry: Entry) -> bool:
             entry.created_at,
         ),
     )
-    return await cursor.fetchone() is not None
+    row = await cursor.fetchone()
+    return to_entry(row) if row is not None else None
 
 
 def to_entry(row: dict[str, Any]) -> Entry:
@@ -141,6 +154,7 @@ def to_entry(row: dict[str, Any]) -> Entry:
         kind=row["kind"],
         message=_MESSAGE.validate_python(dict(row["payload"])),
         created_at=row["created_at"],
+        ord=row["ord"],
     )
 
 

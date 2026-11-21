@@ -9,7 +9,7 @@ from collections.abc import Collection
 
 from .bus import EventBus
 from .protocol import EventStore
-from .types import Event, EventType
+from .types import Event, EventType, InvalidEvent
 
 logger = logging.getLogger(__name__)
 
@@ -26,6 +26,7 @@ class BatchedEventSink:
         batch_size: int = 64,
         flush_interval_s: float = 0.5,
         max_pending: int = 10_000,
+        max_write_attempts: int = 3,
         skip: Collection[EventType] = (),
     ) -> None:
         if batch_size <= 0 or max_pending <= 0 or flush_interval_s <= 0:
@@ -34,19 +35,27 @@ class BatchedEventSink:
             )
         if max_pending < batch_size:
             raise ValueError("max_pending must be at least batch_size")
+        if max_write_attempts <= 0:
+            raise ValueError("max_write_attempts must be positive")
         self._store = store
         self._batch_size = batch_size
         self._flush_interval_s = flush_interval_s
         self._max_pending = max_pending
+        self._max_write_attempts = max_write_attempts
         self._skip = frozenset(skip)
         self._pending: deque[Event] = deque()
+        self._buses: list[EventBus] = []
         self._wake = asyncio.Event()
         self._flush_lock = asyncio.Lock()
         self._worker: asyncio.Task[None] | None = None
+        self._failures = 0
         self._dropped = 0
         self._closed = False
 
     def attach(self, bus: EventBus) -> None:
+        if bus in self._buses:
+            return
+        self._buses.append(bus)
         bus.subscribe("*", self.record)
 
     @property
@@ -78,21 +87,56 @@ class BatchedEventSink:
         async with self._flush_lock:
             while self._pending:
                 batch = list(itertools.islice(self._pending, self._batch_size))
-                written = await self._write(batch)
-                for _ in batch:
-                    self._pending.popleft()
-                if not written:
-                    self._dropped += len(batch)
+                try:
+                    await self._store.append(batch)
+                except InvalidEvent:
+                    logger.exception("dropping %d invalid events", len(batch))
+                    self._drop(len(batch))
+                    self._failures = 0
+                    continue
+                except Exception:
+                    self._failures += 1
+                    if self._failures == 1 or self._failures % 100 == 0:
+                        logger.exception(
+                            "event write failed (%d in a row); %d events stay queued",
+                            self._failures,
+                            len(self._pending),
+                        )
+                    if self._failures >= self._max_write_attempts:
+                        logger.error(
+                            "dropping %d events after %d failed writes",
+                            len(batch),
+                            self._failures,
+                        )
+                        self._drop(len(batch))
+                        self._failures = 0
+                        continue
                     return
+                self._failures = 0
+                self._pop(len(batch))
 
     async def close(self) -> None:
+        if self._closed:
+            return
         self._closed = True
         worker, self._worker = self._worker, None
         if worker is not None:
             worker.cancel()
             with contextlib.suppress(asyncio.CancelledError):
                 await worker
-        await self.flush()
+
+        for _ in range(3):
+            await self.flush()
+            if not self._pending:
+                return
+            await asyncio.sleep(0.05)
+
+        remaining = len(self._pending)
+        if remaining:
+            logger.error(
+                "dropping %d events at shutdown: the store kept failing", remaining
+            )
+            self._drop(remaining)
 
     async def _run(self) -> None:
         while True:
@@ -101,15 +145,13 @@ class BatchedEventSink:
             self._wake.clear()
             await self.flush()
 
-    async def _write(self, batch: list[Event]) -> bool:
-        try:
-            await self._store.append(batch)
-        except Exception:
-            logger.exception(
-                "dropping %d events: the store refused the write", len(batch)
-            )
-            return False
-        return True
+    def _pop(self, count: int) -> None:
+        for _ in range(count):
+            self._pending.popleft()
+
+    def _drop(self, count: int) -> None:
+        self._pop(count)
+        self._dropped += count
 
 
 __all__ = ["BatchedEventSink"]

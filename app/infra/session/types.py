@@ -9,6 +9,16 @@ from app.core.messages import Message
 EntryKind = Literal["system", "user", "assistant", "toolResult"]
 
 
+class _Current:
+    __slots__ = ()
+    def __repr__(self) -> str:
+        return "CURRENT"
+
+
+CURRENT = _Current()
+ParentRef = str | None | _Current
+
+
 class SessionError(Exception):
     pass
 
@@ -21,6 +31,18 @@ class UnknownEntry(SessionError):
     pass
 
 
+class EntryConflict(SessionError):
+    pass
+
+
+def same_message(left: Message, right: Message) -> bool:
+    if type(left) is not type(right):
+        return False
+    return left.model_dump(exclude={"timestamp"}) == right.model_dump(
+        exclude={"timestamp"}
+    )
+
+
 @dataclass(frozen=True, slots=True)
 class Entry:
     id: str
@@ -29,6 +51,15 @@ class Entry:
     kind: EntryKind
     message: Message
     created_at: datetime = field(default_factory=lambda: datetime.now(UTC))
+    # 数据库侧的插入顺序。写入前为 None，读回来才会有值。
+    ord: int | None = None
+
+    def __post_init__(self) -> None:
+        if self.kind != self.message.role:
+            raise ValueError(
+                f"entry kind {self.kind!r} does not match message role "
+                f"{self.message.role!r}"
+            )
 
     @classmethod
     def of(

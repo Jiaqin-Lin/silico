@@ -784,3 +784,30 @@ def test_a_store_failure_ends_the_trace_and_still_raises() -> None:
         assert events[-1].payload["duration_ms"] >= 0
 
     asyncio.run(scenario())
+
+
+def test_a_later_run_updates_the_session_model() -> None:
+    async def scenario() -> None:
+        store = InMemorySessionStore()
+        loop = AgentLoop(
+            llm=FakeLLM(
+                [
+                    assistant(TextContent(text="one")),
+                    assistant(TextContent(text="two")),
+                ]
+            ),
+            tools=make_registry([]),
+            events=make_bus([]),
+            store=store,
+        )
+        profile = make_profile(tools=())
+
+        first = profile.model_copy(update={"model": "first-model"})
+        second = profile.model_copy(update={"model": "second-model"})
+        await loop.run(session_id="s1", user_input="hi", profile=first)
+        await loop.run(session_id="s1", user_input="again", profile=second)
+
+        record = await store.get("s1")
+        assert record.model == "second-model"
+
+    asyncio.run(scenario())
