@@ -1,5 +1,3 @@
-"""Translation between our message format and LiteLLM/OpenAI shapes."""
-
 from __future__ import annotations
 
 import json
@@ -25,12 +23,6 @@ from app.core.messages import (
 
 
 def to_openai_messages(messages: list[Message]) -> list[dict[str, Any]]:
-    """Build the `messages` list LiteLLM expects.
-
-    "OpenAI" here is the wire format, not the provider: LiteLLM takes every
-    request in the OpenAI Chat Completions schema and translates it to
-    Gemini, Bedrock and the rest.
-    """
     converted: list[dict[str, Any]] = []
 
     for message in messages:
@@ -43,7 +35,6 @@ def to_openai_messages(messages: list[Message]) -> list[dict[str, Any]]:
             if item is not None:
                 converted.append(item)
         elif isinstance(message, ToolResultMessage):
-            # Some providers reject empty tool content, so send a placeholder.
             converted.append(
                 {
                     "role": "tool",
@@ -60,8 +51,6 @@ def _assistant_message(message: AssistantMessage) -> dict[str, Any] | None:
     tool_calls = message.tool_calls
     text = message.text
 
-    # Providers reject assistant messages with neither text nor tool calls.
-    # A message with only reasoning is not sendable, so it is skipped too.
     if not text and not tool_calls:
         return None
 
@@ -88,11 +77,6 @@ def from_litellm_response(
     requested_model: str,
     duration_ms: float | None = None,
 ) -> AssistantMessage:
-    """Turn a LiteLLM response into an `AssistantMessage`.
-
-    Never raises for malformed provider payloads; returns an error message
-    instead so the agent loop has one failure path.
-    """
     choices = _get(response, "choices") or []
     if not choices:
         return _error_message(
@@ -152,7 +136,6 @@ def from_litellm_response(
 
 
 def delta_from_chunk(chunk: Any) -> Delta | None:
-    """Pull the visible piece of one streamed chunk, if it has one."""
     choices = _get(chunk, "choices") or []
     if not choices:
         return None
@@ -177,12 +160,6 @@ def from_litellm_chunks(
     requested_model: str,
     duration_ms: float | None = None,
 ) -> AssistantMessage:
-    """Rebuild one `AssistantMessage` from the chunks of a streamed response.
-
-    Providers send text, reasoning, and tool-call arguments as fragments. Tool
-    calls arrive in pieces keyed by index, so arguments are concatenated until
-    the stream ends and only then parsed.
-    """
     text_parts: list[str] = []
     thinking_parts: list[str] = []
     tool_calls: dict[int, dict[str, str]] = {}
@@ -204,7 +181,6 @@ def from_litellm_chunks(
         finish_reason = _get(choice, "finish_reason") or finish_reason
         delta = _get(choice, "delta")
         if delta is None:
-            # Some providers put the whole message in the final chunk.
             delta = _get(choice, "message")
         if delta is None:
             continue
@@ -293,7 +269,6 @@ def _merge_tool_call(
 
 
 def _get(value: Any, key: str, default: Any = None) -> Any:
-    """Read a field from either a dict or an object."""
     if isinstance(value, dict):
         return value.get(key, default)
     return getattr(value, key, default)
@@ -354,11 +329,6 @@ def _map_finish_reason(
 
 
 def _reasoning_text(raw: Any) -> str:
-    """Read the reasoning text a provider attached to a message or delta.
-
-    LiteLLM exposes reasoning as `reasoning_content` or `reasoning`, depending
-    on the provider.
-    """
     if raw is None:
         return ""
     for key in ("reasoning_content", "reasoning"):
@@ -369,7 +339,6 @@ def _reasoning_text(raw: Any) -> str:
 
 
 def _token_cost(model: str, usage: Usage) -> float | None:
-    """Cost for a streamed response, which has tokens but no response object."""
     try:
         prompt_cost, completion_cost = litellm.cost_per_token(
             model=model,
@@ -399,8 +368,6 @@ def _map_usage(raw: Any, *, cost_usd: float | None = None) -> Usage:
     )
     cache_write_tokens = int(_get(details, "cache_write_tokens") or 0)
 
-    # OpenAI counts cached tokens inside prompt_tokens, so subtract them to
-    # keep the four counts separate and non-overlapping.
     input_tokens = max(0, prompt_tokens - cache_read_tokens - cache_write_tokens)
 
     return Usage(
@@ -417,10 +384,9 @@ def _map_usage(raw: Any, *, cost_usd: float | None = None) -> Usage:
 
 
 def _response_cost(response: Any) -> float | None:
-    """Best-effort cost lookup. Unknown models simply report no cost."""
     try:
         cost = litellm.completion_cost(completion_response=response)
-    except Exception:  # noqa: BLE001 - cost lookup is optional, any failure means unknown
+    except Exception:
         return None
     return float(cost) if cost is not None else None
 

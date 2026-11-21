@@ -91,14 +91,6 @@ class AgentLoop:
         user_input: str,
         profile: AgentProfile,
     ) -> RunResult:
-        """Run one turn, or raise if the transcript cannot be written.
-
-        A model or provider failure is a result: `stop_reason="error"`. A
-        storage failure raises, because the turn did not land and returning a
-        normal result would hide that. Before any non-cancellation exception
-        leaves the loop, it emits `run_failed` best-effort, so a trace does not
-        end without a reason.
-        """
         started = time.perf_counter()
         tool_context = ToolContext(session_id=session_id)
 
@@ -382,7 +374,6 @@ class AgentLoop:
                 truncated=truncated,
             )
 
-            # A tool result message is the execution result plus call identity.
             message = ToolResultMessage(
                 tool_call_id=call.id,
                 tool_name=call.name,
@@ -393,8 +384,6 @@ class AgentLoop:
             )
             results.append(message)
 
-            # Stored first, then announced: `message_id` names an entry that
-            # already holds the content and the raw `details`.
             entry_id = new_id()
             await self._store.append(session_id, [message], ids=[entry_id])
             await events.emit(
@@ -420,9 +409,6 @@ class AgentLoop:
     ) -> ToolResult:
         """Run one tool call, or return why it was not safe to run."""
         if truncated:
-            # A response cut off by the output limit can contain tool calls
-            # whose arguments parsed but are silently incomplete. Do not run
-            # any of them; let the model re-issue complete calls.
             return ToolResult(
                 content=(
                     f"tool call '{call.name}' was not executed: the response hit "
@@ -462,18 +448,6 @@ class AgentLoop:
 
 
 def _complete_tool_rounds(messages: list[Message]) -> list[Message]:
-    """Drop a round of tool calls whose results were never all stored.
-
-    A run cancelled (or a process killed) while a tool was running leaves an
-    answer that asks for results which do not exist. Providers reject that
-    shape, so the round is left out of what the model reads next. The tree keeps
-    it: what happened is still in the transcript, it is only not replayed.
-
-    The incomplete round is not necessarily the last one: the next user message
-    is written below whatever entry the run stopped on, so a cancelled tool
-    round can sit in the middle of the path. Drop that round -- and any of its
-    results that did land -- but keep what came after it.
-    """
     answered = {
         message.tool_call_id
         for message in messages
@@ -494,7 +468,6 @@ def _complete_tool_rounds(messages: list[Message]) -> list[Message]:
 
 
 def _json_safe(value: Any) -> Any:
-    """Keep tool output useful in events without breaking JSON serialization."""
     try:
         json.dumps(value)
     except (TypeError, ValueError):

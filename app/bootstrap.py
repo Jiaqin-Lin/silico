@@ -1,13 +1,3 @@
-"""Build the app's object graph in one place.
-
-Everything below `app` takes its collaborators as arguments. This module is the
-only place that knows which implementation of each one to construct, so adding
-a web UI or a worker does not mean copying the wiring.
-
-`Runtime.close()` is the matching teardown: flush the event log first, because
-the sink writes in the background, then close the pool.
-"""
-
 from __future__ import annotations
 
 from collections.abc import Collection

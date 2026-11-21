@@ -1,5 +1,3 @@
-"""LiteLLM wrapper: one request in, one normalized `AssistantMessage` out."""
-
 from __future__ import annotations
 
 import inspect
@@ -31,7 +29,6 @@ class LLMConfig:
     temperature: float | None = None
     timeout_s: float | None = 120.0
     max_retries: int = 3
-    # Anything else LiteLLM accepts, e.g. drop_params or reasoning_effort.
     extra: dict[str, Any] = field(default_factory=dict)
 
     @classmethod
@@ -44,16 +41,6 @@ class LLMConfig:
 
 
 class LLMClient:
-    """Thin wrapper around `litellm.acompletion`.
-
-    Request failures do not raise; they come back as an `AssistantMessage`
-    with `stop_reason="error"` and `error_message` set. Cancellation still
-    propagates, so callers can stop a run with `task.cancel()`.
-
-    Pass `on_delta` to read the answer while it is being written. The returned
-    message is the same in both modes, so callers never have to care.
-    """
-
     def __init__(self, config: LLMConfig) -> None:
         self._config = config
 
@@ -78,8 +65,6 @@ class LLMClient:
 
         request: dict[str, Any] = {
             "model": requested_model,
-            # OpenAI's Chat Completions schema is LiteLLM's universal input
-            # shape; LiteLLM translates it to each provider's native protocol.
             "messages": to_openai_messages(messages),
             "tools": tools or None,
             "tool_choice": tool_choice if tools else None,
@@ -94,15 +79,13 @@ class LLMClient:
         }
         request.update(self._config.extra)
 
-        # Reasoning models reject temperature, so leave it unset whenever the
-        # request asks for reasoning.
         if request.get("reasoning_effort") is not None:
             request["temperature"] = None
 
         if on_delta is None:
             try:
                 response = await litellm.acompletion(**request)
-            except Exception as exc:  # noqa: BLE001 - LiteLLM raises provider-specific errors
+            except Exception as exc:
                 return _error(requested_model, exc, started)
             return _with_usage(
                 from_litellm_response(
@@ -130,9 +113,6 @@ class LLMClient:
         on_delta: DeltaHandler,
         started: float,
     ) -> AssistantMessage:
-        # Ask for the trailing usage chunk; without it a streamed call reports
-        # no tokens at all. Providers that do not know the field drop it, and
-        # LLMConfig.extra can override it when a provider needs that.
         request.setdefault("stream_options", {"include_usage": True})
         request["stream"] = True
 
@@ -146,10 +126,9 @@ class LLMClient:
                     result = on_delta(delta)
                     if inspect.isawaitable(result):
                         await result
-        except Exception as exc:  # noqa: BLE001 - LiteLLM raises provider-specific errors
+        except Exception as exc:
             if not chunks:
                 return _error(requested_model, exc, started)
-            # Keep what the model already produced so the UI does not lose it.
             partial = from_litellm_chunks(chunks, requested_model=requested_model)
             return partial.model_copy(
                 update={
@@ -177,11 +156,6 @@ def _with_usage(
     messages: list[Message],
     tools: list[dict[str, Any]] | None,
 ) -> AssistantMessage:
-    """Keep reported usage; estimate it only when the provider sent none.
-
-    An empty error message is left at zero on purpose: nothing was generated,
-    and inventing input tokens there would make the cost look real.
-    """
     if message.usage.total_tokens > 0 or not message.content:
         return message
     return message.model_copy(

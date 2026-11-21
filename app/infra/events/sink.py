@@ -1,14 +1,3 @@
-"""The trace is written while the run is running, so it is buffered.
-
-A run must never wait on its own log, and a log that cannot be written must not
-fail a run. That is one decision, and this class is the only place it is made:
-it takes any `EventStore`, batches what the bus hands it, and drops what it
-cannot keep. The store says whether a write landed; this says whether that
-matters.
-
-Everything here can be tested with a list — see `tests/test_event_sink.py`.
-"""
-
 from __future__ import annotations
 
 import asyncio
@@ -65,8 +54,6 @@ class BatchedEventSink:
         return self._dropped
 
     def record(self, event: Event) -> None:
-        """Buffer one event. Never blocks, never raises: the trace may lose a
-        row, the run must not notice."""
         if self._closed or event.type in self._skip:
             return
         self._drop_oldest_if_full()
@@ -76,7 +63,6 @@ class BatchedEventSink:
         self._start_worker()
 
     def _drop_oldest_if_full(self) -> None:
-        """A reader wants the newest rows, so the oldest are the ones to lose."""
         if len(self._pending) < self._max_pending:
             return
         self._pending.popleft()
@@ -89,7 +75,6 @@ class BatchedEventSink:
             self._worker = asyncio.create_task(self._run(), name="event-sink-flush")
 
     async def flush(self) -> None:
-        """Write what is buffered. A failed batch is dropped, not retried."""
         async with self._flush_lock:
             while self._pending:
                 batch = list(itertools.islice(self._pending, self._batch_size))
@@ -117,7 +102,6 @@ class BatchedEventSink:
             await self.flush()
 
     async def _write(self, batch: list[Event]) -> bool:
-        """True when the rows landed. The caller dequeues either way."""
         try:
             await self._store.append(batch)
         except Exception:

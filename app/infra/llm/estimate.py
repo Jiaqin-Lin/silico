@@ -1,12 +1,3 @@
-"""Rough token counts for when the provider reports nothing.
-
-The base rule is the one pi uses: about 3.5 characters per token. That holds
-for English and code. Chinese, Japanese and Korean are denser, roughly one
-token per character, so those characters are counted one for one. Still an
-estimate: the `Usage` it lands in is marked `estimated=True` and carries no
-cost.
-"""
-
 from __future__ import annotations
 
 import json
@@ -27,14 +18,13 @@ from app.core.messages import (
 
 CHARS_PER_TOKEN = 3.5
 
-# Ranges where one character is usually about one token.
 _CJK_RANGES = (
-    (0x3040, 0x30FF),  # kana
-    (0x3400, 0x4DBF),  # extension A
-    (0x4E00, 0x9FFF),  # unified ideographs
-    (0xAC00, 0xD7AF),  # hangul syllables
-    (0xF900, 0xFAFF),  # compatibility ideographs
-    (0xFF00, 0xFFEF),  # full-width forms
+    (0x3040, 0x30FF), 
+    (0x3400, 0x4DBF), 
+    (0x4E00, 0x9FFF), 
+    (0xAC00, 0xD7AF), 
+    (0xF900, 0xFAFF), 
+    (0xFF00, 0xFFEF), 
 )
 
 
@@ -84,7 +74,6 @@ def estimated_usage(
     tools: list[dict[str, Any]] | None,
     reply: AssistantMessage,
 ) -> Usage:
-    """A full request/response estimate, used only when the provider is silent."""
     input_tokens = estimate_messages_tokens(messages) + estimate_tools_tokens(tools)
     output_tokens = estimate_message_tokens(reply)
     return Usage(

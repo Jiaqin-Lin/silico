@@ -1,5 +1,6 @@
 from pydantic import BaseModel, ConfigDict, Field
-
+from pathlib import Path
+import yaml
 
 class AgentProfile(BaseModel):
     model_config = ConfigDict(extra="forbid", frozen=True)
@@ -11,3 +12,9 @@ class AgentProfile(BaseModel):
     max_steps: int = Field(default=8, ge=1, le=50)
     temperature: float | None = Field(default=None, ge=0)
     max_tokens: int | None = Field(default=None, ge=1)
+
+def load_profile(path: Path | str) -> AgentProfile:
+    data = yaml.safe_load(Path(path).read_text(encoding="utf-8"))
+    if not isinstance(data, dict):
+        raise TypeError(f"profile must be a YAML mapping: {path}")
+    return AgentProfile.model_validate(data)

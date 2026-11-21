@@ -11,7 +11,7 @@ DeltaHandler = Callable[[Delta], Awaitable[None] | None]
 class LLM(Protocol):
     @property
     def model(self) -> str:
-        pass
+        ...
 
     async def complete(
         self,
@@ -23,4 +23,4 @@ class LLM(Protocol):
         max_tokens: int | None = None,
         on_delta: DeltaHandler | None = None,
     ) -> AssistantMessage:
-        pass
+        ...

@@ -1,11 +1,3 @@
-"""Every statement against `run_event`, and the row shape around it.
-
-The trace is written in batches while a run happens and read afterwards. Both
-directions of the mapping live here so the column list, the JSON encoding, and
-the `Event` fields stay in one place: a reader no longer has to know that the
-table calls an event's body `payload`.
-"""
-
 from __future__ import annotations
 
 import json
@@ -37,13 +29,10 @@ order by created_at, seq
 
 
 def _dumps(value: object) -> str:
-    # Event bodies are written by the loop, so a value that json does not know
-    # (a datetime, a UUID) becomes its string form instead of failing the run.
     return json.dumps(value, ensure_ascii=False, default=str)
 
 
 async def insert_events(conn: AsyncConnection, events: Sequence[Event]) -> None:
-    """Many rows in one round trip. The caller owns the transaction."""
     if not events:
         return
     async with conn.cursor() as cursor:
@@ -51,13 +40,11 @@ async def insert_events(conn: AsyncConnection, events: Sequence[Event]) -> None:
 
 
 async def select_run(conn: AsyncConnection, run_id: str) -> list[Event]:
-    """One run's events, in the order the loop emitted them."""
     cursor = await conn.execute(_SELECT_RUN, (run_id,))
     return [to_event(row) for row in await cursor.fetchall()]
 
 
 async def select_session(conn: AsyncConnection, session_id: str) -> list[Event]:
-    """Every run in the session, interleaved the way they were written."""
     cursor = await conn.execute(_SELECT_SESSION, (session_id,))
     return [to_event(row) for row in await cursor.fetchall()]
 

@@ -1,24 +1,13 @@
-"""Turning whatever a provider raised into something worth keeping.
-
-The run reports one short line. Reading the trace later wants more: what kind
-of failure, which status, and what the provider actually said. None of that is
-worth a retry decision here -- the client already lets LiteLLM retry -- so this
-only records.
-"""
-
 from __future__ import annotations
 
 from typing import Any
 
 from app.core.messages import ModelError
 
-# Provider error bodies can be an entire HTML page. Enough to recognise, not
-# enough to fill the database.
 MAX_BODY_CHARS = 4000
 
 
 def model_error(exc: BaseException) -> ModelError:
-    """Describe an exception in the terms a reader of the trace needs."""
     sources: list[BaseException] = [exc]
     inner = getattr(exc, "original_exception", None)
     if isinstance(inner, BaseException):
@@ -60,11 +49,10 @@ def _first_text(sources: list[BaseException], attribute: str) -> str | None:
 def _response_body(response: Any) -> str | None:
     if response is None:
         return None
-    # httpx.Response.text raises when the body was never read.
     for attribute in ("text", "content"):
         try:
             value = getattr(response, attribute, None)
-        except Exception:  # noqa: BLE001 - reading a body is best effort
+        except Exception:
             return None
         if isinstance(value, bytes):
             value = value.decode("utf-8", "replace")

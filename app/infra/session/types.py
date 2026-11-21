@@ -39,7 +39,6 @@ class Entry:
         entry_id: str,
         parent_id: str | None,
     ) -> Entry:
-        """An entry named by the caller, so the id exists before the row does."""
         return cls(
             id=entry_id,
             session_id=session_id,
