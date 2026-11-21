@@ -29,7 +29,7 @@ from app.infra.tools import ToolContext, ToolRegistry, ToolResult
 
 from .profile import AgentProfile
 
-RunStopReason = Literal["completed", "max_steps", "error"]
+RunStopReason = Literal["completed", "max_steps", "error", "aborted"]
 
 
 class _InFlight:
@@ -279,6 +279,7 @@ class AgentLoop:
                 output = kept or output
             await events.emit(
                 "run_cancelled",
+                stop_reason="aborted",
                 output=output,
                 steps=steps,
                 usage=usage.model_dump(mode="json"),
