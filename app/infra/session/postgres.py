@@ -79,6 +79,10 @@ class PostgresSessionStore:
                 )
                 stored = await mapper.insert_entry(tx, candidate)
                 if stored is None:
+                    if await mapper.select_entry(tx, session_id, entry_id) is None:
+                        raise UnknownEntry(
+                            f"entry {entry_id} belongs to another session"
+                        )
                     raise EntryConflict(
                         f"entry {entry_id} appeared while appending to {session_id}"
                     )
@@ -89,10 +93,12 @@ class PostgresSessionStore:
                 await mapper.set_current_entry(tx, session_id, parent)
         return added
 
-    async def path(self, session_id: str) -> list[Entry]:
+    async def path(
+        self, session_id: str, *, up_to: str | None = None
+    ) -> list[Entry]:
         async with self._db.transaction(readonly=True) as tx:
             record = await _require_session(tx, session_id)
-            cursor_id = record.current_entry_id
+            cursor_id = record.current_entry_id if up_to is None else up_to
             if cursor_id is None:
                 return []
             entries = await mapper.select_path(tx, session_id, cursor_id)

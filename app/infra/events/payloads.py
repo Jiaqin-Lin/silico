@@ -6,7 +6,7 @@ from pydantic import BaseModel, ConfigDict, Field, ValidationError
 
 from app.core.messages import Message, StopReason, Usage
 
-from .types import EventType, InvalidEvent
+from .types import CompactionReason, EventType, InvalidEvent
 
 
 class Payload(BaseModel):
@@ -73,6 +73,20 @@ class TurnEndPayload(Payload):
     stop_reason: StopReason
 
 
+class CompactionStartPayload(Payload):
+    step: int = Field(ge=0)
+    reason: CompactionReason
+
+
+class CompactionEndPayload(Payload):
+    step: int = Field(ge=0)
+    reason: CompactionReason
+    tokens_before: int = Field(ge=0)
+    tokens_after: int | None = Field(default=None, ge=0)
+    will_retry: bool = False
+    error_message: str | None = None
+
+
 class RunFinishedPayload(Payload):
     stop_reason: Literal["completed", "max_steps"]
     output: str
@@ -105,6 +119,8 @@ PAYLOADS: dict[EventType, type[Payload]] = {
     "tool_started": ToolStartedPayload,
     "tool_finished": ToolFinishedPayload,
     "turn_end": TurnEndPayload,
+    "compaction_start": CompactionStartPayload,
+    "compaction_end": CompactionEndPayload,
     "run_finished": RunFinishedPayload,
     "run_failed": RunFailedPayload,
     "run_cancelled": RunCancelledPayload,

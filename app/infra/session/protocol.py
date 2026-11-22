@@ -27,7 +27,9 @@ class SessionStore(Protocol):
     ) -> list[Entry]:
         ...
 
-    async def path(self, session_id: str) -> list[Entry]:
+    async def path(
+        self, session_id: str, *, up_to: str | None = None
+    ) -> list[Entry]:
         ...
 
     async def messages(

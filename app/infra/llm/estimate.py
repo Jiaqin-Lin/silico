@@ -6,6 +6,7 @@ from typing import Any
 
 from app.core.messages import (
     AssistantMessage,
+    CompactionSummaryMessage,
     Message,
     SystemMessage,
     TextContent,
@@ -42,6 +43,9 @@ def estimate_text_tokens(text: str) -> int:
 
 
 def estimate_message_tokens(message: Message) -> int:
+    if isinstance(message, CompactionSummaryMessage):
+        return estimate_text_tokens(message.summary)
+
     if isinstance(message, (SystemMessage, UserMessage, ToolResultMessage)):
         return estimate_text_tokens(message.content)
 
@@ -67,6 +71,21 @@ def estimate_tools_tokens(tools: list[dict[str, Any]] | None) -> int:
     if not tools:
         return 0
     return estimate_text_tokens(_json(tools))
+
+
+def context_tokens(
+    messages: list[Message], tools: list[dict[str, Any]] | None = None
+) -> int:
+    for index in range(len(messages) - 1, -1, -1):
+        message = messages[index]
+        if (
+            isinstance(message, AssistantMessage)
+            and message.stop_reason not in ("error", "aborted")
+            and message.usage.total_tokens > 0
+        ):
+            trailing = estimate_messages_tokens(messages[index + 1 :])
+            return message.usage.total_tokens + trailing
+    return estimate_messages_tokens(messages) + estimate_tools_tokens(tools)
 
 
 def estimated_usage(

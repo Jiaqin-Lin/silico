@@ -6,7 +6,9 @@ from typing import Literal
 
 from app.core.messages import Message
 
-EntryKind = Literal["system", "user", "assistant", "toolResult"]
+EntryKind = Literal[
+    "system", "user", "assistant", "toolResult", "compactionSummary"
+]
 
 
 class _Current:
@@ -51,7 +53,6 @@ class Entry:
     kind: EntryKind
     message: Message
     created_at: datetime = field(default_factory=lambda: datetime.now(UTC))
-    # 数据库侧的插入顺序。写入前为 None，读回来才会有值。
     ord: int | None = None
 
     def __post_init__(self) -> None:

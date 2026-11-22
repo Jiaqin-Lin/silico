@@ -13,6 +13,7 @@ import pytest
 
 from app.core.messages import (
     AssistantMessage,
+    CompactionSummaryMessage,
     TextContent,
     ThinkingContent,
     ToolCallContent,
@@ -220,6 +221,29 @@ def test_stored_message_keeps_what_the_model_said(backend: str) -> None:
         assert stored == message
         assert stored.thinking == "weigh the options"
         assert stored.tool_calls[0].arguments == {"text": "hi"}
+
+    run(backend, scene)
+
+
+@pytest.mark.parametrize("backend", ["memory", "postgres"])
+def test_a_compaction_summary_keeps_its_boundary(backend: str) -> None:
+    async def scene(store: SessionStore) -> None:
+        await store.ensure("s1", agent="tester")
+        await store.append("s1", [user()], ids=["u1"])
+        summary = CompactionSummaryMessage(
+            summary="## Goal\nkeep going",
+            tokens_before=42,
+            first_kept_entry_id="u1",
+        )
+        await store.append("s1", [summary], ids=["c1"])
+
+        stored = (await store.messages("s1"))[-1]
+        assert stored == summary
+        assert (await store.get_entry("s1", "c1")).kind == "compactionSummary"
+        assert [entry.kind for entry in await store.path("s1")] == [
+            "user",
+            "compactionSummary",
+        ]
 
     run(backend, scene)
 

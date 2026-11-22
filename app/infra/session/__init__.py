@@ -1,3 +1,4 @@
+from .projection import project, project_entries
 from .protocol import SessionStore
 from .types import (
     CURRENT,
@@ -23,5 +24,7 @@ __all__ = [
     "SessionStore",
     "UnknownEntry",
     "UnknownSession",
+    "project",
+    "project_entries",
     "same_message",
 ]

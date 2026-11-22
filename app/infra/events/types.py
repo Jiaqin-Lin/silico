@@ -16,10 +16,14 @@ EventType = Literal[
     "tool_started",
     "tool_finished",
     "turn_end",
+    "compaction_start",
+    "compaction_end",
     "run_finished",
     "run_failed",
     "run_cancelled",
 ]
+
+CompactionReason = Literal["manual", "threshold", "overflow"]
 
 EventSubscription = EventType | Literal["*"]
 

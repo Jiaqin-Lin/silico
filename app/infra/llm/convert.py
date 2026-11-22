@@ -8,6 +8,7 @@ import litellm
 from app.core.messages import (
     AssistantContent,
     AssistantMessage,
+    CompactionSummaryMessage,
     Delta,
     Message,
     ModelError,
@@ -20,6 +21,12 @@ from app.core.messages import (
     Usage,
     UserMessage,
 )
+
+_SUMMARY_PREFIX = (
+    "The conversation history before this point was compacted into the "
+    "following summary:\n\n<summary>\n"
+)
+_SUMMARY_SUFFIX = "\n</summary>"
 
 
 def to_openai_messages(messages: list[Message]) -> list[dict[str, Any]]:
@@ -41,6 +48,13 @@ def to_openai_messages(messages: list[Message]) -> list[dict[str, Any]]:
                     "tool_call_id": message.tool_call_id,
                     "name": message.tool_name,
                     "content": message.content or "(no tool output)",
+                }
+            )
+        elif isinstance(message, CompactionSummaryMessage):
+            converted.append(
+                {
+                    "role": "user",
+                    "content": _SUMMARY_PREFIX + message.summary + _SUMMARY_SUFFIX,
                 }
             )
 

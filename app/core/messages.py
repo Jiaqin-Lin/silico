@@ -146,8 +146,22 @@ class ToolResultMessage(BaseModel):
     timestamp: datetime = Field(default_factory=_now)
 
 
+class CompactionSummaryMessage(BaseModel):
+    model_config = ConfigDict(extra="forbid", frozen=True)
+
+    role: Literal["compactionSummary"] = "compactionSummary"
+    summary: str
+    tokens_before: int
+    first_kept_entry_id: str
+    timestamp: datetime = Field(default_factory=_now)
+
+
 Message = Annotated[
-    SystemMessage | UserMessage | AssistantMessage | ToolResultMessage,
+    SystemMessage
+    | UserMessage
+    | AssistantMessage
+    | ToolResultMessage
+    | CompactionSummaryMessage,
     Field(discriminator="role"),
 ]
 

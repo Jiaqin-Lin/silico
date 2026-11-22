@@ -12,6 +12,7 @@ from app.core.llm import LLM
 from app.core.messages import (
     AssistantContent,
     AssistantMessage,
+    CompactionSummaryMessage,
     Delta,
     Message,
     SystemMessage,
@@ -24,9 +25,22 @@ from app.core.messages import (
     is_aborted,
 )
 from app.infra.events.bus import EventBus, RunEvents
+from app.infra.events.types import CompactionReason
+from app.infra.llm.estimate import context_tokens, estimate_messages_tokens
+from app.infra.session.projection import project
 from app.infra.session.protocol import SessionStore
+from app.infra.session.types import Entry
 from app.infra.tools import ToolContext, ToolRegistry, ToolResult
 
+from .compaction import (
+    CompactionError,
+    CompactionResult,
+    NothingToCompact,
+    needs_recovery,
+    prepare,
+    summarize,
+)
+from .interjections import Interjections
 from .profile import AgentProfile
 
 RunStopReason = Literal["completed", "max_steps", "error", "aborted"]
@@ -90,6 +104,7 @@ class AgentLoop:
         session_id: str,
         user_input: str,
         profile: AgentProfile,
+        interjections: Interjections | None = None,
     ) -> RunResult:
         started = time.perf_counter()
         tool_context = ToolContext(session_id=session_id)
@@ -98,6 +113,7 @@ class AgentLoop:
         available = {tool.name for tool in selected_tools}
         tool_specs = [tool.spec() for tool in selected_tools]
         model = profile.model or self._llm.model
+        inbox = interjections if interjections is not None else Interjections()
 
         record = await self._store.ensure(
             session_id, agent=profile.name, model=model
@@ -106,22 +122,10 @@ class AgentLoop:
             await self._store.set_model(session_id, model)
         path = await self._store.path(session_id)
 
-        history = [
-            entry.message
-            for entry in path
-            if not isinstance(entry.message, SystemMessage)
-            and not is_aborted(entry.message)
-        ]
-        history = _complete_tool_rounds(history)
-
         events = self._events.start_run(session_id)
 
         user_message = UserMessage(content=user_input)
-        messages: list[Message] = [
-            SystemMessage(content=profile.system_prompt),
-            *history,
-            user_message,
-        ]
+        messages = [*_context(path, profile), user_message]
         new_messages: list[Message] = [user_message]
 
         await events.emit(
@@ -142,6 +146,9 @@ class AgentLoop:
         output = ""
         usage = Usage()
         in_flight: _InFlight | None = None
+        pending: UserMessage | None = None
+        recovered = False
+        recovery_error: str | None = None
 
         def elapsed_ms() -> float:
             return (time.perf_counter() - started) * 1000
@@ -163,26 +170,55 @@ class AgentLoop:
             )
 
         try:
-            user_entry_id = new_id()
-            await self._emit_message(
-                events,
-                "message_start",
-                step=0,
-                message_id=user_entry_id,
-                message=user_message,
-            )
-            await self._store.append(session_id, [user_message], ids=[user_entry_id])
-            await self._emit_message(
-                events,
-                "message_end",
-                step=0,
-                message_id=user_entry_id,
-                message=user_message,
-            )
+            await self._say(session_id, events, step=0, message=user_message)
 
             while steps < profile.max_steps:
                 steps += 1
                 await events.emit("turn_start", step=steps)
+
+                reason: CompactionReason | None = None
+                if recovery_error is not None:
+                    reason = "overflow"
+                elif profile.context_window is not None and (
+                    context_tokens(messages, tool_specs)
+                    > profile.context_window - profile.reserve_tokens
+                ):
+                    reason = "threshold"
+
+                if reason is not None:
+                    try:
+                        await self.compact(
+                            session_id=session_id,
+                            profile=profile,
+                            events=events,
+                            step=steps,
+                            reason=reason,
+                            will_retry=reason == "overflow",
+                        )
+                    except CompactionError:
+                        if recovery_error is not None:
+                            await events.emit(
+                                "run_failed",
+                                error_message=recovery_error,
+                                error=None,
+                                steps=steps,
+                                duration_ms=elapsed_ms(),
+                            )
+                            return result("error", recovery_error)
+                    else:
+                        messages = _context(
+                            await self._store.path(session_id), profile
+                        )
+                    recovery_error = None
+
+                if pending is None:
+                    pending = inbox.next_steering()
+
+                if pending is not None:
+                    await self._say(session_id, events, step=steps, message=pending)
+                    messages.append(pending)
+                    new_messages.append(pending)
+                    pending = None
 
                 reply_id = new_id()
                 in_flight = _InFlight(entry_id=reply_id, step=steps)
@@ -204,6 +240,26 @@ class AgentLoop:
                     profile=profile,
                 )
                 usage = usage + reply.usage
+
+                if not recovered and needs_recovery(reply, profile.max_tokens):
+                    recovered = True
+                    in_flight = None
+                    await self._emit_message(
+                        events,
+                        "message_end",
+                        step=steps,
+                        message_id=reply_id,
+                        message=reply,
+                    )
+                    await events.emit(
+                        "turn_end", step=steps, stop_reason=reply.stop_reason
+                    )
+                    recovery_error = (
+                        reply.error_message
+                        or "the response was truncated before its output limit"
+                    )
+                    continue
+
                 output = reply.text
                 messages.append(reply)
                 new_messages.append(reply)
@@ -240,6 +296,11 @@ class AgentLoop:
                     await events.emit(
                         "turn_end", step=steps, stop_reason=reply.stop_reason
                     )
+                    pending = inbox.next_steering()
+                    if pending is None:
+                        pending = inbox.next_follow_up()
+                    if pending is not None:
+                        continue
                     await events.emit(
                         "run_finished",
                         stop_reason="completed",
@@ -261,7 +322,9 @@ class AgentLoop:
                 )
                 messages.extend(tool_results)
                 new_messages.extend(tool_results)
-                await events.emit("turn_end", step=steps, stop_reason=reply.stop_reason)
+                await events.emit(
+                    "turn_end", step=steps, stop_reason=reply.stop_reason
+                )
 
             await events.emit(
                 "run_finished",
@@ -300,6 +363,78 @@ class AgentLoop:
                     duration_ms=elapsed_ms(),
                 )
             raise
+
+    async def compact(
+        self,
+        *,
+        session_id: str,
+        profile: AgentProfile,
+        instructions: str | None = None,
+        events: RunEvents | None = None,
+        step: int = 0,
+        reason: CompactionReason = "manual",
+        will_retry: bool = False,
+    ) -> CompactionResult:
+        entries = await self._store.path(session_id)
+        preparation = prepare(
+            entries, keep_recent_tokens=profile.keep_recent_tokens
+        )
+        if preparation is None:
+            raise NothingToCompact("nothing to compact in this session")
+
+        if events is not None:
+            await events.emit("compaction_start", step=step, reason=reason)
+
+        try:
+            summary = await summarize(
+                self._llm,
+                preparation,
+                model=profile.model,
+                instructions=instructions,
+            )
+            entry_id = new_id()
+            await self._store.append(
+                session_id,
+                [
+                    CompactionSummaryMessage(
+                        summary=summary,
+                        tokens_before=preparation.tokens_before,
+                        first_kept_entry_id=preparation.first_kept_entry_id,
+                    )
+                ],
+                ids=[entry_id],
+            )
+        except Exception as exc:
+            error = CompactionError(str(exc))
+            if events is not None:
+                await events.emit(
+                    "compaction_end",
+                    step=step,
+                    reason=reason,
+                    tokens_before=preparation.tokens_before,
+                    will_retry=False,
+                    error_message=str(error),
+                )
+            raise error from exc
+
+        tokens_after = estimate_messages_tokens(
+            project(await self._store.path(session_id))
+        )
+        if events is not None:
+            await events.emit(
+                "compaction_end",
+                step=step,
+                reason=reason,
+                tokens_before=preparation.tokens_before,
+                tokens_after=tokens_after,
+                will_retry=will_retry,
+            )
+        return CompactionResult(
+            entry_id=entry_id,
+            summary=summary,
+            tokens_before=preparation.tokens_before,
+            tokens_after=tokens_after,
+        )
 
     async def _keep_in_flight(
         self,
@@ -450,6 +585,35 @@ class AgentLoop:
             message_id=message_id,
             message=message.model_dump(mode="json"),
         )
+
+    async def _say(
+        self,
+        session_id: str,
+        events: RunEvents,
+        *,
+        step: int,
+        message: Message,
+    ) -> None:
+        entry_id = new_id()
+        await self._emit_message(
+            events, "message_start", step=step, message_id=entry_id, message=message
+        )
+        await self._store.append(session_id, [message], ids=[entry_id])
+        await self._emit_message(
+            events, "message_end", step=step, message_id=entry_id, message=message
+        )
+
+
+def _context(path: list[Entry], profile: AgentProfile) -> list[Message]:
+    kept = [
+        message
+        for message in project(path)
+        if not isinstance(message, SystemMessage) and not is_aborted(message)
+    ]
+    return [
+        SystemMessage(content=profile.system_prompt),
+        *_complete_tool_rounds(kept),
+    ]
 
 
 def _complete_tool_rounds(messages: list[Message]) -> list[Message]:

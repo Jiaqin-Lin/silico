@@ -59,13 +59,14 @@ def make_registry(recorder: list[dict[str, Any]]) -> ToolRegistry:
 
 
 def make_profile(
-    *, tools: tuple[str, ...] = ("echo",), max_steps: int = 4
+    *, tools: tuple[str, ...] = ("echo",), max_steps: int = 4, **overrides: Any
 ) -> AgentProfile:
     return AgentProfile(
         name="test",
         system_prompt="You are a test agent.",
         tools=list(tools),
         max_steps=max_steps,
+        **overrides,
     )
 
 
@@ -176,6 +177,28 @@ class StreamingFakeLLM(FakeLLM):
             result = on_delta(delta)
             if asyncio.iscoroutine(result):
                 await result
+        return await super().complete(messages, tools, **kwargs)
+
+
+class GatedLLM(FakeLLM):
+    """Holds the first request until the test lets it go."""
+
+    def __init__(
+        self,
+        replies: list[AssistantMessage],
+        started: asyncio.Event,
+        release: asyncio.Event,
+    ) -> None:
+        super().__init__(replies)
+        self.started = started
+        self._release = release
+        self._gated = False
+
+    async def complete(self, messages, tools=None, **kwargs):  # type: ignore[no-untyped-def]
+        if not self._gated:
+            self._gated = True
+            self.started.set()
+            await self._release.wait()
         return await super().complete(messages, tools, **kwargs)
 
 

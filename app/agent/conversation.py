@@ -6,6 +6,8 @@ from contextlib import contextmanager
 from app.infra.session.protocol import SessionStore
 from app.infra.session.types import SessionError
 
+from .compaction import CompactionResult
+from .interjections import Interjections
 from .loop import AgentLoop, RunResult
 from .profile import AgentProfile
 
@@ -14,31 +16,44 @@ class CannotFork(SessionError):
     pass
 
 
-class SessionBusy(SessionError):
-    """同一个进程里，一个 session 同时只允许一个 run。
+class NotRunning(SessionError):
+    pass
 
-    `PostgresSessionStore` 会串行化 append，但跨进程的“正在运行”没有做
-    分布式锁；多实例部署时需要额外的租约或队列。
-    """
+
+class SessionBusy(SessionError):
+    pass
 
 
 class Conversation:
     def __init__(self, *, loop: AgentLoop, store: SessionStore) -> None:
         self._loop = loop
         self._store = store
-        self._active: set[str] = set()
+        self._runs: dict[str, Interjections] = {}
 
     @contextmanager
-    def _exclusive(self, session_id: str) -> Iterator[None]:
-        if session_id in self._active:
+    def _exclusive(self, session_id: str) -> Iterator[Interjections]:
+        if session_id in self._runs:
             raise SessionBusy(
                 f"session {session_id} is already running; wait for it to finish"
             )
-        self._active.add(session_id)
+        inbox = Interjections()
+        self._runs[session_id] = inbox
         try:
-            yield
+            yield inbox
         finally:
-            self._active.discard(session_id)
+            del self._runs[session_id]
+
+    def _inbox(self, session_id: str) -> Interjections:
+        inbox = self._runs.get(session_id)
+        if inbox is None:
+            raise NotRunning(f"session {session_id} is not running")
+        return inbox
+
+    def steer(self, session_id: str, text: str) -> None:
+        self._inbox(session_id).steer(text)
+
+    def follow_up(self, session_id: str, text: str) -> None:
+        self._inbox(session_id).follow_up(text)
 
     async def say(
         self,
@@ -47,11 +62,26 @@ class Conversation:
         text: str,
         profile: AgentProfile,
     ) -> RunResult:
-        with self._exclusive(session_id):
+        with self._exclusive(session_id) as inbox:
             return await self._loop.run(
                 session_id=session_id,
                 user_input=text,
                 profile=profile,
+                interjections=inbox,
+            )
+
+    async def compact(
+        self,
+        *,
+        session_id: str,
+        profile: AgentProfile,
+        instructions: str | None = None,
+    ) -> CompactionResult:
+        with self._exclusive(session_id):
+            return await self._loop.compact(
+                session_id=session_id,
+                profile=profile,
+                instructions=instructions,
             )
 
     async def fork(
@@ -62,7 +92,7 @@ class Conversation:
         text: str,
         profile: AgentProfile,
     ) -> RunResult:
-        with self._exclusive(session_id):
+        with self._exclusive(session_id) as inbox:
             entry = await self._store.get_entry(session_id, from_entry_id)
             if entry.kind != "assistant":
                 raise CannotFork(
@@ -79,4 +109,5 @@ class Conversation:
                 session_id=session_id,
                 user_input=text,
                 profile=profile,
+                interjections=inbox,
             )
