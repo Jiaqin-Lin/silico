@@ -11,8 +11,14 @@ class AddArgs(BaseModel):
     b: int
 
 
-def make_add_tool(timeout_s: float = 1.0):
-    @tool(AddArgs, name="add", description="Add two numbers", timeout_s=timeout_s)
+def make_add_tool(timeout_s: float = 1.0, max_output_chars: int | None = None):
+    @tool(
+        AddArgs,
+        name="add",
+        description="Add two numbers",
+        timeout_s=timeout_s,
+        max_output_chars=max_output_chars,
+    )
     def add(args: AddArgs, ctx: ToolContext) -> dict[str, int]:
         return {"sum": args.a + args.b}
 
@@ -147,6 +153,30 @@ def test_long_output_is_truncated() -> None:
 
         assert result.is_error is False
         assert result.content == "01234\n...[truncate 5 chars]"
+
+    asyncio.run(scenario())
+
+
+def test_a_tool_can_raise_its_output_limit() -> None:
+    class OutputArgs(BaseModel):
+        pass
+
+    @tool(
+        OutputArgs,
+        name="long",
+        description="Long output",
+        timeout_s=1.0,
+        max_output_chars=50,
+    )
+    def long_output(args: OutputArgs, ctx: ToolContext) -> str:
+        return "x" * 20
+
+    async def scenario() -> None:
+        registry = ToolRegistry([long_output], max_output_chars=5)
+        result = await registry.call("long", {}, ToolContext())
+
+        assert result.is_error is False
+        assert result.content == "x" * 20
 
     asyncio.run(scenario())
 

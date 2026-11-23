@@ -30,10 +30,14 @@ class Tool:
     args_model: type[BaseModel]
     handler: ToolHandler
     timeout_s: float = 30.0
+    max_output_chars: int | None = None
 
     def __post_init__(self) -> None:
         if self.timeout_s <= 0:
             raise ValueError("timeout_s must be positive")
+
+        if self.max_output_chars is not None and self.max_output_chars <= 0:
+            raise ValueError("max_output_chars must be positive")
 
         if not self.name.strip():
             raise ValueError("name cannot be empty")
@@ -67,6 +71,7 @@ def tool(
     name: str,
     description: str,
     timeout_s: float = 30.0,
+    max_output_chars: int | None = None,
 ) -> Callable[[ToolHandler], Tool]:
     def wrap(handler: ToolHandler) -> Tool:
         return Tool(
@@ -75,6 +80,7 @@ def tool(
             args_model=args_model,
             handler=handler,
             timeout_s=timeout_s,
+            max_output_chars=max_output_chars,
         )
 
     return wrap

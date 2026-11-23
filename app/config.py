@@ -12,6 +12,7 @@ class Settings:
     model: str | None = None
     api_key: str | None = None
     base_url: str | None = None
+    skills_dir: str | None = None
 
     @classmethod
     def from_env(cls) -> Settings:
@@ -21,6 +22,7 @@ class Settings:
             model=os.getenv("MODEL") or None,
             api_key=os.getenv("API_KEY") or None,
             base_url=os.getenv("BASE_URL") or None,
+            skills_dir=os.getenv("SKILLS_DIR") or None,
         )
 
     def require_database_url(self) -> str:

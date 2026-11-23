@@ -14,6 +14,7 @@ def test_from_env_reads_every_value(monkeypatch: Any) -> None:
     monkeypatch.setenv("MODEL", "openai/test-model")
     monkeypatch.setenv("API_KEY", "secret")
     monkeypatch.setenv("BASE_URL", "https://example.test/v1")
+    monkeypatch.setenv("SKILLS_DIR", "./skills")
 
     settings = Settings.from_env()
 
@@ -21,6 +22,7 @@ def test_from_env_reads_every_value(monkeypatch: Any) -> None:
     assert settings.model == "openai/test-model"
     assert settings.api_key == "secret"
     assert settings.base_url == "https://example.test/v1"
+    assert settings.skills_dir == "./skills"
 
 
 def test_blank_values_are_treated_as_unset(monkeypatch: Any) -> None:

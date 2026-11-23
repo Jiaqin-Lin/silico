@@ -61,6 +61,7 @@ class Conversation:
         session_id: str,
         text: str,
         profile: AgentProfile,
+        skill: str | None = None,
     ) -> RunResult:
         with self._exclusive(session_id) as inbox:
             return await self._loop.run(
@@ -68,6 +69,7 @@ class Conversation:
                 user_input=text,
                 profile=profile,
                 interjections=inbox,
+                skill=skill,
             )
 
     async def compact(
@@ -91,6 +93,7 @@ class Conversation:
         from_entry_id: str,
         text: str,
         profile: AgentProfile,
+        skill: str | None = None,
     ) -> RunResult:
         with self._exclusive(session_id) as inbox:
             entry = await self._store.get_entry(session_id, from_entry_id)
@@ -110,4 +113,5 @@ class Conversation:
                 user_input=text,
                 profile=profile,
                 interjections=inbox,
+                skill=skill,
             )

@@ -3,8 +3,10 @@ from __future__ import annotations
 import asyncio
 import contextlib
 import json
+import logging
 import time
 from dataclasses import dataclass
+from pathlib import Path
 from typing import Any, Literal
 
 from app.core.ids import new_id
@@ -31,6 +33,14 @@ from app.infra.session.projection import project
 from app.infra.session.protocol import SessionStore
 from app.infra.session.types import Entry
 from app.infra.tools import ToolContext, ToolRegistry, ToolResult
+from app.skills import (
+    LoadedSkills,
+    Skill,
+    find_skill,
+    format_skill_block,
+    format_skills_for_prompt,
+    load_skills,
+)
 
 from .compaction import (
     CompactionError,
@@ -44,6 +54,8 @@ from .interjections import Interjections
 from .profile import AgentProfile
 
 RunStopReason = Literal["completed", "max_steps", "error", "aborted"]
+
+logger = logging.getLogger(__name__)
 
 
 class _InFlight:
@@ -92,11 +104,13 @@ class AgentLoop:
         tools: ToolRegistry,
         events: EventBus,
         store: SessionStore,
+        skills_root: Path | None = None,
     ) -> None:
         self._llm = llm
         self._tools = tools
         self._events = events
         self._store = store
+        self._skills_root = skills_root
 
     async def run(
         self,
@@ -105,11 +119,44 @@ class AgentLoop:
         user_input: str,
         profile: AgentProfile,
         interjections: Interjections | None = None,
+        skill: str | None = None,
     ) -> RunResult:
         started = time.perf_counter()
         tool_context = ToolContext(session_id=session_id)
 
-        selected_tools = self._tools.select(profile.tools)
+        if profile.skills and self._skills_root is None:
+            raise ValueError(
+                "profile declares skills but SKILLS_DIR is not set"
+            )
+
+        loaded = (
+            await asyncio.to_thread(
+                load_skills, profile.skills, cwd=self._skills_root
+            )
+            if profile.skills
+            else LoadedSkills()
+        )
+        for diagnostic in loaded.diagnostics:
+            logger.warning(
+                "skill %s: %s", diagnostic.path, diagnostic.message
+            )
+
+        if skill is not None:
+            user_input = format_skill_block(
+                find_skill(loaded.skills, skill), user_input
+            )
+
+        visible_skills = [
+            item for item in loaded.skills if not item.disable_model_invocation
+        ]
+        system_prompt = profile.system_prompt + format_skills_for_prompt(
+            visible_skills
+        )
+
+        tool_names = list(profile.tools)
+        if visible_skills and "read" not in tool_names:
+            tool_names.append("read")
+        selected_tools = self._tools.select(tool_names)
         available = {tool.name for tool in selected_tools}
         tool_specs = [tool.spec() for tool in selected_tools]
         model = profile.model or self._llm.model
@@ -125,7 +172,7 @@ class AgentLoop:
         events = self._events.start_run(session_id)
 
         user_message = UserMessage(content=user_input)
-        messages = [*_context(path, profile), user_message]
+        messages = [*_context(path, system_prompt), user_message]
         new_messages: list[Message] = [user_message]
 
         await events.emit(
@@ -137,7 +184,7 @@ class AgentLoop:
                 "temperature": profile.temperature,
                 "max_tokens": profile.max_tokens,
                 "tools": [spec["function"]["name"] for spec in tool_specs],
-                "system_prompt": profile.system_prompt,
+                "system_prompt": system_prompt,
             },
             current_entry_id=path[-1].id if path else None,
         )
@@ -207,7 +254,8 @@ class AgentLoop:
                             return result("error", recovery_error)
                     else:
                         messages = _context(
-                            await self._store.path(session_id), profile
+                            await self._store.path(session_id),
+                            system_prompt,
                         )
                     recovery_error = None
 
@@ -604,14 +652,14 @@ class AgentLoop:
         )
 
 
-def _context(path: list[Entry], profile: AgentProfile) -> list[Message]:
+def _context(path: list[Entry], system_prompt: str) -> list[Message]:
     kept = [
         message
         for message in project(path)
         if not isinstance(message, SystemMessage) and not is_aborted(message)
     ]
     return [
-        SystemMessage(content=profile.system_prompt),
+        SystemMessage(content=system_prompt),
         *_complete_tool_rounds(kept),
     ]
 

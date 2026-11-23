@@ -45,11 +45,12 @@ class ToolRegistry:
             )
         return [self._tools[name] for name in dict.fromkeys(names)]
 
-    def _truncate(self, content: str) -> str:
-        if len(content) <= self.max_output_chars:
+    def _truncate(self, content: str, max_chars: int | None = None) -> str:
+        limit = max_chars if max_chars is not None else self.max_output_chars
+        if len(content) <= limit:
             return content
-        dropped = len(content) - self.max_output_chars
-        return content[: self.max_output_chars] + f"\n...[truncate {dropped} chars]"
+        dropped = len(content) - limit
+        return content[:limit] + f"\n...[truncate {dropped} chars]"
 
     async def call(
         self,
@@ -124,7 +125,7 @@ class ToolRegistry:
             )
 
         return ToolResult(
-            content=self._truncate(content),
+            content=self._truncate(content, item.max_output_chars),
             details=result,
             duration_ms=elapsed_ms(),
         )

@@ -2,13 +2,13 @@
 name = "reuben-agent"
 version = "0.1.0"
 description = "A small agent runtime: a tool-calling loop, a session tree, and an event trace"
-readme = "README.md"
 requires-python = ">=3.13"
 dependencies = [
     "litellm>=1.109.1",
     "psycopg[binary,pool]>=3.2",
     "pydantic>=2.12",
     "python-dotenv>=1.2.4",
+    "pyyaml>=6.0",
 ]
 
 [dependency-groups]
