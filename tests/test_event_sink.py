@@ -10,7 +10,7 @@ from __future__ import annotations
 import asyncio
 from collections.abc import Sequence
 
-from app.infra.events import BatchedEventSink, Event, EventBus
+from app.store import BatchedEventSink, EventBus, RunEvent
 from tests.fakes import make_payload
 
 
@@ -18,23 +18,23 @@ class ListStore:
     """An `EventStore` that keeps what it is given, and can be told to fail."""
 
     def __init__(self) -> None:
-        self.written: list[Event] = []
+        self.written: list[RunEvent] = []
         self.refuse = False
 
-    async def append(self, events: Sequence[Event]) -> None:
+    async def append(self, events: Sequence[RunEvent]) -> None:
         if self.refuse:
             raise RuntimeError("the store refused the write")
         self.written.extend(events)
 
-    async def read_run(self, run_id: str) -> list[Event]:
+    async def read_run(self, run_id: str) -> list[RunEvent]:
         return [event for event in self.written if event.run_id == run_id]
 
-    async def read_session(self, session_id: str) -> list[Event]:
+    async def read_session(self, session_id: str) -> list[RunEvent]:
         return [event for event in self.written if event.session_id == session_id]
 
 
-def event(kind: str = "turn_start", seq: int = 1) -> Event:
-    return Event(
+def event(kind: str = "turn_start", seq: int = 1) -> RunEvent:
+    return RunEvent(
         type=kind,
         session_id="s1",
         run_id="r1",

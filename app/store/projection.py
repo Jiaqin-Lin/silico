@@ -2,7 +2,7 @@ from __future__ import annotations
 
 from app.core.messages import CompactionSummaryMessage, Message
 
-from .types import Entry
+from .session import Entry
 
 
 def project_entries(entries: list[Entry]) -> list[Entry]:

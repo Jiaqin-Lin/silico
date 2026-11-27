@@ -20,13 +20,13 @@ from app.core.messages import (
     Usage,
     UserMessage,
 )
-from app.infra.session import (
+from app.store import (
     EntryConflict,
     SessionStore,
     UnknownEntry,
     UnknownSession,
 )
-from app.infra.session.postgres import PostgresSessionStore
+from app.store.session_postgres import PostgresSessionStore
 from tests.fakes import InMemorySessionStore
 from tests.pg import postgres
 

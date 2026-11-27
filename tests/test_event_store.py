@@ -10,17 +10,17 @@ from datetime import UTC, datetime
 
 import pytest
 
-from app.infra.events import Event, InvalidEvent
-from app.infra.events.postgres import PostgresEventStore
+from app.store import InvalidEvent, RunEvent
+from app.store.events_postgres import PostgresEventStore
 from tests.fakes import make_payload
 from tests.pg import postgres
 
 
-def event(kind: str = "run_started", seq: int = 1) -> Event:
+def event(kind: str = "run_started", seq: int = 1) -> RunEvent:
     payload = make_payload(kind)
     if kind == "turn_end":
         payload["step"] = 2
-    return Event(
+    return RunEvent(
         type=kind,
         session_id="s1",
         run_id="r1",
@@ -81,7 +81,7 @@ def test_session_reads_follow_the_database_insertion_order() -> None:
     async def scenario() -> None:
         async with postgres() as database:
             store = PostgresEventStore(database)
-            late = Event(
+            late = RunEvent(
                 type="run_started",
                 session_id="s1",
                 run_id="r1",
@@ -89,7 +89,7 @@ def test_session_reads_follow_the_database_insertion_order() -> None:
                 payload=make_payload(),
                 timestamp=datetime(2030, 1, 1, tzinfo=UTC),
             )
-            early = Event(
+            early = RunEvent(
                 type="run_started",
                 session_id="s1",
                 run_id="r2",
@@ -136,7 +136,7 @@ def test_an_invalid_event_rejects_the_whole_batch() -> None:
     async def scenario() -> None:
         async with postgres() as database:
             store = PostgresEventStore(database)
-            broken = Event(
+            broken = RunEvent(
                 type="turn_end",
                 session_id="s1",
                 run_id="r1",
@@ -163,8 +163,8 @@ def test_a_duplicate_seq_within_one_batch_is_refused() -> None:
     asyncio.run(scenario())
 
 
-def run_event(run_id: str, kind: str, seq: int) -> Event:
-    return Event(
+def run_event(run_id: str, kind: str, seq: int) -> RunEvent:
+    return RunEvent(
         type=kind,
         session_id="s1",
         run_id=run_id,
@@ -199,7 +199,7 @@ def test_a_failed_run_records_the_error() -> None:
     async def scenario() -> None:
         async with postgres() as database:
             store = PostgresEventStore(database)
-            failed = Event(
+            failed = RunEvent(
                 type="run_failed",
                 session_id="s1",
                 run_id="r1",

@@ -11,7 +11,7 @@ from psycopg import AsyncConnection
 from psycopg.rows import dict_row
 from psycopg_pool import AsyncConnectionPool
 
-from app.config import Settings
+from app.settings import Settings
 
 logger = logging.getLogger(__name__)
 
@@ -24,7 +24,7 @@ class MigrationError(RuntimeError):
 
 
 def _migration_files() -> list[tuple[str, str, str]]:
-    root = resources.files("app.infra").joinpath("migrations")
+    root = resources.files("app.store").joinpath("migrations")
     files = sorted(
         (item for item in root.iterdir() if item.name.endswith(".sql")),
         key=lambda item: item.name,

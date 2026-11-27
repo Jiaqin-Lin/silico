@@ -11,7 +11,7 @@ import asyncio
 
 from app.bootstrap import Runtime, build_runtime
 from app.core.messages import Delta, TextContent
-from app.infra.events import mapper
+from app.store import events_postgres as mapper
 from tests.fakes import (
     StreamingFakeLLM,
     assistant,

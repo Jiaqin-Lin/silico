@@ -26,9 +26,8 @@ from app.core.messages import (
     Usage,
     UserMessage,
 )
-from app.infra.events import Event
-from app.infra.llm.convert import to_openai_messages
-from app.infra.session import project
+from app.llm.convert import to_openai_messages
+from app.store import RunEvent, project
 from tests.fakes import (
     FakeLLM,
     GatedLLM,
@@ -58,7 +57,7 @@ async def seed(store: InMemorySessionStore, turns: int, chars: int = 350) -> Non
 def loop_for(
     store: InMemorySessionStore,
     replies: list[AssistantMessage],
-    events: list[Event] | None = None,
+    events: list[RunEvent] | None = None,
 ) -> tuple[AgentLoop, FakeLLM]:
     llm = FakeLLM(replies)
     return (
@@ -384,7 +383,7 @@ def test_going_over_the_threshold_compacts_before_the_request() -> None:
     async def scenario() -> None:
         store = InMemorySessionStore()
         await seed(store, turns=2)
-        events: list[Event] = []
+        events: list[RunEvent] = []
         llm = FakeLLM(
             [
                 assistant(TextContent(text=SUMMARY)),
@@ -470,7 +469,7 @@ def test_an_overflow_error_is_compacted_and_retried_once() -> None:
     async def scenario() -> None:
         store = InMemorySessionStore()
         await seed(store, turns=2)
-        events: list[Event] = []
+        events: list[RunEvent] = []
         overflow = assistant(
             stop_reason="error",
             error_message="prompt is too long: 90000 tokens > 80000 maximum",
@@ -527,7 +526,7 @@ def test_a_second_overflow_is_reported() -> None:
     async def scenario() -> None:
         store = InMemorySessionStore()
         await seed(store, turns=2)
-        events: list[Event] = []
+        events: list[RunEvent] = []
         llm = FakeLLM(
             [
                 assistant(

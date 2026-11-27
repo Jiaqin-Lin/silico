@@ -4,7 +4,7 @@ import json
 import re
 from dataclasses import dataclass
 
-from app.core.llm import LLM
+from app.core.llm import StreamFn
 from app.core.messages import (
     AssistantMessage,
     CompactionSummaryMessage,
@@ -15,8 +15,8 @@ from app.core.messages import (
     UserMessage,
     is_aborted,
 )
-from app.infra.llm.estimate import estimate_message_tokens, estimate_messages_tokens
-from app.infra.session import Entry, project_entries
+from app.llm.estimate import estimate_message_tokens, estimate_messages_tokens
+from app.store import Entry, project_entries
 
 TOOL_RESULT_MAX_CHARS = 2000
 
@@ -96,7 +96,7 @@ def _first_kept(
 
 
 async def summarize(
-    llm: LLM,
+    llm: StreamFn,
     preparation: Preparation,
     *,
     model: str | None = None,

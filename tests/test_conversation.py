@@ -14,8 +14,7 @@ import pytest
 from app.agent import CannotFork, Conversation, SessionBusy
 from app.agent.loop import AgentLoop
 from app.core.messages import AssistantMessage, TextContent, ToolCallContent
-from app.infra.events import EventBus
-from app.infra.session import UnknownSession
+from app.store import EventBus, UnknownSession
 from tests.checks import assert_no_question_below_a_question
 from tests.fakes import (
     FakeLLM,

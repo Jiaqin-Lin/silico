@@ -24,18 +24,19 @@ from app.core.messages import (
     Usage,
     UserMessage,
 )
-from app.infra.events import Event, EventBus
-from app.infra.session import (
+from app.core.tools import ToolContext, ToolRegistry, tool
+from app.store import (
     CURRENT,
     Entry,
     EntryConflict,
+    EventBus,
     ParentRef,
+    RunEvent,
     SessionRecord,
     UnknownEntry,
     UnknownSession,
     same_message,
 )
-from app.infra.tools import ToolContext, ToolRegistry, tool
 
 
 def make_registry(recorder: list[dict[str, Any]]) -> ToolRegistry:
@@ -133,10 +134,10 @@ def make_payload(
     return data
 
 
-def make_bus(events: list[Event]) -> EventBus:
+def make_bus(events: list[RunEvent]) -> EventBus:
     bus = EventBus()
 
-    async def record(event: Event) -> None:
+    async def record(event: RunEvent) -> None:
         events.append(event)
 
     bus.subscribe("*", record)

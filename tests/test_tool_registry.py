@@ -3,7 +3,7 @@ import asyncio
 import pytest
 from pydantic import BaseModel
 
-from app.infra.tools import ToolContext, ToolRegistry, tool
+from app.core.tools import ToolContext, ToolRegistry, tool
 
 
 class AddArgs(BaseModel):

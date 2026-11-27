@@ -11,7 +11,7 @@ import asyncio
 import psycopg
 import pytest
 
-from app.infra.db import Database
+from app.store.db import Database
 from tests.pg import TEST_DSN, postgres, reachable
 
 

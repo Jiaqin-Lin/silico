@@ -3,7 +3,7 @@ from pathlib import Path
 
 import pytest
 
-from app.infra.tools import ToolContext, ToolRegistry, read_tool
+from app.core.tools import ToolContext, ToolRegistry, read_tool
 
 
 async def read(path: Path | str, **kwargs: object):

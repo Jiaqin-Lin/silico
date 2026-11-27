@@ -14,7 +14,7 @@ from contextlib import asynccontextmanager
 import psycopg
 import pytest
 
-from app.infra.db import Database
+from app.store.db import Database
 
 TEST_DSN = os.getenv(
     "TEST_DATABASE_URL",

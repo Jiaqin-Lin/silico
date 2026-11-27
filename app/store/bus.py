@@ -5,23 +5,30 @@ import logging
 
 from app.core.ids import new_id
 
-from .payloads import validate_payload
-from .types import Event, EventHandler, EventSubscription, EventType
+from .events import (
+    RunEvent,
+    RunEventHandler,
+    RunEventSubscription,
+    RunEventType,
+    validate_payload,
+)
 
 logger = logging.getLogger(__name__)
 
 
 class EventBus:
     def __init__(self) -> None:
-        self._handlers: dict[EventSubscription, list[EventHandler]] = {}
+        self._handlers: dict[RunEventSubscription, list[RunEventHandler]] = {}
 
-    def subscribe(self, event_type: EventSubscription, *handlers: EventHandler) -> None:
+    def subscribe(
+        self, event_type: RunEventSubscription, *handlers: RunEventHandler
+    ) -> None:
         self._handlers.setdefault(event_type, []).extend(handlers)
 
     def start_run(self, session_id: str) -> RunEvents:
         return RunEvents(self, session_id=session_id, run_id=new_id())
 
-    async def publish(self, event: Event) -> None:
+    async def publish(self, event: RunEvent) -> None:
         handlers = self._handlers.get(event.type, []) + self._handlers.get("*", [])
         for handler in handlers:
             try:
@@ -51,9 +58,11 @@ class RunEvents:
         self.session_id = session_id
         self.run_id = run_id
 
-    async def emit(self, event_type: EventType, **payload: object) -> Event:
+    async def emit(
+        self, event_type: RunEventType, **payload: object
+    ) -> RunEvent:
         self._seq += 1
-        event = Event(
+        event = RunEvent(
             type=event_type,
             session_id=self.session_id,
             run_id=self.run_id,

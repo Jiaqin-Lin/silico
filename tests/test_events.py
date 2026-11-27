@@ -2,7 +2,7 @@ import asyncio
 import logging
 
 from app.core.ids import id_time_ms, new_id
-from app.infra.events import Event, EventBus
+from app.store import EventBus, RunEvent
 from tests.fakes import make_payload
 
 
@@ -12,7 +12,7 @@ def test_subscribe_and_emit() -> None:
         run = bus.start_run("s1")
         seen: list[str] = []
 
-        def handler(event: Event) -> None:
+        def handler(event: RunEvent) -> None:
             seen.append(event.type)
 
         bus.subscribe("run_started", handler)
@@ -47,7 +47,7 @@ def test_wildcard_subscriber_receives_every_event() -> None:
 def test_seq_counts_within_a_run_and_starts_over() -> None:
     async def scenario() -> None:
         bus = EventBus()
-        seen: list[Event] = []
+        seen: list[RunEvent] = []
 
         bus.subscribe("*", seen.append)
         first = bus.start_run("s1")
@@ -75,7 +75,7 @@ def test_every_event_gets_its_own_id() -> None:
     async def scenario() -> None:
         bus = EventBus()
         run = bus.start_run("s1")
-        seen: list[Event] = []
+        seen: list[RunEvent] = []
         bus.subscribe("*", seen.append)
 
         for _ in range(3):
@@ -96,7 +96,7 @@ def test_a_failing_handler_does_not_stop_the_others(caplog) -> None:  # type: ig
         run = bus.start_run("s1")
         seen: list[str] = []
 
-        def boom(event: Event) -> None:
+        def boom(event: RunEvent) -> None:
             raise RuntimeError("subscriber is broken")
 
         bus.subscribe("*", boom, lambda event: seen.append(event.id))

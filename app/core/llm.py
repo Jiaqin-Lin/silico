@@ -8,7 +8,7 @@ from .messages import AssistantMessage, Delta, Message
 DeltaHandler = Callable[[Delta], Awaitable[None] | None]
 
 
-class LLM(Protocol):
+class StreamFn(Protocol):
     @property
     def model(self) -> str:
         ...

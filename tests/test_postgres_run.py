@@ -12,16 +12,17 @@ from typing import Any
 from app.agent import Conversation
 from app.agent.loop import AgentLoop
 from app.core.messages import TextContent, ThinkingContent, ToolCallContent
-from app.infra.db import Database
-from app.infra.events import BatchedEventSink, Event, EventBus, mapper
-from app.infra.events.postgres import PostgresEventStore
-from app.infra.session.postgres import PostgresSessionStore
+from app.store import BatchedEventSink, EventBus, RunEvent
+from app.store import events_postgres as mapper
+from app.store.db import Database
+from app.store.events_postgres import PostgresEventStore
+from app.store.session_postgres import PostgresSessionStore
 from tests.checks import assert_no_question_below_a_question
 from tests.fakes import FakeLLM, assistant, make_payload, make_profile, make_registry
 from tests.pg import postgres
 
 
-async def run_events(database: Database, run_id: str) -> list[Event]:
+async def run_events(database: Database, run_id: str) -> list[RunEvent]:
     async with database.transaction(readonly=True) as connection:
         return await mapper.select_run(connection, run_id)
 
@@ -236,7 +237,7 @@ def test_deleting_a_session_leaves_its_trace() -> None:
             store = PostgresSessionStore(database)
             trace = PostgresEventStore(database)
             await store.ensure("s1", agent="test")
-            event = Event(
+            event = RunEvent(
                 type="run_started",
                 session_id="s1",
                 run_id="r1",

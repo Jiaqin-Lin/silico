@@ -4,7 +4,7 @@ from pathlib import Path
 
 from pydantic import BaseModel, Field
 
-from .base import ToolContext, tool
+from .registry import ToolContext, tool
 
 MAX_READ_LINES = 2000
 MAX_READ_BYTES = 50 * 1024

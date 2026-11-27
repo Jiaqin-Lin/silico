@@ -16,8 +16,8 @@ from app.core.messages import (
     UserMessage,
     is_aborted,
 )
-from app.infra.events import Event
-from app.infra.tools import ToolRegistry
+from app.core.tools import ToolRegistry
+from app.store import RunEvent
 from tests.checks import assert_no_question_below_a_question
 from tests.fakes import (
     FakeLLM,
@@ -32,7 +32,7 @@ from tests.fakes import (
 
 def test_plain_answer_completes() -> None:
     async def scenario() -> None:
-        events: list[Event] = []
+        events: list[RunEvent] = []
         store = InMemorySessionStore()
         llm = FakeLLM(
             [
@@ -110,7 +110,7 @@ def test_plain_answer_completes() -> None:
 
 def test_streaming_answer_emits_deltas_between_start_and_end() -> None:
     async def scenario() -> None:
-        events: list[Event] = []
+        events: list[RunEvent] = []
         llm = StreamingFakeLLM(
             [
                 assistant(
@@ -166,7 +166,7 @@ def test_streaming_answer_emits_deltas_between_start_and_end() -> None:
 def test_tool_call_runs_and_feeds_result_back() -> None:
     async def scenario() -> None:
         recorder: list[dict[str, Any]] = []
-        events: list[Event] = []
+        events: list[RunEvent] = []
         store = InMemorySessionStore()
         llm = FakeLLM(
             [
@@ -295,7 +295,7 @@ def test_max_steps_stops_the_loop() -> None:
 
 def test_model_error_fails_the_run() -> None:
     async def scenario() -> None:
-        events: list[Event] = []
+        events: list[RunEvent] = []
         store = InMemorySessionStore()
         llm = FakeLLM(
             [
@@ -334,7 +334,7 @@ def test_model_error_fails_the_run() -> None:
 def test_truncated_reply_does_not_execute_tool_calls() -> None:
     async def scenario() -> None:
         recorder: list[dict[str, Any]] = []
-        events: list[Event] = []
+        events: list[RunEvent] = []
         store = InMemorySessionStore()
         llm = FakeLLM(
             [
@@ -415,7 +415,7 @@ def test_bad_tool_arguments_are_reported_without_running() -> None:
 
 def test_cancellation_emits_terminal_event_and_propagates() -> None:
     async def scenario() -> None:
-        events: list[Event] = []
+        events: list[RunEvent] = []
         started = asyncio.Event()
 
         class SlowLLM:
@@ -473,7 +473,7 @@ def test_cancellation_emits_terminal_event_and_propagates() -> None:
 
 def test_cancellation_keeps_the_part_of_the_answer_that_arrived() -> None:
     async def scenario() -> None:
-        events: list[Event] = []
+        events: list[RunEvent] = []
         started = asyncio.Event()
 
         class HalfThenStuck:
@@ -596,7 +596,7 @@ def test_the_turn_after_a_cancellation_hangs_off_the_partial_answer() -> None:
 
 def test_failed_run_keeps_the_provider_detail() -> None:
     async def scenario() -> None:
-        events: list[Event] = []
+        events: list[RunEvent] = []
         store = InMemorySessionStore()
         detail = ModelError(
             type="RateLimitError",
@@ -762,7 +762,7 @@ def test_a_store_failure_ends_the_trace_and_still_raises() -> None:
             )
 
     async def scenario() -> None:
-        events: list[Event] = []
+        events: list[RunEvent] = []
         loop = AgentLoop(
             llm=FakeLLM([assistant(TextContent(text="hello"))]),
             tools=make_registry([]),

@@ -1,12 +1,81 @@
+"""The durable audit event, its payloads, and the store contract.
+
+`RunEvent` is what survives a run. Streaming `AgentEvent`s stay in memory and
+never reach this module; `agent/audit.py` translates one to the other.
+"""
+
 from __future__ import annotations
 
-from typing import Any, Literal
+from collections.abc import Awaitable, Callable, Sequence
+from dataclasses import dataclass, field
+from datetime import UTC, datetime
+from typing import Any, Literal, Protocol
 
 from pydantic import BaseModel, ConfigDict, Field, ValidationError
 
+from app.core.ids import new_id
 from app.core.messages import Message, StopReason, Usage
 
-from .types import CompactionReason, EventType, InvalidEvent
+RunEventType = Literal[
+    "run_started",
+    "turn_start",
+    "message_start",
+    "message_delta",
+    "message_end",
+    "tool_started",
+    "tool_finished",
+    "turn_end",
+    "compaction_start",
+    "compaction_end",
+    "run_finished",
+    "run_failed",
+    "run_cancelled",
+]
+
+CompactionReason = Literal["manual", "threshold", "overflow"]
+
+RunEventSubscription = RunEventType | Literal["*"]
+
+RunStatus = Literal["running", "completed", "failed", "cancelled"]
+
+
+class EventError(Exception):
+    ...
+
+
+class InvalidEvent(EventError, ValueError):
+    ...
+
+
+@dataclass(frozen=True, slots=True)
+class RunEvent:
+    type: RunEventType
+    session_id: str
+    run_id: str
+    seq: int
+    payload: dict[str, Any] = field(default_factory=dict)
+    id: str = field(default_factory=new_id)
+    timestamp: datetime = field(default_factory=lambda: datetime.now(UTC))
+    ord: int | None = None
+
+    def __post_init__(self) -> None:
+        object.__setattr__(self, "payload", dict(self.payload))
+
+
+@dataclass(frozen=True, slots=True)
+class RunState:
+    id: str
+    session_id: str
+    status: RunStatus
+    last_seq: int
+    started_at: datetime
+    updated_at: datetime
+    finished_at: datetime | None = None
+    stop_reason: str | None = None
+    error_message: str | None = None
+
+
+RunEventHandler = Callable[[RunEvent], Awaitable[None] | None]
 
 
 class Payload(BaseModel):
@@ -110,7 +179,7 @@ class RunCancelledPayload(Payload):
     duration_ms: float
 
 
-PAYLOADS: dict[EventType, type[Payload]] = {
+PAYLOADS: dict[RunEventType, type[Payload]] = {
     "run_started": RunStartedPayload,
     "turn_start": TurnStartPayload,
     "message_start": MessageStartPayload,
@@ -127,7 +196,9 @@ PAYLOADS: dict[EventType, type[Payload]] = {
 }
 
 
-def validate_payload(event_type: EventType, payload: dict[str, Any]) -> dict[str, Any]:
+def validate_payload(
+    event_type: RunEventType, payload: dict[str, Any]
+) -> dict[str, Any]:
     model = PAYLOADS.get(event_type)
     if model is None:
         raise InvalidEvent(f"unknown event type {event_type!r}")
@@ -140,3 +211,38 @@ def validate_payload(event_type: EventType, payload: dict[str, Any]) -> dict[str
         raise InvalidEvent(
             f"{event_type} payload cannot be serialized: {exc}"
         ) from exc
+
+
+class EventStore(Protocol):
+    async def append(self, events: Sequence[RunEvent]) -> None:
+        ...
+
+    async def read_run(
+        self,
+        run_id: str,
+        *,
+        after_seq: int = 0,
+        limit: int | None = None,
+    ) -> list[RunEvent]:
+        ...
+
+    async def read_session(
+        self,
+        session_id: str,
+        *,
+        after_ord: int = 0,
+        limit: int | None = None,
+    ) -> list[RunEvent]:
+        ...
+
+    async def read_run_state(self, run_id: str) -> RunState | None:
+        ...
+
+    async def list_runs(
+        self,
+        session_id: str,
+        *,
+        status: RunStatus | None = None,
+        limit: int = 50,
+    ) -> list[RunState]:
+        ...

@@ -3,7 +3,7 @@ from pathlib import Path
 import pytest
 import yaml
 
-from app.skills import (
+from app.agent.skills import (
     MAX_DESCRIPTION_LENGTH,
     Skill,
     UnknownSkill,

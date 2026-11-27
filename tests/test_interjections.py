@@ -9,7 +9,7 @@ import pytest
 from app.agent import Conversation, NotRunning
 from app.agent.loop import AgentLoop
 from app.core.messages import TextContent, ToolCallContent
-from app.infra.events import Event, EventBus
+from app.store import EventBus, RunEvent
 from tests.fakes import (
     GatedLLM,
     InMemorySessionStore,
@@ -23,7 +23,7 @@ from tests.fakes import (
 def build(
     store: InMemorySessionStore,
     llm: GatedLLM,
-    events: list[Event] | None = None,
+    events: list[RunEvent] | None = None,
 ) -> Conversation:
     return Conversation(
         loop=AgentLoop(
@@ -49,7 +49,7 @@ def test_a_steer_message_is_delivered_after_the_current_turn() -> None:
             started,
             release,
         )
-        events: list[Event] = []
+        events: list[RunEvent] = []
         conversation = build(store, llm, events)
         profile = make_profile(tools=())
 

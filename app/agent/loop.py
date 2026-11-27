@@ -10,7 +10,7 @@ from pathlib import Path
 from typing import Any, Literal
 
 from app.core.ids import new_id
-from app.core.llm import LLM
+from app.core.llm import StreamFn
 from app.core.messages import (
     AssistantContent,
     AssistantMessage,
@@ -26,20 +26,12 @@ from app.core.messages import (
     UserMessage,
     is_aborted,
 )
-from app.infra.events.bus import EventBus, RunEvents
-from app.infra.events.types import CompactionReason
-from app.infra.llm.estimate import context_tokens, estimate_messages_tokens
-from app.infra.session.projection import project
-from app.infra.session.protocol import SessionStore
-from app.infra.session.types import Entry
-from app.infra.tools import ToolContext, ToolRegistry, ToolResult
-from app.skills import (
-    LoadedSkills,
-    find_skill,
-    format_skill_block,
-    format_skills_for_prompt,
-    load_skills,
-)
+from app.core.tools import ToolContext, ToolRegistry, ToolResult
+from app.llm.estimate import context_tokens, estimate_messages_tokens
+from app.store.bus import EventBus, RunEvents
+from app.store.events import CompactionReason
+from app.store.projection import project
+from app.store.session import Entry, SessionStore
 
 from .compaction import (
     CompactionError,
@@ -51,6 +43,13 @@ from .compaction import (
 )
 from .interjections import Interjections
 from .profile import AgentProfile
+from .skills import (
+    LoadedSkills,
+    find_skill,
+    format_skill_block,
+    format_skills_for_prompt,
+    load_skills,
+)
 
 RunStopReason = Literal["completed", "max_steps", "error", "aborted"]
 
@@ -99,7 +98,7 @@ class AgentLoop:
     def __init__(
         self,
         *,
-        llm: LLM,
+        llm: StreamFn,
         tools: ToolRegistry,
         events: EventBus,
         store: SessionStore,

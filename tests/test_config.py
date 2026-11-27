@@ -6,7 +6,7 @@ from typing import Any
 
 import pytest
 
-from app.config import Settings
+from app.settings import Settings
 
 
 def test_from_env_reads_every_value(monkeypatch: Any) -> None:

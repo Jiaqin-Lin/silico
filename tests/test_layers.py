@@ -72,3 +72,15 @@ def test_store_does_not_know_the_agent() -> None:
 
 def test_agent_depends_on_the_stream_protocol_not_litellm() -> None:
     assert _forbidden(APP / "agent", ("app.llm.litellm",)) == []
+
+
+def test_settings_is_the_bottom_layer() -> None:
+    path = APP / "settings.py"
+    assert not [
+        module for module in _imports(path) if module.startswith("app.")
+    ]
+
+
+def test_no_module_still_lives_under_app_infra() -> None:
+    assert _forbidden(APP, ("app.infra",)) == []
+    assert not (APP / "infra").exists()

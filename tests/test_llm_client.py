@@ -5,7 +5,7 @@ from typing import Any
 import litellm
 
 from app.core.messages import SystemMessage, UserMessage
-from app.infra.llm import (
+from app.llm import (
     LLMClient,
     LLMConfig,
 )

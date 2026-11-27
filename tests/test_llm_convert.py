@@ -13,7 +13,7 @@ from app.core.messages import (
     Usage,
     UserMessage,
 )
-from app.infra.llm.convert import (
+from app.llm.convert import (
     delta_from_chunk,
     from_litellm_chunks,
     from_litellm_response,

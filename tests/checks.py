@@ -6,7 +6,7 @@ assert the shape it promised instead of repeating the walk.
 
 from __future__ import annotations
 
-from app.infra.session import SessionStore
+from app.store import SessionStore
 
 
 async def assert_no_question_below_a_question(

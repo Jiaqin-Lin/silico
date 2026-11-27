@@ -5,6 +5,7 @@ import pytest
 from pydantic import ValidationError
 
 from app.agent import AgentLoop, Conversation
+from app.agent.skills import UnknownSkill
 from app.core.messages import (
     SystemMessage,
     TextContent,
@@ -12,8 +13,7 @@ from app.core.messages import (
     ToolResultMessage,
     UserMessage,
 )
-from app.infra.tools import ToolRegistry, read_tool
-from app.skills import UnknownSkill
+from app.core.tools import ToolRegistry, read_tool
 from tests.fakes import FakeLLM, InMemorySessionStore, assistant, make_bus, make_profile
 from tests.test_skills import write_skill
 

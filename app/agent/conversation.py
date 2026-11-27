@@ -3,8 +3,7 @@ from __future__ import annotations
 from collections.abc import Iterator
 from contextlib import contextmanager
 
-from app.infra.session.protocol import SessionStore
-from app.infra.session.types import SessionError
+from app.store.session import SessionError, SessionStore
 
 from .compaction import CompactionResult
 from .interjections import Interjections

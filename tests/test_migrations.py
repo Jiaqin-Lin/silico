@@ -8,14 +8,13 @@ from typing import get_args
 import psycopg
 import pytest
 
-from app.infra.db import Database, MigrationError, _migration_files
-from app.infra.events import EventType, RunStatus
-from app.infra.session import EntryKind
+from app.store import EntryKind, RunEventType, RunStatus
+from app.store.db import Database, MigrationError, _migration_files
 from tests.pg import postgres
 
 
 def migration_names() -> list[str]:
-    root = resources.files("app.infra").joinpath("migrations")
+    root = resources.files("app.store").joinpath("migrations")
     return sorted(
         item.name.removesuffix(".sql")
         for item in root.iterdir()
@@ -191,7 +190,7 @@ def test_python_and_database_enums_agree() -> None:
                 }
                 for row in rows
             }
-            assert set(get_args(EventType)) <= definitions["run_event_type_check"]
+            assert set(get_args(RunEventType)) <= definitions["run_event_type_check"]
             assert set(get_args(EntryKind)) <= definitions["entry_kind_check"]
             assert set(get_args(RunStatus)) <= definitions["run_status_check"]
 

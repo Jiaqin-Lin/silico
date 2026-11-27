@@ -8,12 +8,11 @@ from collections import deque
 from collections.abc import Collection
 
 from .bus import EventBus
-from .protocol import EventStore
-from .types import Event, EventType, InvalidEvent
+from .events import EventStore, InvalidEvent, RunEvent, RunEventType
 
 logger = logging.getLogger(__name__)
 
-_TERMINAL: frozenset[EventType] = frozenset(
+_TERMINAL: frozenset[RunEventType] = frozenset(
     {"run_finished", "run_failed", "run_cancelled"}
 )
 
@@ -27,7 +26,7 @@ class BatchedEventSink:
         flush_interval_s: float = 0.5,
         max_pending: int = 10_000,
         max_write_attempts: int = 3,
-        skip: Collection[EventType] = (),
+        skip: Collection[RunEventType] = (),
     ) -> None:
         if batch_size <= 0 or max_pending <= 0 or flush_interval_s <= 0:
             raise ValueError(
@@ -43,7 +42,7 @@ class BatchedEventSink:
         self._max_pending = max_pending
         self._max_write_attempts = max_write_attempts
         self._skip = frozenset(skip)
-        self._pending: deque[Event] = deque()
+        self._pending: deque[RunEvent] = deque()
         self._buses: list[EventBus] = []
         self._wake = asyncio.Event()
         self._flush_lock = asyncio.Lock()
@@ -62,7 +61,7 @@ class BatchedEventSink:
     def dropped(self) -> int:
         return self._dropped
 
-    def record(self, event: Event) -> None:
+    def record(self, event: RunEvent) -> None:
         if self._closed or event.type in self._skip:
             return
         self._drop_oldest_if_full()

@@ -5,14 +5,14 @@ from dataclasses import dataclass
 from pathlib import Path
 
 from app.agent import AgentLoop, Conversation
-from app.config import Settings
-from app.core.llm import LLM
-from app.infra.db import Database
-from app.infra.events import BatchedEventSink, EventBus, EventType
-from app.infra.events.postgres import PostgresEventStore
-from app.infra.llm import LLMClient, LLMConfig
-from app.infra.session.postgres import PostgresSessionStore
-from app.infra.tools import ToolRegistry, read_tool
+from app.core.llm import StreamFn
+from app.core.tools import ToolRegistry, read_tool
+from app.llm import LLMClient, LLMConfig
+from app.settings import Settings
+from app.store import BatchedEventSink, EventBus, RunEventType
+from app.store.db import Database
+from app.store.events_postgres import PostgresEventStore
+from app.store.session_postgres import PostgresSessionStore
 
 __all__ = ["Runtime", "build_runtime"]
 
@@ -33,10 +33,10 @@ class Runtime:
 async def build_runtime(
     *,
     database_url: str | None = None,
-    llm: LLM | None = None,
+    llm: StreamFn | None = None,
     tools: ToolRegistry | None = None,
     event_flush_interval_s: float = 0.5,
-    event_skip: Collection[EventType] = ("message_delta",),
+    event_skip: Collection[RunEventType] = ("message_delta",),
 ) -> Runtime:
     settings = Settings.from_env()
 
