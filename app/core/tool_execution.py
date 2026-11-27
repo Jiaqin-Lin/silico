@@ -24,11 +24,12 @@ from .events import (
     ToolExecutionStart,
 )
 from .messages import AssistantMessage, Message, ToolCallContent, ToolResultMessage
-from .tools.registry import Tool, ToolContext, ToolResult
+from .tools.registry import Tool, ToolContext, ToolFailure, ToolResult
+from .truncate import DEFAULT_MAX_BYTES, truncate_head, truncate_tail
 
 logger = logging.getLogger(__name__)
 
-_MAX_OUTPUT_CHARS = 8000
+_MAX_OUTPUT_CHARS = DEFAULT_MAX_BYTES
 
 AgentEventSink = Callable[[AgentEvent], Awaitable[None]]
 
@@ -335,6 +336,13 @@ async def _run_tool(
             is_error=True,
             duration_ms=elapsed_ms(),
         )
+    except ToolFailure as exc:
+        return ToolResult(
+            content=_format_output(tool, exc.content, max_output_chars),
+            is_error=True,
+            details=exc.details,
+            duration_ms=elapsed_ms(),
+        )
     except ValueError as exc:
         logger.info("tool '%s' rejected the inputs: %s", tool.name, exc)
         return ToolResult(
@@ -372,12 +380,24 @@ async def _run_tool(
                 duration_ms=elapsed_ms(),
             )
 
-    limit = tool.max_output_chars or max_output_chars
     return ToolResult(
-        content=_truncate(content, limit),
+        content=_format_output(tool, content, max_output_chars),
         details=output,
         duration_ms=elapsed_ms(),
     )
+
+
+def _format_output(tool: Tool, content: str, max_output_chars: int) -> str:
+    if tool.truncate == "head":
+        content = truncate_head(content).content
+    elif tool.truncate == "tail":
+        content = truncate_tail(content).content
+    limit = tool.max_output_chars or max_output_chars
+    if len(content) <= limit:
+        return content
+    dropped = len(content) - limit
+    kept = content[-limit:] if tool.truncate == "tail" else content[:limit]
+    return kept + f"\n...[truncate {dropped} chars]"
 
 
 def _unknown_tool(name: str, available: Iterable[str]) -> ToolResult:

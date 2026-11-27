@@ -6,7 +6,13 @@ from pathlib import Path
 
 from app.agent import AgentSession
 from app.core.llm import StreamFn
-from app.core.tools import ToolRegistry, read_tool
+from app.core.tools import (
+    ToolRegistry,
+    bash_tool,
+    edit_tool,
+    read_tool,
+    write_tool,
+)
 from app.llm import LLMClient, LLMConfig
 from app.settings import Settings
 from app.store import BatchedEventSink, EventBus, RunEventType
@@ -41,8 +47,9 @@ async def build_runtime(
     settings = Settings.from_env()
 
     selected_tools = tools or ToolRegistry()
-    if "read" not in selected_tools.names():
-        selected_tools.register(read_tool)
+    for builtin in (read_tool, write_tool, edit_tool, bash_tool):
+        if builtin.name not in selected_tools.names():
+            selected_tools.register(builtin)
     selected_llm = llm or LLMClient(LLMConfig.from_settings(settings))
 
     database = await Database.open(database_url or settings.require_database_url())

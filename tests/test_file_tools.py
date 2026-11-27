@@ -1,0 +1,228 @@
+import asyncio
+from pathlib import Path
+
+from app.core.tools import (
+    Edit,
+    ToolContext,
+    ToolRegistry,
+    bash_tool,
+    edit_tool,
+    read_tool,
+    write_tool,
+)
+
+
+def run_tool(tool, arguments: dict, cwd: Path):
+    async def scenario():
+        registry = ToolRegistry([tool])
+        return await registry.call(
+            tool.name, arguments, ToolContext(cwd=cwd)
+        )
+
+    return asyncio.run(scenario())
+
+
+def test_write_creates_parents_and_replaces_content(tmp_path: Path) -> None:
+    target = tmp_path / "nested" / "file.txt"
+
+    result = run_tool(write_tool, {"path": str(target), "content": "first"}, tmp_path)
+    assert result.is_error is False
+    assert target.read_text(encoding="utf-8") == "first"
+
+    result = run_tool(write_tool, {"path": str(target), "content": "second"}, tmp_path)
+    assert result.is_error is False
+    assert target.read_text(encoding="utf-8") == "second"
+
+
+def test_edit_replaces_disjoint_blocks_against_the_original(tmp_path: Path) -> None:
+    target = tmp_path / "file.txt"
+    target.write_text("a\nb\nc\n", encoding="utf-8")
+
+    result = run_tool(
+        edit_tool,
+        {
+            "path": str(target),
+            "edits": [
+                {"oldText": "a", "newText": "A"},
+                {"oldText": "c", "newText": "C"},
+            ],
+        },
+        tmp_path,
+    )
+
+    assert result.is_error is False
+    assert "Successfully replaced 2 block(s)" in result.content
+    assert target.read_text(encoding="utf-8") == "A\nb\nC\n"
+
+
+def test_edit_requires_a_unique_old_text(tmp_path: Path) -> None:
+    target = tmp_path / "file.txt"
+    target.write_text("x\nx\n", encoding="utf-8")
+
+    result = run_tool(
+        edit_tool,
+        {"path": str(target), "edits": [{"oldText": "x", "newText": "y"}]},
+        tmp_path,
+    )
+
+    assert result.is_error is True
+    assert "2 occurrences" in result.content
+    assert target.read_text(encoding="utf-8") == "x\nx\n"
+
+
+def test_edit_reports_missing_text_without_writing(tmp_path: Path) -> None:
+    target = tmp_path / "file.txt"
+    target.write_text("hello\n", encoding="utf-8")
+
+    result = run_tool(
+        edit_tool,
+        {"path": str(target), "edits": [{"oldText": "absent", "newText": "x"}]},
+        tmp_path,
+    )
+
+    assert result.is_error is True
+    assert "could not find" in result.content
+    assert target.read_text(encoding="utf-8") == "hello\n"
+
+
+def test_edit_rejects_overlapping_blocks(tmp_path: Path) -> None:
+    target = tmp_path / "file.txt"
+    target.write_text("aab\n", encoding="utf-8")
+
+    result = run_tool(
+        edit_tool,
+        {
+            "path": str(target),
+            "edits": [
+                {"oldText": "aa", "newText": "x"},
+                {"oldText": "ab", "newText": "y"},
+            ],
+        },
+        tmp_path,
+    )
+
+    assert result.is_error is True
+    assert "overlap" in result.content
+    assert target.read_text(encoding="utf-8") == "aab\n"
+
+
+def test_edit_preserves_crlf_and_a_bom(tmp_path: Path) -> None:
+    target = tmp_path / "file.txt"
+    target.write_text("\ufeffone\r\ntwo\r\n", encoding="utf-8")
+
+    result = run_tool(
+        edit_tool,
+        {
+            "path": str(target),
+            "edits": [
+                {"oldText": "one\ntwo", "newText": "three\nfour"},
+            ],
+        },
+        tmp_path,
+    )
+
+    assert result.is_error is False
+    assert target.read_bytes() == "\ufeffthree\r\nfour\r\n".encode("utf-8")
+
+
+def test_edit_rejects_a_change_that_changes_nothing(tmp_path: Path) -> None:
+    target = tmp_path / "file.txt"
+    target.write_text("same\n", encoding="utf-8")
+
+    result = run_tool(
+        edit_tool,
+        {"path": str(target), "edits": [{"oldText": "same", "newText": "same"}]},
+        tmp_path,
+    )
+
+    assert result.is_error is True
+    assert "no changes" in result.content
+
+
+def test_edit_schema_uses_the_camel_case_field_names() -> None:
+    parameters = edit_tool.spec()["function"]["parameters"]
+    edit = parameters["$defs"]["Edit"]
+
+    assert set(edit["properties"]) == {"oldText", "newText"}
+    assert parameters["properties"]["edits"]["minItems"] == 1
+
+
+def test_bash_combines_stdout_and_stderr(tmp_path: Path) -> None:
+    result = run_tool(
+        bash_tool,
+        {"command": "echo out; echo err >&2"},
+        tmp_path,
+    )
+
+    assert result.is_error is False
+    assert result.content == "out\nerr"
+
+
+def test_bash_uses_the_context_working_directory(tmp_path: Path) -> None:
+    result = run_tool(bash_tool, {"command": "pwd"}, tmp_path)
+
+    assert result.is_error is False
+    assert result.content == str(tmp_path.resolve())
+
+
+def test_bash_non_zero_exit_keeps_the_output(tmp_path: Path) -> None:
+    result = run_tool(
+        bash_tool,
+        {"command": "echo before; exit 3"},
+        tmp_path,
+    )
+
+    assert result.is_error is True
+    assert "before" in result.content
+    assert "code 3" in result.content
+    assert result.details == {"exit_code": 3}
+
+
+def test_bash_timeout_kills_the_command(tmp_path: Path) -> None:
+    result = run_tool(
+        bash_tool,
+        {"command": "echo started; sleep 5", "timeout": 0.05},
+        tmp_path,
+    )
+
+    assert result.is_error is True
+    assert "started" in result.content
+    assert "timed out after" in result.content
+
+
+def test_bash_truncation_keeps_the_tail(tmp_path: Path) -> None:
+    async def scenario():
+        registry = ToolRegistry([bash_tool], max_output_chars=100)
+        return await registry.call(
+            "bash",
+            {"command": "printf 'a%.0s' {1..300}"},
+            ToolContext(cwd=tmp_path),
+        )
+
+    result = asyncio.run(scenario())
+
+    assert result.is_error is False
+    assert result.content.startswith("a" * 100)
+    assert "truncate 200 chars" in result.content
+
+
+def test_builtin_tools_declare_the_paths_they_touch() -> None:
+    assert read_tool.resources is not None
+    assert read_tool.resources(read_tool.args_model(path="a.txt")) == (
+        ["a.txt"],
+        [],
+    )
+
+    assert write_tool.resources is not None
+    assert write_tool.resources(
+        write_tool.args_model(path="b.txt", content="")
+    ) == ([], ["b.txt"])
+
+    assert edit_tool.resources is not None
+    assert edit_tool.resources(
+        edit_tool.args_model(
+            path="c.txt", edits=[Edit(oldText="x", newText="y")]
+        )
+    ) == ([], ["c.txt"])
+
+    assert bash_tool.resources is None

@@ -5,9 +5,12 @@ import logging
 import time
 from collections.abc import Awaitable, Callable, Iterable
 from dataclasses import dataclass
-from typing import Any
+from pathlib import Path
+from typing import Any, Literal
 
 from pydantic import BaseModel, ValidationError
+
+from ..truncate import truncate_head, truncate_tail
 
 logger = logging.getLogger(__name__)
 
@@ -22,10 +25,23 @@ class ToolResult:
 
 @dataclass(slots=True, frozen=True)
 class ToolContext:
+    """What a tool may know about the call it serves."""
+
     session_id: str = ""
+    cwd: Path | None = None
+
+
+class ToolFailure(Exception):
+    """A tool's own failure: the model sees `content`, the run continues."""
+
+    def __init__(self, content: str, details: Any = None) -> None:
+        super().__init__(content)
+        self.content = content
+        self.details = details
 
 
 ToolHandler = Callable[[Any, ToolContext], Any | Awaitable[Any]]
+ResourceFn = Callable[[Any], tuple[list[str], list[str]]]
 
 
 @dataclass(slots=True, frozen=True)
@@ -36,6 +52,8 @@ class Tool:
     handler: ToolHandler
     timeout_s: float = 30.0
     max_output_chars: int | None = None
+    truncate: Literal["head", "tail", "none"] = "head"
+    resources: ResourceFn | None = None
 
     def __post_init__(self) -> None:
         if self.timeout_s <= 0:
@@ -77,6 +95,8 @@ def tool(
     description: str,
     timeout_s: float = 30.0,
     max_output_chars: int | None = None,
+    truncate: Literal["head", "tail", "none"] = "head",
+    resources: ResourceFn | None = None,
 ) -> Callable[[ToolHandler], Tool]:
     def wrap(handler: ToolHandler) -> Tool:
         return Tool(
@@ -86,6 +106,8 @@ def tool(
             handler=handler,
             timeout_s=timeout_s,
             max_output_chars=max_output_chars,
+            truncate=truncate,
+            resources=resources,
         )
 
     return wrap
@@ -124,12 +146,22 @@ class ToolRegistry:
             )
         return [self._tools[name] for name in dict.fromkeys(names)]
 
-    def _truncate(self, content: str, max_chars: int | None = None) -> str:
+    def _truncate(
+        self,
+        content: str,
+        max_chars: int | None = None,
+        mode: Literal["head", "tail", "none"] = "head",
+    ) -> str:
+        if mode == "head":
+            content = truncate_head(content).content
+        elif mode == "tail":
+            content = truncate_tail(content).content
         limit = max_chars if max_chars is not None else self.max_output_chars
         if len(content) <= limit:
             return content
         dropped = len(content) - limit
-        return content[:limit] + f"\n...[truncate {dropped} chars]"
+        kept = content[-limit:] if mode == "tail" else content[:limit]
+        return kept + f"\n...[truncate {dropped} chars]"
 
     async def call(
         self,
@@ -183,6 +215,15 @@ class ToolRegistry:
             return fail(
                 f"tool '{name}' timed out after {item.timeout_s}s: {detail}",
             )
+        except ToolFailure as exc:
+            return ToolResult(
+                content=self._truncate(
+                    exc.content, item.max_output_chars, item.truncate
+                ),
+                is_error=True,
+                details=exc.details,
+                duration_ms=elapsed_ms(),
+            )
         except ValueError as exc:
             logger.info("tool '%s' rejected the inputs: %s", name, exc)
             return fail(f"tool '{name}' rejected the inputs: {exc}")
@@ -204,15 +245,17 @@ class ToolRegistry:
             )
 
         return ToolResult(
-            content=self._truncate(content, item.max_output_chars),
+            content=self._truncate(content, item.max_output_chars, item.truncate),
             details=result,
             duration_ms=elapsed_ms(),
         )
 
 
 __all__ = [
+    "ResourceFn",
     "Tool",
     "ToolContext",
+    "ToolFailure",
     "ToolRegistry",
     "ToolResult",
     "tool",
