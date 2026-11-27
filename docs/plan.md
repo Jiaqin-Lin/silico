@@ -282,42 +282,42 @@ store/events.py  RunEvent（持久，审计）
 
 ### P0 规则与骨架（半天）
 
-- [ ] 写 `AGENTS.md`：一概念一文件、导出函数一行说明、不用布尔开关参数、状态用 tagged union
-- [ ] 建空目录与 `__init__.py`，只搬不移：先让 import 路径通
-- [ ] 加依赖规则测试：`tests/test_layers.py`，扫描 `app/` 的 import 并断言 §4
-- [ ] 验收：`pytest tests/test_layers.py` 绿
+- [x] 写 `AGENTS.md`：一概念一文件、导出函数一行说明、不用布尔开关参数、状态用 tagged union
+- [x] 建空目录与 `__init__.py`，只搬不移：先让 import 路径通
+- [x] 加依赖规则测试：`tests/test_layers.py`，扫描 `app/` 的 import 并断言 §4
+- [x] 验收：`pytest tests/test_layers.py` 绿
 
 ### P1 分层搬运（1–2 天，零行为变化）
 
-- [ ] `app/infra/llm/*` → `app/llm/*`，`LLM` 协议移到 `core/llm.py`，改名 `StreamFn`
-- [ ] `app/infra/{session,events}/*` → `app/store/*`，`Event` → `RunEvent`
-- [ ] `app/infra/tools/*` → `core/tools/`（`registry.py` + 四个工具文件）
-- [ ] `app/skills.py` → `app/agent/skills.py`
-- [ ] `app/config.py` → `app/settings.py`
-- [ ] 验收：现有 20 个测试文件全绿，无断言改动
+- [x] `app/infra/llm/*` → `app/llm/*`，`LLM` 协议移到 `core/llm.py`，改名 `StreamFn`
+- [x] `app/infra/{session,events}/*` → `app/store/*`，`Event` → `RunEvent`
+- [x] `app/infra/tools/*` → `core/tools/`（`registry.py` + 四个工具文件）
+- [x] `app/skills.py` → `app/agent/skills.py`
+- [x] `app/config.py` → `app/settings.py`
+- [x] 验收：现有 20 个测试文件全绿，无断言改动
 
 ### P2 事件分层（2 天）
 
-- [ ] 新增 `core/events.py::AgentEvent`（tagged union，pydantic）
-- [ ] `store/events.py::RunEvent` 保留现有 13 种类型，payload 不变
-- [ ] `agent/audit.py`：`AgentEvent → list[RunEvent]`，负责分配 entry id
-- [ ] `Agent` 不再 import 任何 store 模块；`EventBus` 从 `core` 移除
-- [ ] 验收：`Agent` 用一个假订阅者就能跑完一场 run（无数据库）；audit 有单测
+- [x] 新增 `core/events.py::AgentEvent`（tagged union，pydantic）
+- [x] `store/events.py::RunEvent` 保留现有 13 种类型，payload 不变
+- [x] `agent/audit.py`：`AgentEvent → list[RunEvent]`，负责分配 entry id
+- [x] `Agent` 不再 import 任何 store 模块；`EventBus` 从 `core` 移除
+- [x] 验收：`Agent` 用一个假订阅者就能跑完一场 run（无数据库）；audit 有单测
 
 ### P3 内核化（3 天，本计划的核心）
 
-- [ ] `core/agent_loop.py::run_agent_loop`：纯循环，接收 `AgentLoopConfig`（7 个钩子的子集）
-- [ ] `core/agent.py::Agent`：包装状态、订阅、abort、`prompt()`
-- [ ] `core/tool_execution.py`：`execute_tool_calls` / `execute_one` / `complete_tool_rounds`
-- [ ] `core/truncate.py`：`truncate_head` / `truncate_tail`（2000 行 / 50KB，不切半行）
-- [ ] `core/tools/`：补齐 `read` / `write` / `edit` / `bash`（pi 默认集），统一走截断与资源声明
+- [x] `core/agent_loop.py::run_agent_loop`：纯循环，接收 `AgentLoopConfig`（7 个钩子的子集）
+- [x] `core/agent.py::Agent`：包装状态、订阅、abort、`prompt()`
+- [x] `core/tool_execution.py`：`execute_tool_calls` / `execute_one` / `complete_tool_rounds`
+- [x] `core/truncate.py`：`truncate_head` / `truncate_tail`（2000 行 / 50KB，不切半行）
+- [x] `core/tools/`：补齐 `read` / `write` / `edit` / `bash`（pi 默认集），统一走截断与资源声明
 - [ ] `core/clock.py`、`core/ids.py`：可注入，`Agent` 与 `Entry` 构造都从参数拿
-- [ ] 删掉 `loop.py`（内容全部搬完）
+- [x] 删掉 `loop.py`（内容全部搬完）
 - [ ] 验收：6.3 的不变量 1–10 各有测试；`app/core` 依赖测试仍然绿
 
 ### P4 组合层（3 天）
 
-- [ ] `agent/session.py::AgentSession`：`say()`、`compact()`、`fork()`、`steer()`、`follow_up()`，
+- [x] `agent/session.py::AgentSession`：`say()`、`compact()`、`fork()`、`steer()`、`follow_up()`，
       内部只用 `Agent` + `store` + `queue`
 - [ ] `store/lease.py`：获取 / 续租 / 释放，`epoch` 写入每个 store 写操作
 - [ ] `store/input.py`：持久化的 `steer` / `follow_up` 队列，run 内轮询
@@ -339,7 +339,7 @@ store/events.py  RunEvent（持久，审计）
 - [ ] reaper：启动时扫 `run.status='running'` 且租约过期 → 标 `failed`、补 `run_failed` 事件、
       把半轮工具调用补成失败结果
 - [ ] 工具幂等：`unique (session_id, tool_call_id)`
-- [ ] 截断接到工具注册表：`Tool.truncate = "head" | "tail" | "none"`
+- [x] 截断接到工具注册表：`Tool.truncate = "head" | "tail" | "none"`
 - [ ] `RunEvent` 增加 `queue_update`（队列可见）
 - [ ] 工具结果失败时的 `details` 与模型可见文本一致性测试
 - [ ] `README`/`AGENTS.md` 补"如何新增一个工具 / 一个钩子"的例子
