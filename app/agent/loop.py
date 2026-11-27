@@ -35,7 +35,6 @@ from app.infra.session.types import Entry
 from app.infra.tools import ToolContext, ToolRegistry, ToolResult
 from app.skills import (
     LoadedSkills,
-    Skill,
     find_skill,
     format_skill_block,
     format_skills_for_prompt,

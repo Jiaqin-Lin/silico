@@ -12,7 +12,7 @@ import psycopg
 import pytest
 
 from app.infra.db import Database
-from tests.pg import TEST_DSN, postgres
+from tests.pg import TEST_DSN, postgres, reachable
 
 
 def test_transaction_commits_on_success() -> None:
@@ -68,6 +68,8 @@ def test_readonly_transaction_refuses_writes() -> None:
 
 def test_close_is_idempotent() -> None:
     async def scenario() -> None:
+        if not await reachable():
+            pytest.skip(f"no Postgres at {TEST_DSN}")
         database = await Database.open(TEST_DSN)
         await database.close()
         await database.close()

@@ -105,10 +105,15 @@ def load_skills(
             return
 
         for entry in entries:
-            if entry.name.startswith(".") or entry.name in ("node_modules", "README.md"):
+            if entry.name.startswith(".") or entry.name in (
+                "node_modules",
+                "README.md",
+            ):
                 continue
             if entry.is_dir():
                 scan(entry)
+            elif entry.suffix == ".md":
+                add_file(entry)
 
     for raw in paths:
         path = Path(raw)
@@ -126,13 +131,16 @@ def load_skills(
             )
             continue
         if path.is_file():
-            result.diagnostics.append(
-                SkillDiagnostic(
-                    type="warning",
-                    message="skill path must be a directory containing SKILL.md",
-                    path=path,
+            if path.suffix == ".md":
+                add_file(path)
+            else:
+                result.diagnostics.append(
+                    SkillDiagnostic(
+                        type="warning",
+                        message="skill path is not a markdown file",
+                        path=path,
+                    )
                 )
-            )
             continue
         if path.is_dir():
             scan(path)
