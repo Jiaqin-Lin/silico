@@ -6,7 +6,7 @@ from typing import Any
 
 import litellm
 
-from app.core.llm import DeltaHandler
+from app.core.llm import DeltaHandler, StreamRequest
 from app.core.messages import AssistantMessage, Message
 
 from .config import LLMConfig
@@ -28,6 +28,21 @@ class LLMClient:
     def model(self) -> str:
         """The model used when a profile does not name one."""
         return self._config.model
+
+    async def __call__(
+        self,
+        request: StreamRequest,
+        *,
+        on_delta: DeltaHandler | None = None,
+    ) -> AssistantMessage:
+        return await self.complete(
+            request.messages,
+            request.tools,
+            model=request.options.model,
+            temperature=request.options.temperature,
+            max_tokens=request.options.max_tokens,
+            on_delta=on_delta,
+        )
 
     async def complete(
         self,

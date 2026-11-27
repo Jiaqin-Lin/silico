@@ -4,7 +4,7 @@ import json
 import re
 from dataclasses import dataclass
 
-from app.core.llm import StreamFn
+from app.core.llm import StreamFn, StreamOptions, StreamRequest
 from app.core.messages import (
     AssistantMessage,
     CompactionSummaryMessage,
@@ -113,12 +113,14 @@ async def summarize(
         )
     parts.append(prompt)
 
-    reply = await llm.complete(
-        [
-            SystemMessage(content=_SYSTEM_PROMPT),
-            UserMessage(content="\n\n".join(parts)),
-        ],
-        model=model,
+    reply = await llm(
+        StreamRequest(
+            messages=[
+                SystemMessage(content=_SYSTEM_PROMPT),
+                UserMessage(content="\n\n".join(parts)),
+            ],
+            options=StreamOptions(model=model),
+        )
     )
 
     failure = _summary_failure(reply)

@@ -11,8 +11,8 @@ import asyncio
 
 import pytest
 
-from app.agent import CannotFork, Conversation, SessionBusy
-from app.agent.loop import AgentLoop
+from app.agent import CannotFork, SessionBusy
+from app.agent.session import AgentSession
 from app.core.messages import AssistantMessage, TextContent, ToolCallContent
 from app.store import EventBus, UnknownSession
 from tests.checks import assert_no_question_below_a_question
@@ -27,15 +27,15 @@ from tests.fakes import (
 
 def build(
     store: InMemorySessionStore, replies: list[AssistantMessage]
-) -> tuple[Conversation, FakeLLM]:
+) -> tuple[AgentSession, FakeLLM]:
     llm = FakeLLM(replies)
-    loop = AgentLoop(
-        llm=llm,
+    loop = AgentSession(
+        stream_fn=llm,
         tools=make_registry([]),
         events=EventBus(),
         store=store,
     )
-    return Conversation(loop=loop, store=store), llm
+    return loop, llm
 
 
 class BlockingLLM(FakeLLM):
@@ -49,10 +49,10 @@ class BlockingLLM(FakeLLM):
         self._started = started
         self._release = release
 
-    async def complete(self, messages, tools=None, **kwargs):  # type: ignore[no-untyped-def]
+    async def __call__(self, request, *, on_delta=None):  # type: ignore[no-untyped-def]
         self._started.set()
         await self._release.wait()
-        return await super().complete(messages, tools, **kwargs)
+        return await super().__call__(request, on_delta=on_delta)
 
 
 def test_a_second_turn_in_one_session_is_refused_while_it_runs() -> None:
@@ -65,13 +65,10 @@ def test_a_second_turn_in_one_session_is_refused_while_it_runs() -> None:
             started,
             release,
         )
-        conversation = Conversation(
-            loop=AgentLoop(
-                llm=llm,
-                tools=make_registry([]),
-                events=EventBus(),
-                store=store,
-            ),
+        conversation = AgentSession(
+            stream_fn=llm,
+            tools=make_registry([]),
+            events=EventBus(),
             store=store,
         )
         profile = make_profile(tools=())

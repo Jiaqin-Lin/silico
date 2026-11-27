@@ -4,7 +4,7 @@ from collections.abc import Collection
 from dataclasses import dataclass
 from pathlib import Path
 
-from app.agent import AgentLoop, Conversation
+from app.agent import AgentSession
 from app.core.llm import StreamFn
 from app.core.tools import ToolRegistry, read_tool
 from app.llm import LLMClient, LLMConfig
@@ -23,7 +23,7 @@ class Runtime:
     store: PostgresSessionStore
     events: EventBus
     sink: BatchedEventSink
-    conversation: Conversation
+    session: AgentSession
 
     async def close(self) -> None:
         await self.sink.close()
@@ -54,11 +54,11 @@ async def build_runtime(
         skip=event_skip,
     )
     sink.attach(events)
-    loop = AgentLoop(
-        llm=selected_llm,
+    session = AgentSession(
+        store=store,
+        stream_fn=selected_llm,
         tools=selected_tools,
         events=events,
-        store=store,
         skills_root=(
             Path(settings.skills_dir) if settings.skills_dir is not None else None
         ),
@@ -69,5 +69,5 @@ async def build_runtime(
         store=store,
         events=events,
         sink=sink,
-        conversation=Conversation(loop=loop, store=store),
+        session=session,
     )

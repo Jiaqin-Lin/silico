@@ -3,9 +3,8 @@ from typing import Any
 
 import pytest
 
-from app.agent.loop import AgentLoop
+from app.agent.session import AgentSession
 from app.core.messages import (
-    AssistantMessage,
     Delta,
     ModelError,
     TextContent,
@@ -46,8 +45,8 @@ def test_plain_answer_completes() -> None:
                 )
             ]
         )
-        loop = AgentLoop(
-            llm=llm,
+        loop = AgentSession(
+            stream_fn=llm,
             tools=make_registry([]),
             events=make_bus(events),
             store=store,
@@ -124,8 +123,8 @@ def test_streaming_answer_emits_deltas_between_start_and_end() -> None:
                 Delta(kind="text", text="i"),
             ],
         )
-        loop = AgentLoop(
-            llm=llm,
+        loop = AgentSession(
+            stream_fn=llm,
             tools=make_registry([]),
             events=make_bus(events),
             store=InMemorySessionStore(),
@@ -178,8 +177,8 @@ def test_tool_call_runs_and_feeds_result_back() -> None:
                 assistant(TextContent(text="done")),
             ]
         )
-        loop = AgentLoop(
-            llm=llm,
+        loop = AgentSession(
+            stream_fn=llm,
             tools=make_registry(recorder),
             events=make_bus(events),
             store=store,
@@ -242,8 +241,8 @@ def test_registered_but_unselected_tool_is_rejected() -> None:
                 assistant(TextContent(text="ok")),
             ]
         )
-        loop = AgentLoop(
-            llm=llm,
+        loop = AgentSession(
+            stream_fn=llm,
             tools=make_registry(recorder),
             events=make_bus([]),
             store=store,
@@ -273,8 +272,8 @@ def test_max_steps_stops_the_loop() -> None:
             stop_reason="tool_use",
         )
         llm = FakeLLM([reply, reply])
-        loop = AgentLoop(
-            llm=llm,
+        loop = AgentSession(
+            stream_fn=llm,
             tools=make_registry(recorder),
             events=make_bus([]),
             store=InMemorySessionStore(),
@@ -305,8 +304,8 @@ def test_model_error_fails_the_run() -> None:
                 )
             ]
         )
-        loop = AgentLoop(
-            llm=llm,
+        loop = AgentSession(
+            stream_fn=llm,
             tools=make_registry([]),
             events=make_bus(events),
             store=store,
@@ -345,8 +344,8 @@ def test_truncated_reply_does_not_execute_tool_calls() -> None:
                 assistant(TextContent(text="retried")),
             ]
         )
-        loop = AgentLoop(
-            llm=llm,
+        loop = AgentSession(
+            stream_fn=llm,
             tools=make_registry(recorder),
             events=make_bus(events),
             store=store,
@@ -391,8 +390,8 @@ def test_bad_tool_arguments_are_reported_without_running() -> None:
                 assistant(TextContent(text="ok")),
             ]
         )
-        loop = AgentLoop(
-            llm=llm,
+        loop = AgentSession(
+            stream_fn=llm,
             tools=make_registry(recorder),
             events=make_bus([]),
             store=store,
@@ -421,19 +420,14 @@ def test_cancellation_emits_terminal_event_and_propagates() -> None:
         class SlowLLM:
             model = "test-model"
 
-            async def complete(
-                self,
-                messages: list[Any],
-                tools: list[Any] | None = None,
-                **kwargs: Any,
-            ) -> AssistantMessage:
+            async def __call__(self, request: Any, *, on_delta: Any = None):
                 started.set()
                 await asyncio.sleep(10)
                 raise AssertionError("unreachable")
 
         store = InMemorySessionStore()
-        loop = AgentLoop(
-            llm=SlowLLM(),
+        loop = AgentSession(
+            stream_fn=SlowLLM(),
             tools=ToolRegistry(),
             events=make_bus(events),
             store=store,
@@ -479,13 +473,7 @@ def test_cancellation_keeps_the_part_of_the_answer_that_arrived() -> None:
         class HalfThenStuck:
             model = "test-model"
 
-            async def complete(
-                self,
-                messages: list[Any],
-                tools: list[Any] | None = None,
-                **kwargs: Any,
-            ) -> AssistantMessage:
-                on_delta = kwargs["on_delta"]
+            async def __call__(self, request: Any, *, on_delta: Any = None):
                 await on_delta(Delta(kind="thinking", text="I have a tool"))
                 await on_delta(Delta(kind="text", text="Let me check"))
                 await on_delta(Delta(kind="text", text=" the clock."))
@@ -494,8 +482,8 @@ def test_cancellation_keeps_the_part_of_the_answer_that_arrived() -> None:
                 raise AssertionError("unreachable")
 
         store = InMemorySessionStore()
-        loop = AgentLoop(
-            llm=HalfThenStuck(),
+        loop = AgentSession(
+            stream_fn=HalfThenStuck(),
             tools=ToolRegistry(),
             events=make_bus(events),
             store=store,
@@ -531,21 +519,15 @@ def test_the_turn_after_a_cancellation_hangs_off_the_partial_answer() -> None:
         class HalfThenStuck:
             model = "test-model"
 
-            async def complete(
-                self,
-                messages: list[Any],
-                tools: list[Any] | None = None,
-                **kwargs: Any,
-            ) -> AssistantMessage:
-                on_delta = kwargs["on_delta"]
+            async def __call__(self, request: Any, *, on_delta: Any = None):
                 await on_delta(Delta(kind="text", text="half an ans"))
                 started.set()
                 await asyncio.sleep(10)
                 raise AssertionError("unreachable")
 
         store = InMemorySessionStore()
-        interrupted = AgentLoop(
-            llm=HalfThenStuck(),
+        interrupted = AgentSession(
+            stream_fn=HalfThenStuck(),
             tools=ToolRegistry(),
             events=make_bus([]),
             store=store,
@@ -563,8 +545,8 @@ def test_the_turn_after_a_cancellation_hangs_off_the_partial_answer() -> None:
             await task
 
         llm = FakeLLM([assistant(TextContent(text="second answer"))])
-        await AgentLoop(
-            llm=llm,
+        await AgentSession(
+            stream_fn=llm,
             tools=ToolRegistry(),
             events=make_bus([]),
             store=store,
@@ -614,8 +596,8 @@ def test_failed_run_keeps_the_provider_detail() -> None:
                 )
             ]
         )
-        loop = AgentLoop(
-            llm=llm,
+        loop = AgentSession(
+            stream_fn=llm,
             tools=make_registry([]),
             events=make_bus(events),
             store=store,
@@ -659,8 +641,8 @@ def test_a_round_cut_off_during_a_tool_is_skipped_but_the_rest_is_kept() -> None
         )
 
         llm = FakeLLM([assistant(TextContent(text="ok"))])
-        await AgentLoop(
-            llm=llm,
+        await AgentSession(
+            stream_fn=llm,
             tools=make_registry([]),
             events=make_bus([]),
             store=store,
@@ -675,8 +657,8 @@ def test_a_round_cut_off_during_a_tool_is_skipped_but_the_rest_is_kept() -> None
         # The dangling round is in the middle of the path now. The turn after
         # next must still see the exchange that followed it.
         later = FakeLLM([assistant(TextContent(text="third answer"))])
-        await AgentLoop(
-            llm=later,
+        await AgentSession(
+            stream_fn=later,
             tools=make_registry([]),
             events=make_bus([]),
             store=store,
@@ -723,8 +705,8 @@ def test_a_partly_answered_tool_round_is_dropped_whole() -> None:
         await store.append("s1", [assistant(TextContent(text="after"))], ids=["a2"])
 
         llm = FakeLLM([assistant(TextContent(text="third"))])
-        await AgentLoop(
-            llm=llm,
+        await AgentSession(
+            stream_fn=llm,
             tools=make_registry([]),
             events=make_bus([]),
             store=store,
@@ -763,8 +745,8 @@ def test_a_store_failure_ends_the_trace_and_still_raises() -> None:
 
     async def scenario() -> None:
         events: list[RunEvent] = []
-        loop = AgentLoop(
-            llm=FakeLLM([assistant(TextContent(text="hello"))]),
+        loop = AgentSession(
+            stream_fn=FakeLLM([assistant(TextContent(text="hello"))]),
             tools=make_registry([]),
             events=make_bus(events),
             store=BrokenStore(),
@@ -789,8 +771,8 @@ def test_a_store_failure_ends_the_trace_and_still_raises() -> None:
 def test_a_later_run_updates_the_session_model() -> None:
     async def scenario() -> None:
         store = InMemorySessionStore()
-        loop = AgentLoop(
-            llm=FakeLLM(
+        loop = AgentSession(
+            stream_fn=FakeLLM(
                 [
                     assistant(TextContent(text="one")),
                     assistant(TextContent(text="two")),

@@ -4,7 +4,7 @@ from pathlib import Path
 import pytest
 from pydantic import ValidationError
 
-from app.agent import AgentLoop, Conversation
+from app.agent import AgentSession
 from app.agent.skills import UnknownSkill
 from app.core.messages import (
     SystemMessage,
@@ -22,8 +22,8 @@ def build(replies, tools=(read_tool,), skills_root: Path | None = None):
     store = InMemorySessionStore()
     events = []
     llm = FakeLLM(replies)
-    loop = AgentLoop(
-        llm=llm,
+    loop = AgentSession(
+        stream_fn=llm,
         tools=ToolRegistry(tools),
         events=make_bus(events),
         store=store,
@@ -202,7 +202,7 @@ def test_conversation_passes_an_explicit_skill_through(tmp_path: Path) -> None:
         loop, llm, store, _ = build(
             [assistant(TextContent(text="ok"))], skills_root=tmp_path
         )
-        conversation = Conversation(loop=loop, store=store)
+        conversation = loop
 
         await conversation.say(
             session_id="s1",

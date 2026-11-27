@@ -40,7 +40,7 @@ def test_a_runtime_answers_and_writes_both_records() -> None:
             tools=make_registry([]),
         )
         try:
-            result = await runtime.conversation.say(
+            result = await runtime.session.say(
                 session_id="boot1",
                 text="hello",
                 profile=make_profile(),

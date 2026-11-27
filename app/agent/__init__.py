@@ -1,21 +1,28 @@
+from .audit import Auditor
 from .compaction import (
     CompactionError,
     CompactionResult,
     NothingToCompact,
 )
-from .conversation import CannotFork, Conversation, NotRunning, SessionBusy
-from .interjections import Interjections
-from .loop import AgentLoop, RunResult, RunStopReason
 from .profile import AgentProfile
+from .queue import InputQueue
+from .session import (
+    AgentSession,
+    CannotFork,
+    NotRunning,
+    RunResult,
+    RunStopReason,
+    SessionBusy,
+)
 
 __all__ = [
-    "AgentLoop",
     "AgentProfile",
+    "AgentSession",
+    "Auditor",
     "CannotFork",
     "CompactionError",
     "CompactionResult",
-    "Conversation",
-    "Interjections",
+    "InputQueue",
     "NotRunning",
     "NothingToCompact",
     "RunResult",

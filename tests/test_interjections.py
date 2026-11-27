@@ -6,8 +6,8 @@ import asyncio
 
 import pytest
 
-from app.agent import Conversation, NotRunning
-from app.agent.loop import AgentLoop
+from app.agent import NotRunning
+from app.agent.session import AgentSession
 from app.core.messages import TextContent, ToolCallContent
 from app.store import EventBus, RunEvent
 from tests.fakes import (
@@ -24,14 +24,11 @@ def build(
     store: InMemorySessionStore,
     llm: GatedLLM,
     events: list[RunEvent] | None = None,
-) -> Conversation:
-    return Conversation(
-        loop=AgentLoop(
-            llm=llm,
-            tools=make_registry([]),
-            events=make_bus(events) if events is not None else EventBus(),
-            store=store,
-        ),
+) -> AgentSession:
+    return AgentSession(
+        stream_fn=llm,
+        tools=make_registry([]),
+        events=make_bus(events) if events is not None else EventBus(),
         store=store,
     )
 

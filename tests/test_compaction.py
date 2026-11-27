@@ -14,8 +14,7 @@ from app.agent.compaction import (
     prepare,
     summarize,
 )
-from app.agent.conversation import Conversation, SessionBusy
-from app.agent.loop import AgentLoop
+from app.agent.session import AgentSession, SessionBusy
 from app.core.messages import (
     AssistantMessage,
     CompactionSummaryMessage,
@@ -58,11 +57,11 @@ def loop_for(
     store: InMemorySessionStore,
     replies: list[AssistantMessage],
     events: list[RunEvent] | None = None,
-) -> tuple[AgentLoop, FakeLLM]:
+) -> tuple[AgentSession, FakeLLM]:
     llm = FakeLLM(replies)
     return (
-        AgentLoop(
-            llm=llm,
+        AgentSession(
+            stream_fn=llm,
             tools=make_registry([]),
             events=make_bus(events if events is not None else []),
             store=store,
@@ -277,13 +276,10 @@ def test_compaction_waits_for_the_running_turn() -> None:
             started,
             release,
         )
-        conversation = Conversation(
-            loop=AgentLoop(
-                llm=llm,
-                tools=make_registry([]),
-                events=make_bus([]),
-                store=store,
-            ),
+        conversation = AgentSession(
+            stream_fn=llm,
+            tools=make_registry([]),
+            events=make_bus([]),
             store=store,
         )
         profile = make_profile(tools=(), keep_recent_tokens=250)
@@ -348,13 +344,10 @@ def test_the_next_run_sends_the_summary_instead_of_the_old_turns() -> None:
                 assistant(TextContent(text="answered from the summary")),
             ]
         )
-        conversation = Conversation(
-            loop=AgentLoop(
-                llm=llm,
-                tools=make_registry([]),
-                events=make_bus([]),
-                store=store,
-            ),
+        conversation = AgentSession(
+            stream_fn=llm,
+            tools=make_registry([]),
+            events=make_bus([]),
             store=store,
         )
         profile = make_profile(tools=(), keep_recent_tokens=250)
@@ -390,8 +383,8 @@ def test_going_over_the_threshold_compacts_before_the_request() -> None:
                 assistant(TextContent(text="done")),
             ]
         )
-        loop = AgentLoop(
-            llm=llm,
+        loop = AgentSession(
+            stream_fn=llm,
             tools=make_registry([]),
             events=make_bus(events),
             store=store,
@@ -440,8 +433,8 @@ def test_the_reserve_moves_the_threshold() -> None:
                     assistant(TextContent(text="done")),
                 ]
             )
-            loop = AgentLoop(
-                llm=llm,
+            loop = AgentSession(
+                stream_fn=llm,
                 tools=make_registry([]),
                 events=make_bus([]),
                 store=store,
@@ -481,8 +474,8 @@ def test_an_overflow_error_is_compacted_and_retried_once() -> None:
                 assistant(TextContent(text="recovered")),
             ]
         )
-        loop = AgentLoop(
-            llm=llm,
+        loop = AgentSession(
+            stream_fn=llm,
             tools=make_registry([]),
             events=make_bus(events),
             store=store,
@@ -540,8 +533,8 @@ def test_a_second_overflow_is_reported() -> None:
                 ),
             ]
         )
-        loop = AgentLoop(
-            llm=llm,
+        loop = AgentSession(
+            stream_fn=llm,
             tools=make_registry([]),
             events=make_bus(events),
             store=store,

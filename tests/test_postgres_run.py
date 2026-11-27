@@ -9,8 +9,7 @@ from __future__ import annotations
 import asyncio
 from typing import Any
 
-from app.agent import Conversation
-from app.agent.loop import AgentLoop
+from app.agent.session import AgentSession
 from app.core.messages import TextContent, ThinkingContent, ToolCallContent
 from app.store import BatchedEventSink, EventBus, RunEvent
 from app.store import events_postgres as mapper
@@ -51,8 +50,8 @@ def test_a_run_lands_in_the_transcript_and_the_trace() -> None:
                     ),
                 ]
             )
-            loop = AgentLoop(
-                llm=llm,
+            loop = AgentSession(
+                stream_fn=llm,
                 tools=make_registry(recorder),
                 events=bus,
                 store=store,
@@ -119,8 +118,8 @@ def test_the_next_run_reads_the_tree_back() -> None:
             bus = EventBus()
 
             first = FakeLLM([assistant(TextContent(text="first answer"))])
-            await AgentLoop(
-                llm=first,
+            await AgentSession(
+                stream_fn=first,
                 tools=make_registry([]),
                 events=bus,
                 store=store,
@@ -131,8 +130,8 @@ def test_the_next_run_reads_the_tree_back() -> None:
             )
 
             second = FakeLLM([assistant(TextContent(text="second answer"))])
-            await AgentLoop(
-                llm=second,
+            await AgentSession(
+                stream_fn=second,
                 tools=make_registry([]),
                 events=bus,
                 store=store,
@@ -167,19 +166,16 @@ def test_a_fork_below_an_answer_writes_a_second_path() -> None:
                 PostgresEventStore(database), batch_size=8, flush_interval_s=30
             )
             sink.attach(bus)
-            conversation = Conversation(
-                loop=AgentLoop(
-                    llm=FakeLLM(
-                        [
-                            assistant(TextContent(text="the answer")),
-                            assistant(TextContent(text="the follow-up")),
-                            assistant(TextContent(text="the other question")),
-                        ]
-                    ),
-                    tools=make_registry([]),
-                    events=bus,
-                    store=store,
+            conversation = AgentSession(
+                stream_fn=FakeLLM(
+                    [
+                        assistant(TextContent(text="the answer")),
+                        assistant(TextContent(text="the follow-up")),
+                        assistant(TextContent(text="the other question")),
+                    ]
                 ),
+                tools=make_registry([]),
+                events=bus,
                 store=store,
             )
             profile = make_profile(tools=())

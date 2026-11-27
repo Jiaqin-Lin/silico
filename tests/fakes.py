@@ -153,13 +153,22 @@ class FakeLLM:
         self._replies = list(replies)
         self.requests: list[dict[str, Any]] = []
 
-    async def complete(
+    async def __call__(
         self,
-        messages: list[Any],
-        tools: list[dict[str, Any]] | None = None,
-        **kwargs: Any,
+        request: Any,
+        *,
+        on_delta: Any = None,
     ) -> AssistantMessage:
-        self.requests.append({"messages": list(messages), "tools": tools, **kwargs})
+        self.requests.append(
+            {
+                "messages": list(request.messages),
+                "tools": None if request.tools is None else list(request.tools),
+                "model": request.options.model,
+                "temperature": request.options.temperature,
+                "max_tokens": request.options.max_tokens,
+                "on_delta": on_delta,
+            }
+        )
         if not self._replies:
             raise AssertionError("FakeLLM ran out of replies")
         return self._replies.pop(0)
@@ -172,13 +181,12 @@ class StreamingFakeLLM(FakeLLM):
         super().__init__(replies)
         self._deltas = deltas
 
-    async def complete(self, messages, tools=None, **kwargs):  # type: ignore[no-untyped-def]
-        on_delta = kwargs.get("on_delta")
+    async def __call__(self, request, *, on_delta=None):  # type: ignore[no-untyped-def]
         for delta in self._deltas:
             result = on_delta(delta)
             if asyncio.iscoroutine(result):
                 await result
-        return await super().complete(messages, tools, **kwargs)
+        return await super().__call__(request)
 
 
 class GatedLLM(FakeLLM):
@@ -195,12 +203,12 @@ class GatedLLM(FakeLLM):
         self._release = release
         self._gated = False
 
-    async def complete(self, messages, tools=None, **kwargs):  # type: ignore[no-untyped-def]
+    async def __call__(self, request, *, on_delta=None):  # type: ignore[no-untyped-def]
         if not self._gated:
             self._gated = True
             self.started.set()
             await self._release.wait()
-        return await super().complete(messages, tools, **kwargs)
+        return await super().__call__(request, on_delta=on_delta)
 
 
 def assistant(

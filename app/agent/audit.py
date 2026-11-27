@@ -1,8 +1,9 @@
 """Translate the agent's in-memory stream into durable run events.
 
-The audit layer is the only place that assigns entry ids. A message is appended
-to the session when its `message_end` arrives, and the id used for that append
-is the id in the audit event. The kernel never sees `RunEvent` or the store.
+The audit layer is the only place that assigns entry ids. Assistant messages
+are held back until the turn ends: a recovery turn can then drop the failed
+answer instead of writing it to the transcript. The kernel never sees
+`RunEvent` or the store.
 """
 
 from __future__ import annotations
@@ -20,7 +21,7 @@ from app.core.events import (
     TurnStart,
 )
 from app.core.ids import new_id
-from app.core.messages import Message, ToolResultMessage, Usage
+from app.core.messages import AssistantMessage, Message, ToolResultMessage, Usage
 from app.store.bus import EventBus, RunEvents
 from app.store.events import CompactionReason
 from app.store.session import SessionStore
@@ -34,11 +35,16 @@ class Auditor:
         self._session_id = ""
         self._step = 0
         self._message_id: str | None = None
+        self._pending: tuple[Message, str] | None = None
         self._tool_ends: dict[str, ToolExecutionEnd] = {}
 
     @property
     def run_id(self) -> str:
         return self._require_run().run_id
+
+    @property
+    def step(self) -> int:
+        return self._step
 
     async def start_run(
         self,
@@ -65,6 +71,7 @@ class Auditor:
             await self._require_run().emit("turn_start", step=self._step)
             return
         if isinstance(event, TurnEnd):
+            await self.flush()
             await self._require_run().emit(
                 "turn_end",
                 step=self._step,
@@ -107,8 +114,21 @@ class Auditor:
             self._tool_ends[event.tool_call_id] = event
             return
 
+    async def flush(self) -> None:
+        """Write the assistant message held back for the current turn."""
+        if self._pending is None:
+            return
+        message, entry_id = self._pending
+        self._pending = None
+        await self._store.append(self._session_id, [message], ids=[entry_id])
+
+    def discard_pending(self) -> None:
+        """Drop the held-back assistant message; a recovery turn replaces it."""
+        self._pending = None
+
     async def announce_message_end(self, message: Message) -> None:
         """Emit a message_end without storing the message."""
+        self.discard_pending()
         await self._emit_message_end(message)
 
     async def finish_run(
@@ -120,6 +140,7 @@ class Auditor:
         usage: Usage,
         duration_ms: float,
     ) -> None:
+        await self.flush()
         await self._require_run().emit(
             "run_finished",
             stop_reason=stop_reason,
@@ -137,6 +158,7 @@ class Auditor:
         steps: int,
         duration_ms: float,
     ) -> None:
+        await self.flush()
         await self._require_run().emit(
             "run_failed",
             error_message=error_message,
@@ -153,6 +175,7 @@ class Auditor:
         usage: Usage,
         duration_ms: float,
     ) -> None:
+        await self.flush()
         await self._require_run().emit(
             "run_cancelled",
             stop_reason="aborted",
@@ -189,8 +212,9 @@ class Auditor:
 
     async def _finish_message(self, message: Message) -> None:
         entry_id = self._message_id or new_id()
-        await self._store.append(self._session_id, [message], ids=[entry_id])
         if isinstance(message, ToolResultMessage):
+            await self.flush()
+            await self._store.append(self._session_id, [message], ids=[entry_id])
             end = self._tool_ends.pop(message.tool_call_id, None)
             if end is not None:
                 await self._require_run().emit(
@@ -204,6 +228,11 @@ class Auditor:
                     duration_ms=end.duration_ms,
                 )
             return
+        if isinstance(message, AssistantMessage):
+            self._pending = (message, entry_id)
+            await self._emit_message_end(message, message_id=entry_id)
+            return
+        await self._store.append(self._session_id, [message], ids=[entry_id])
         await self._emit_message_end(message, message_id=entry_id)
 
     async def _emit_message_end(
