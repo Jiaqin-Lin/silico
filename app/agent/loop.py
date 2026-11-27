@@ -9,6 +9,15 @@ from dataclasses import dataclass
 from pathlib import Path
 from typing import Any, Literal
 
+from app.core.events import (
+    MessageEnd,
+    MessageStart,
+    MessageUpdate,
+    ToolExecutionEnd,
+    ToolExecutionStart,
+    TurnEnd,
+    TurnStart,
+)
 from app.core.ids import new_id
 from app.core.llm import StreamFn
 from app.core.messages import (
@@ -28,11 +37,12 @@ from app.core.messages import (
 )
 from app.core.tools import ToolContext, ToolRegistry, ToolResult
 from app.llm.estimate import context_tokens, estimate_messages_tokens
-from app.store.bus import EventBus, RunEvents
+from app.store.bus import EventBus
 from app.store.events import CompactionReason
 from app.store.projection import project
 from app.store.session import Entry, SessionStore
 
+from .audit import Auditor
 from .compaction import (
     CompactionError,
     CompactionResult,
@@ -57,8 +67,7 @@ logger = logging.getLogger(__name__)
 
 
 class _InFlight:
-    def __init__(self, *, entry_id: str, step: int) -> None:
-        self.entry_id = entry_id
+    def __init__(self, *, step: int) -> None:
         self.step = step
         self._text: list[str] = []
         self._thinking: list[str] = []
@@ -69,15 +78,28 @@ class _InFlight:
         else:
             self._thinking.append(delta.text)
 
+    def partial(self, model: str) -> AssistantMessage:
+        return AssistantMessage(
+            content=_blocks(self._thinking, self._text),
+            model=model,
+            stop_reason="stop",
+        )
+
     def message(self, model: str) -> AssistantMessage:
-        content: list[AssistantContent] = []
-        thinking = "".join(self._thinking)
-        if thinking:
-            content.append(ThinkingContent(thinking=thinking))
-        text = "".join(self._text)
-        if text:
-            content.append(TextContent(text=text))
-        return AssistantMessage(content=content, model=model, stop_reason="aborted")
+        return AssistantMessage(
+            content=_blocks(self._thinking, self._text),
+            model=model,
+            stop_reason="aborted",
+        )
+
+
+def _blocks(thinking: list[str], text: list[str]) -> list[AssistantContent]:
+    content: list[AssistantContent] = []
+    if thinking:
+        content.append(ThinkingContent(thinking="".join(thinking)))
+    if text:
+        content.append(TextContent(text="".join(text)))
+    return content
 
 
 @dataclass(slots=True)
@@ -123,9 +145,7 @@ class AgentLoop:
         tool_context = ToolContext(session_id=session_id)
 
         if profile.skills and self._skills_root is None:
-            raise ValueError(
-                "profile declares skills but SKILLS_DIR is not set"
-            )
+            raise ValueError("profile declares skills but SKILLS_DIR is not set")
 
         loaded = (
             await asyncio.to_thread(
@@ -135,9 +155,7 @@ class AgentLoop:
             else LoadedSkills()
         )
         for diagnostic in loaded.diagnostics:
-            logger.warning(
-                "skill %s: %s", diagnostic.path, diagnostic.message
-            )
+            logger.warning("skill %s: %s", diagnostic.path, diagnostic.message)
 
         if skill is not None:
             user_input = format_skill_block(
@@ -167,14 +185,14 @@ class AgentLoop:
             await self._store.set_model(session_id, model)
         path = await self._store.path(session_id)
 
-        events = self._events.start_run(session_id)
+        auditor = Auditor(store=self._store, bus=self._events)
 
         user_message = UserMessage(content=user_input)
         messages = [*_context(path, system_prompt), user_message]
         new_messages: list[Message] = [user_message]
 
-        await events.emit(
-            "run_started",
+        await auditor.start_run(
+            session_id,
             agent=profile.name,
             input=user_input,
             request={
@@ -204,7 +222,7 @@ class AgentLoop:
             return RunResult(
                 agent=profile.name,
                 session_id=session_id,
-                run_id=events.run_id,
+                run_id=auditor.run_id,
                 output=output,
                 steps=steps,
                 usage=usage,
@@ -215,11 +233,11 @@ class AgentLoop:
             )
 
         try:
-            await self._say(session_id, events, step=0, message=user_message)
+            await self._say(auditor, message=user_message)
 
             while steps < profile.max_steps:
                 steps += 1
-                await events.emit("turn_start", step=steps)
+                await auditor.handle(TurnStart())
 
                 reason: CompactionReason | None = None
                 if recovery_error is not None:
@@ -235,15 +253,14 @@ class AgentLoop:
                         await self.compact(
                             session_id=session_id,
                             profile=profile,
-                            events=events,
+                            auditor=auditor,
                             step=steps,
                             reason=reason,
                             will_retry=reason == "overflow",
                         )
                     except CompactionError:
                         if recovery_error is not None:
-                            await events.emit(
-                                "run_failed",
+                            await auditor.fail_run(
                                 error_message=recovery_error,
                                 error=None,
                                 steps=steps,
@@ -261,44 +278,32 @@ class AgentLoop:
                     pending = inbox.next_steering()
 
                 if pending is not None:
-                    await self._say(session_id, events, step=steps, message=pending)
+                    await self._say(auditor, message=pending)
                     messages.append(pending)
                     new_messages.append(pending)
                     pending = None
 
-                reply_id = new_id()
-                in_flight = _InFlight(entry_id=reply_id, step=steps)
-                await self._emit_message(
-                    events,
-                    "message_start",
-                    step=steps,
-                    message_id=reply_id,
-                    message=AssistantMessage(model=model),
+                in_flight = _InFlight(step=steps)
+                await auditor.handle(
+                    MessageStart(message=AssistantMessage(model=model))
                 )
 
                 reply = await self._ask(
-                    events=events,
-                    step=steps,
-                    message_id=reply_id,
+                    auditor=auditor,
                     in_flight=in_flight,
                     messages=messages,
                     tool_specs=tool_specs,
                     profile=profile,
+                    model=model,
                 )
                 usage = usage + reply.usage
 
                 if not recovered and needs_recovery(reply, profile.max_tokens):
                     recovered = True
                     in_flight = None
-                    await self._emit_message(
-                        events,
-                        "message_end",
-                        step=steps,
-                        message_id=reply_id,
-                        message=reply,
-                    )
-                    await events.emit(
-                        "turn_end", step=steps, stop_reason=reply.stop_reason
+                    await auditor.announce_message_end(reply)
+                    await auditor.handle(
+                        TurnEnd(message=reply, tool_results=[])
                     )
                     recovery_error = (
                         reply.error_message
@@ -309,23 +314,15 @@ class AgentLoop:
                 output = reply.text
                 messages.append(reply)
                 new_messages.append(reply)
-                await self._store.append(session_id, [reply], ids=[reply_id])
-                await self._emit_message(
-                    events,
-                    "message_end",
-                    step=steps,
-                    message_id=reply_id,
-                    message=reply,
-                )
+                await auditor.handle(MessageEnd(message=reply))
                 in_flight = None
 
                 if reply.stop_reason == "error":
                     error_message = reply.error_message or "model request failed"
-                    await events.emit(
-                        "turn_end", step=steps, stop_reason=reply.stop_reason
+                    await auditor.handle(
+                        TurnEnd(message=reply, tool_results=[])
                     )
-                    await events.emit(
-                        "run_failed",
+                    await auditor.fail_run(
                         error_message=error_message,
                         error=(
                             reply.error.model_dump(mode="json")
@@ -339,28 +336,25 @@ class AgentLoop:
 
                 tool_calls = reply.tool_calls
                 if not tool_calls:
-                    await events.emit(
-                        "turn_end", step=steps, stop_reason=reply.stop_reason
+                    await auditor.handle(
+                        TurnEnd(message=reply, tool_results=[])
                     )
                     pending = inbox.next_steering()
                     if pending is None:
                         pending = inbox.next_follow_up()
                     if pending is not None:
                         continue
-                    await events.emit(
-                        "run_finished",
+                    await auditor.finish_run(
                         stop_reason="completed",
                         output=output,
                         steps=steps,
-                        usage=usage.model_dump(mode="json"),
+                        usage=usage,
                         duration_ms=elapsed_ms(),
                     )
                     return result("completed")
 
                 tool_results = await self._run_tool_calls(
-                    session_id=session_id,
-                    events=events,
-                    step=steps,
+                    auditor=auditor,
                     reply=reply,
                     tool_context=tool_context,
                     available=available,
@@ -368,41 +362,36 @@ class AgentLoop:
                 )
                 messages.extend(tool_results)
                 new_messages.extend(tool_results)
-                await events.emit(
-                    "turn_end", step=steps, stop_reason=reply.stop_reason
+                await auditor.handle(
+                    TurnEnd(message=reply, tool_results=tool_results)
                 )
 
-            await events.emit(
-                "run_finished",
+            await auditor.finish_run(
                 stop_reason="max_steps",
                 output=output,
                 steps=steps,
-                usage=usage.model_dump(mode="json"),
+                usage=usage,
                 duration_ms=elapsed_ms(),
             )
             return result("max_steps")
         except asyncio.CancelledError:
             if in_flight is not None:
                 kept = await self._keep_in_flight(
-                    session_id=session_id,
-                    events=events,
+                    auditor=auditor,
                     in_flight=in_flight,
                     model=model,
                 )
                 output = kept or output
-            await events.emit(
-                "run_cancelled",
-                stop_reason="aborted",
+            await auditor.cancel_run(
                 output=output,
                 steps=steps,
-                usage=usage.model_dump(mode="json"),
+                usage=usage,
                 duration_ms=elapsed_ms(),
             )
             raise
         except Exception as exc:
             with contextlib.suppress(Exception):
-                await events.emit(
-                    "run_failed",
+                await auditor.fail_run(
                     error_message=f"{type(exc).__name__}: {str(exc) or repr(exc)}",
                     error=None,
                     steps=steps,
@@ -416,7 +405,7 @@ class AgentLoop:
         session_id: str,
         profile: AgentProfile,
         instructions: str | None = None,
-        events: RunEvents | None = None,
+        auditor: Auditor | None = None,
         step: int = 0,
         reason: CompactionReason = "manual",
         will_retry: bool = False,
@@ -428,8 +417,8 @@ class AgentLoop:
         if preparation is None:
             raise NothingToCompact("nothing to compact in this session")
 
-        if events is not None:
-            await events.emit("compaction_start", step=step, reason=reason)
+        if auditor is not None:
+            await auditor.compaction_start(step=step, reason=reason)
 
         try:
             summary = await summarize(
@@ -452,9 +441,8 @@ class AgentLoop:
             )
         except Exception as exc:
             error = CompactionError(str(exc))
-            if events is not None:
-                await events.emit(
-                    "compaction_end",
+            if auditor is not None:
+                await auditor.compaction_end(
                     step=step,
                     reason=reason,
                     tokens_before=preparation.tokens_before,
@@ -466,9 +454,8 @@ class AgentLoop:
         tokens_after = estimate_messages_tokens(
             project(await self._store.path(session_id))
         )
-        if events is not None:
-            await events.emit(
-                "compaction_end",
+        if auditor is not None:
+            await auditor.compaction_end(
                 step=step,
                 reason=reason,
                 tokens_before=preparation.tokens_before,
@@ -485,41 +472,28 @@ class AgentLoop:
     async def _keep_in_flight(
         self,
         *,
-        session_id: str,
-        events: RunEvents,
+        auditor: Auditor,
         in_flight: _InFlight,
         model: str,
     ) -> str:
         message = in_flight.message(model)
-        await self._store.append(session_id, [message], ids=[in_flight.entry_id])
-        await self._emit_message(
-            events,
-            "message_end",
-            step=in_flight.step,
-            message_id=in_flight.entry_id,
-            message=message,
-        )
+        await auditor.handle(MessageEnd(message=message))
         return message.text
 
     async def _ask(
         self,
         *,
-        events: RunEvents,
-        step: int,
-        message_id: str,
+        auditor: Auditor,
         in_flight: _InFlight,
         messages: list[Message],
         tool_specs: list[dict[str, Any]],
         profile: AgentProfile,
+        model: str,
     ) -> AssistantMessage:
         async def on_delta(delta: Delta) -> None:
             in_flight.add(delta)
-            await events.emit(
-                "message_delta",
-                step=step,
-                message_id=message_id,
-                kind=delta.kind,
-                delta=delta.text,
+            await auditor.handle(
+                MessageUpdate(message=in_flight.partial(model), delta=delta)
             )
 
         return await self._llm.complete(
@@ -534,9 +508,7 @@ class AgentLoop:
     async def _run_tool_calls(
         self,
         *,
-        session_id: str,
-        events: RunEvents,
-        step: int,
+        auditor: Auditor,
         reply: AssistantMessage,
         tool_context: ToolContext,
         available: set[str],
@@ -545,12 +517,12 @@ class AgentLoop:
         results: list[ToolResultMessage] = []
 
         for call in reply.tool_calls:
-            await events.emit(
-                "tool_started",
-                step=step,
-                tool_call_id=call.id,
-                tool_name=call.name,
-                arguments=call.arguments,
+            await auditor.handle(
+                ToolExecutionStart(
+                    tool_call_id=call.id,
+                    tool_name=call.name,
+                    arguments=call.arguments,
+                )
             )
 
             result = await self._execute(
@@ -570,18 +542,18 @@ class AgentLoop:
             )
             results.append(message)
 
-            entry_id = new_id()
-            await self._store.append(session_id, [message], ids=[entry_id])
-            await events.emit(
-                "tool_finished",
-                step=step,
-                tool_call_id=call.id,
-                tool_name=call.name,
-                message_id=entry_id,
-                is_error=result.is_error,
-                content=result.content,
-                duration_ms=result.duration_ms,
+            await auditor.handle(
+                ToolExecutionEnd(
+                    tool_call_id=call.id,
+                    tool_name=call.name,
+                    content=result.content,
+                    details=result.details,
+                    is_error=result.is_error,
+                    duration_ms=result.duration_ms,
+                )
             )
+            await auditor.handle(MessageStart(message=message))
+            await auditor.handle(MessageEnd(message=message))
 
         return results
 
@@ -616,38 +588,9 @@ class AgentLoop:
             available=available,
         )
 
-    async def _emit_message(
-        self,
-        events: RunEvents,
-        event_type: Literal["message_start", "message_end"],
-        *,
-        step: int,
-        message_id: str,
-        message: Message,
-    ) -> None:
-        await events.emit(
-            event_type,
-            step=step,
-            message_id=message_id,
-            message=message.model_dump(mode="json"),
-        )
-
-    async def _say(
-        self,
-        session_id: str,
-        events: RunEvents,
-        *,
-        step: int,
-        message: Message,
-    ) -> None:
-        entry_id = new_id()
-        await self._emit_message(
-            events, "message_start", step=step, message_id=entry_id, message=message
-        )
-        await self._store.append(session_id, [message], ids=[entry_id])
-        await self._emit_message(
-            events, "message_end", step=step, message_id=entry_id, message=message
-        )
+    async def _say(self, auditor: Auditor, *, message: Message) -> None:
+        await auditor.handle(MessageStart(message=message))
+        await auditor.handle(MessageEnd(message=message))
 
 
 def _context(path: list[Entry], system_prompt: str) -> list[Message]:
