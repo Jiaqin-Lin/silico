@@ -52,7 +52,7 @@ def test_complete_sends_the_expected_request(monkeypatch: Any) -> None:
                     "function": {"name": "echo", "description": "", "parameters": {}},
                 }
             ],
-            model="profile-model",
+            model="configured-model",
             temperature=0.5,
             max_tokens=100,
         )
@@ -63,7 +63,7 @@ def test_complete_sends_the_expected_request(monkeypatch: Any) -> None:
 
     asyncio.run(scenario())
 
-    assert captured["model"] == "profile-model"
+    assert captured["model"] == "configured-model"
     assert captured["api_key"] == "key"
     assert captured["base_url"] == "https://example.invalid"
     assert captured["temperature"] == 0.5

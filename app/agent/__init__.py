@@ -4,7 +4,7 @@ from .compaction import (
     CompactionResult,
     NothingToCompact,
 )
-from .profile import AgentProfile
+from .config import AgentConfig
 from .queue import InputQueue
 from .session import (
     AgentSession,
@@ -16,7 +16,7 @@ from .session import (
 )
 
 __all__ = [
-    "AgentProfile",
+    "AgentConfig",
     "AgentSession",
     "Auditor",
     "CannotFork",

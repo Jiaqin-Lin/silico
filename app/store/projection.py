@@ -6,6 +6,7 @@ from .session import Entry
 
 
 def project_entries(entries: list[Entry]) -> list[Entry]:
+    """Fold the newest summary over the entries it replaced, keeping the rest."""
     for summary_at in range(len(entries) - 1, -1, -1):
         summary = entries[summary_at].message
         if isinstance(summary, CompactionSummaryMessage):
@@ -29,4 +30,5 @@ def project_entries(entries: list[Entry]) -> list[Entry]:
 
 
 def project(entries: list[Entry]) -> list[Message]:
+    """The messages a model sees for this path, after compaction."""
     return [entry.message for entry in project_entries(entries)]

@@ -4,7 +4,6 @@ from pathlib import Path
 import pytest
 from pydantic import ValidationError
 
-from app.agent import AgentSession
 from app.agent.skills import UnknownSkill
 from app.core.messages import (
     SystemMessage,
@@ -14,7 +13,14 @@ from app.core.messages import (
     UserMessage,
 )
 from app.core.tools import ToolRegistry, read_tool
-from tests.fakes import FakeLLM, InMemorySessionStore, assistant, make_bus, make_profile
+from tests.fakes import (
+    FakeLLM,
+    InMemorySessionStore,
+    assistant,
+    make_bus,
+    make_config,
+    session_over,
+)
 from tests.test_skills import write_skill
 
 
@@ -22,11 +28,11 @@ def build(replies, tools=(read_tool,), skills_root: Path | None = None):
     store = InMemorySessionStore()
     events = []
     llm = FakeLLM(replies)
-    loop = AgentSession(
+    loop = session_over(
+        store,
         stream_fn=llm,
         tools=ToolRegistry(tools),
         events=make_bus(events),
-        store=store,
         skills_root=skills_root,
     )
     return loop, llm, store, events
@@ -43,10 +49,10 @@ def test_a_visible_skill_adds_read_and_the_catalog(tmp_path: Path) -> None:
             [assistant(TextContent(text="ok"))], skills_root=tmp_path
         )
 
-        await loop.run(
+        await loop.say(
             session_id="s1",
-            user_input="hi",
-            profile=make_profile(tools=(), skills=["pdf-tools"]),
+            text="hi",
+            config=make_config(tools=(), skills=["pdf-tools"]),
         )
 
         request = llm.requests[0]
@@ -63,7 +69,7 @@ def test_a_visible_skill_adds_read_and_the_catalog(tmp_path: Path) -> None:
     asyncio.run(scenario())
 
 
-def test_profile_skill_paths_resolve_against_the_skills_root(
+def test_config_skill_paths_resolve_against_the_skills_root(
     tmp_path: Path,
 ) -> None:
     async def scenario() -> None:
@@ -77,10 +83,10 @@ def test_profile_skill_paths_resolve_against_the_skills_root(
             [assistant(TextContent(text="ok"))], skills_root=tmp_path
         )
 
-        await loop.run(
+        await loop.say(
             session_id="s1",
-            user_input="review this",
-            profile=make_profile(tools=(), skills=["coding/code-review"]),
+            text="review this",
+            config=make_config(tools=(), skills=["coding/code-review"]),
         )
 
         system = llm.requests[0]["messages"][0]
@@ -113,10 +119,10 @@ def test_the_model_can_load_a_skill_with_read(tmp_path: Path) -> None:
             skills_root=tmp_path,
         )
 
-        result = await loop.run(
+        result = await loop.say(
             session_id="s1",
-            user_input="extract the pdf",
-            profile=make_profile(tools=(), skills=["pdf-tools"]),
+            text="extract the pdf",
+            config=make_config(tools=(), skills=["pdf-tools"]),
         )
 
         assert result.stop_reason == "completed"
@@ -145,10 +151,10 @@ def test_a_disabled_skill_is_hidden_but_can_be_invoked(tmp_path: Path) -> None:
             [assistant(TextContent(text="ok"))], skills_root=tmp_path
         )
 
-        await loop.run(
+        await loop.say(
             session_id="s1",
-            user_input="do the thing",
-            profile=make_profile(tools=(), skills=["hidden"]),
+            text="do the thing",
+            config=make_config(tools=(), skills=["hidden"]),
             skill="hidden",
         )
 
@@ -179,10 +185,10 @@ def test_an_unknown_explicit_skill_is_refused(tmp_path: Path) -> None:
         )
 
         with pytest.raises(UnknownSkill, match="unknown skill 'missing'"):
-            await loop.run(
+            await loop.say(
                 session_id="s1",
-                user_input="hi",
-                profile=make_profile(tools=(), skills=["known"]),
+                text="hi",
+                config=make_config(tools=(), skills=["known"]),
                 skill="missing",
             )
 
@@ -207,7 +213,7 @@ def test_conversation_passes_an_explicit_skill_through(tmp_path: Path) -> None:
         await conversation.say(
             session_id="s1",
             text="go",
-            profile=make_profile(tools=(), skills=["known"]),
+            config=make_config(tools=(), skills=["known"]),
             skill="known",
         )
 
@@ -220,9 +226,9 @@ def test_conversation_passes_an_explicit_skill_through(tmp_path: Path) -> None:
 
 
 @pytest.mark.parametrize("path", ["/tmp/skill", "../skill", "~/skill", "@skill"])
-def test_profile_skill_paths_must_be_relative(path: str) -> None:
+def test_config_skill_paths_must_be_relative(path: str) -> None:
     with pytest.raises(ValidationError, match="relative to SKILLS_DIR"):
-        make_profile(tools=(), skills=[path])
+        make_config(tools=(), skills=[path])
 
 
 def test_skills_without_a_root_are_refused(tmp_path: Path) -> None:
@@ -231,10 +237,10 @@ def test_skills_without_a_root_are_refused(tmp_path: Path) -> None:
         loop, llm, _, _ = build([assistant(TextContent(text="never"))])
 
         with pytest.raises(ValueError, match="SKILLS_DIR"):
-            await loop.run(
+            await loop.say(
                 session_id="s1",
-                user_input="hi",
-                profile=make_profile(tools=(), skills=["known"]),
+                text="hi",
+                config=make_config(tools=(), skills=["known"]),
             )
 
         assert llm.requests == []
@@ -242,14 +248,14 @@ def test_skills_without_a_root_are_refused(tmp_path: Path) -> None:
     asyncio.run(scenario())
 
 
-def test_a_profile_without_skills_keeps_the_plain_prompt() -> None:
+def test_a_config_without_skills_keeps_the_plain_prompt() -> None:
     async def scenario() -> None:
         loop, llm, _, _ = build([assistant(TextContent(text="ok"))])
 
-        await loop.run(
+        await loop.say(
             session_id="s1",
-            user_input="hi",
-            profile=make_profile(tools=()),
+            text="hi",
+            config=make_config(tools=()),
         )
 
         system = llm.requests[0]["messages"][0]

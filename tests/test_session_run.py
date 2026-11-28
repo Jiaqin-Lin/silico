@@ -3,7 +3,6 @@ from typing import Any
 
 import pytest
 
-from app.agent.session import AgentSession
 from app.core.messages import (
     Delta,
     ModelError,
@@ -16,16 +15,19 @@ from app.core.messages import (
     is_aborted,
 )
 from app.core.tools import ToolRegistry
-from app.store import RunEvent
+from app.store import LeaseLost, RunEvent
 from tests.checks import assert_no_question_below_a_question
 from tests.fakes import (
     FakeLLM,
+    FixedClock,
+    GatedLLM,
     InMemorySessionStore,
     StreamingFakeLLM,
     assistant,
     make_bus,
-    make_profile,
+    make_config,
     make_registry,
+    session_over,
 )
 
 
@@ -45,17 +47,17 @@ def test_plain_answer_completes() -> None:
                 )
             ]
         )
-        loop = AgentSession(
+        loop = session_over(
+            store,
             stream_fn=llm,
             tools=make_registry([]),
             events=make_bus(events),
-            store=store,
         )
 
-        result = await loop.run(
+        result = await loop.say(
             session_id="s1",
-            user_input="hi",
-            profile=make_profile(tools=(), max_steps=3),
+            text="hi",
+            config=make_config(tools=(), max_steps=3),
         )
 
         assert result.stop_reason == "completed"
@@ -65,7 +67,7 @@ def test_plain_answer_completes() -> None:
         assert result.duration_ms > 0
         assert result.session_id == "s1"
 
-        # The system prompt comes from the profile and goes first.
+        # The system prompt comes from the config and goes first.
         sent = llm.requests[0]["messages"]
         assert sent[0].role == "system"
         assert sent[0].content == "You are a test agent."
@@ -123,17 +125,17 @@ def test_streaming_answer_emits_deltas_between_start_and_end() -> None:
                 Delta(kind="text", text="i"),
             ],
         )
-        loop = AgentSession(
+        loop = session_over(
+            InMemorySessionStore(),
             stream_fn=llm,
             tools=make_registry([]),
             events=make_bus(events),
-            store=InMemorySessionStore(),
         )
 
-        result = await loop.run(
+        result = await loop.say(
             session_id="s1",
-            user_input="hi",
-            profile=make_profile(tools=()),
+            text="hi",
+            config=make_config(tools=()),
         )
 
         assert result.output == "hi"
@@ -177,17 +179,17 @@ def test_tool_call_runs_and_feeds_result_back() -> None:
                 assistant(TextContent(text="done")),
             ]
         )
-        loop = AgentSession(
+        loop = session_over(
+            store,
             stream_fn=llm,
             tools=make_registry(recorder),
             events=make_bus(events),
-            store=store,
         )
 
-        result = await loop.run(
+        result = await loop.say(
             session_id="s1",
-            user_input="use the tool",
-            profile=make_profile(),
+            text="use the tool",
+            config=make_config(),
         )
 
         assert result.stop_reason == "completed"
@@ -241,17 +243,17 @@ def test_registered_but_unselected_tool_is_rejected() -> None:
                 assistant(TextContent(text="ok")),
             ]
         )
-        loop = AgentSession(
+        loop = session_over(
+            store,
             stream_fn=llm,
             tools=make_registry(recorder),
             events=make_bus([]),
-            store=store,
         )
 
-        result = await loop.run(
+        result = await loop.say(
             session_id="s1",
-            user_input="try other",
-            profile=make_profile(tools=("echo",)),
+            text="try other",
+            config=make_config(tools=("echo",)),
         )
 
         assert result.stop_reason == "completed"
@@ -272,17 +274,17 @@ def test_max_steps_stops_the_loop() -> None:
             stop_reason="tool_use",
         )
         llm = FakeLLM([reply, reply])
-        loop = AgentSession(
+        loop = session_over(
+            InMemorySessionStore(),
             stream_fn=llm,
             tools=make_registry(recorder),
             events=make_bus([]),
-            store=InMemorySessionStore(),
         )
 
-        result = await loop.run(
+        result = await loop.say(
             session_id="s1",
-            user_input="loop",
-            profile=make_profile(max_steps=2),
+            text="loop",
+            config=make_config(max_steps=2),
         )
 
         assert result.stop_reason == "max_steps"
@@ -304,17 +306,17 @@ def test_model_error_fails_the_run() -> None:
                 )
             ]
         )
-        loop = AgentSession(
+        loop = session_over(
+            store,
             stream_fn=llm,
             tools=make_registry([]),
             events=make_bus(events),
-            store=store,
         )
 
-        result = await loop.run(
+        result = await loop.say(
             session_id="s1",
-            user_input="hi",
-            profile=make_profile(),
+            text="hi",
+            config=make_config(),
         )
 
         assert result.stop_reason == "error"
@@ -344,17 +346,17 @@ def test_truncated_reply_does_not_execute_tool_calls() -> None:
                 assistant(TextContent(text="retried")),
             ]
         )
-        loop = AgentSession(
+        loop = session_over(
+            store,
             stream_fn=llm,
             tools=make_registry(recorder),
             events=make_bus(events),
-            store=store,
         )
 
-        result = await loop.run(
+        result = await loop.say(
             session_id="s1",
-            user_input="truncate",
-            profile=make_profile(),
+            text="truncate",
+            config=make_config(),
         )
 
         assert result.stop_reason == "completed"
@@ -390,17 +392,17 @@ def test_bad_tool_arguments_are_reported_without_running() -> None:
                 assistant(TextContent(text="ok")),
             ]
         )
-        loop = AgentSession(
+        loop = session_over(
+            store,
             stream_fn=llm,
             tools=make_registry(recorder),
             events=make_bus([]),
-            store=store,
         )
 
-        result = await loop.run(
+        result = await loop.say(
             session_id="s1",
-            user_input="bad args",
-            profile=make_profile(),
+            text="bad args",
+            config=make_config(),
         )
 
         assert result.stop_reason == "completed"
@@ -426,17 +428,17 @@ def test_cancellation_emits_terminal_event_and_propagates() -> None:
                 raise AssertionError("unreachable")
 
         store = InMemorySessionStore()
-        loop = AgentSession(
+        loop = session_over(
+            store,
             stream_fn=SlowLLM(),
             tools=ToolRegistry(),
             events=make_bus(events),
-            store=store,
         )
         task = asyncio.create_task(
-            loop.run(
+            loop.say(
                 session_id="s1",
-                user_input="slow",
-                profile=make_profile(tools=()),
+                text="slow",
+                config=make_config(tools=()),
             )
         )
 
@@ -482,17 +484,17 @@ def test_cancellation_keeps_the_part_of_the_answer_that_arrived() -> None:
                 raise AssertionError("unreachable")
 
         store = InMemorySessionStore()
-        loop = AgentSession(
+        loop = session_over(
+            store,
             stream_fn=HalfThenStuck(),
             tools=ToolRegistry(),
             events=make_bus(events),
-            store=store,
         )
         task = asyncio.create_task(
-            loop.run(
+            loop.say(
                 session_id="s1",
-                user_input="what time is it",
-                profile=make_profile(tools=()),
+                text="what time is it",
+                config=make_config(tools=()),
             )
         )
 
@@ -526,17 +528,17 @@ def test_the_turn_after_a_cancellation_hangs_off_the_partial_answer() -> None:
                 raise AssertionError("unreachable")
 
         store = InMemorySessionStore()
-        interrupted = AgentSession(
+        interrupted = session_over(
+            store,
             stream_fn=HalfThenStuck(),
             tools=ToolRegistry(),
             events=make_bus([]),
-            store=store,
         )
         task = asyncio.create_task(
-            interrupted.run(
+            interrupted.say(
                 session_id="s1",
-                user_input="first",
-                profile=make_profile(tools=()),
+                text="first",
+                config=make_config(tools=()),
             )
         )
         await asyncio.wait_for(started.wait(), timeout=1)
@@ -545,15 +547,15 @@ def test_the_turn_after_a_cancellation_hangs_off_the_partial_answer() -> None:
             await task
 
         llm = FakeLLM([assistant(TextContent(text="second answer"))])
-        await AgentSession(
+        await session_over(
+            store,
             stream_fn=llm,
             tools=ToolRegistry(),
             events=make_bus([]),
-            store=store,
-        ).run(
+        ).say(
             session_id="s1",
-            user_input="second",
-            profile=make_profile(tools=()),
+            text="second",
+            config=make_config(tools=()),
         )
 
         # The second question follows the aborted answer, not the first
@@ -596,17 +598,17 @@ def test_failed_run_keeps_the_provider_detail() -> None:
                 )
             ]
         )
-        loop = AgentSession(
+        loop = session_over(
+            store,
             stream_fn=llm,
             tools=make_registry([]),
             events=make_bus(events),
-            store=store,
         )
 
-        result = await loop.run(
+        result = await loop.say(
             session_id="s1",
-            user_input="hi",
-            profile=make_profile(),
+            text="hi",
+            config=make_config(),
         )
 
         assert result.error_message == "RateLimitError: slow down"
@@ -641,12 +643,12 @@ def test_a_round_cut_off_during_a_tool_is_skipped_but_the_rest_is_kept() -> None
         )
 
         llm = FakeLLM([assistant(TextContent(text="ok"))])
-        await AgentSession(
+        await session_over(
+            store,
             stream_fn=llm,
             tools=make_registry([]),
             events=make_bus([]),
-            store=store,
-        ).run(session_id="s1", user_input="again", profile=make_profile())
+        ).say(session_id="s1", text="again", config=make_config())
 
         # The unanswered call is not replayed, so the two questions are read in
         # a row. Nothing was removed from the session.
@@ -657,12 +659,12 @@ def test_a_round_cut_off_during_a_tool_is_skipped_but_the_rest_is_kept() -> None
         # The dangling round is in the middle of the path now. The turn after
         # next must still see the exchange that followed it.
         later = FakeLLM([assistant(TextContent(text="third answer"))])
-        await AgentSession(
+        await session_over(
+            store,
             stream_fn=later,
             tools=make_registry([]),
             events=make_bus([]),
-            store=store,
-        ).run(session_id="s1", user_input="third", profile=make_profile())
+        ).say(session_id="s1", text="third", config=make_config())
 
         sent = later.requests[0]["messages"]
         assert [message.role for message in sent] == [
@@ -705,12 +707,12 @@ def test_a_partly_answered_tool_round_is_dropped_whole() -> None:
         await store.append("s1", [assistant(TextContent(text="after"))], ids=["a2"])
 
         llm = FakeLLM([assistant(TextContent(text="third"))])
-        await AgentSession(
+        await session_over(
+            store,
             stream_fn=llm,
             tools=make_registry([]),
             events=make_bus([]),
-            store=store,
-        ).run(session_id="s1", user_input="third", profile=make_profile())
+        ).say(session_id="s1", text="third", config=make_config())
 
         # The whole round goes -- including the result that landed -- so the
         # model never sees half a tool call.
@@ -735,28 +737,30 @@ def test_a_store_failure_ends_the_trace_and_still_raises() -> None:
             super().__init__()
             self.appends = 0
 
-        async def append(self, session_id, messages, *, ids=None, parent_id=None):
+        async def append(
+            self, session_id, messages, *, ids=None, parent_id=None, lease=None
+        ):
             self.appends += 1
             if self.appends == 2:
                 raise RuntimeError("disk on fire")
             return await super().append(
-                session_id, messages, ids=ids, parent_id=parent_id
+                session_id, messages, ids=ids, parent_id=parent_id, lease=lease
             )
 
     async def scenario() -> None:
         events: list[RunEvent] = []
-        loop = AgentSession(
+        loop = session_over(
+            BrokenStore(),
             stream_fn=FakeLLM([assistant(TextContent(text="hello"))]),
             tools=make_registry([]),
             events=make_bus(events),
-            store=BrokenStore(),
         )
 
         with pytest.raises(RuntimeError, match="disk on fire"):
-            await loop.run(
+            await loop.say(
                 session_id="s1",
-                user_input="hi",
-                profile=make_profile(tools=()),
+                text="hi",
+                config=make_config(tools=()),
             )
 
         # The run still raises, but the trace has a reason for ending.
@@ -771,7 +775,8 @@ def test_a_store_failure_ends_the_trace_and_still_raises() -> None:
 def test_a_later_run_updates_the_session_model() -> None:
     async def scenario() -> None:
         store = InMemorySessionStore()
-        loop = AgentSession(
+        loop = session_over(
+            store,
             stream_fn=FakeLLM(
                 [
                     assistant(TextContent(text="one")),
@@ -780,16 +785,47 @@ def test_a_later_run_updates_the_session_model() -> None:
             ),
             tools=make_registry([]),
             events=make_bus([]),
-            store=store,
         )
-        profile = make_profile(tools=())
+        config = make_config(tools=())
 
-        first = profile.model_copy(update={"model": "first-model"})
-        second = profile.model_copy(update={"model": "second-model"})
-        await loop.run(session_id="s1", user_input="hi", profile=first)
-        await loop.run(session_id="s1", user_input="again", profile=second)
+        first = config.model_copy(update={"model": "first-model"})
+        second = config.model_copy(update={"model": "second-model"})
+        await loop.say(session_id="s1", text="hi", config=first)
+        await loop.say(session_id="s1", text="again", config=second)
 
         record = await store.get("s1")
         assert record.model == "second-model"
+
+    asyncio.run(scenario())
+
+
+def test_a_run_whose_lease_is_taken_over_stops_with_lease_lost() -> None:
+    async def scenario() -> None:
+        clock = FixedClock()
+        store = InMemorySessionStore(clock=clock)
+        started = asyncio.Event()
+        release = asyncio.Event()
+        loop = session_over(
+            store,
+            stream_fn=GatedLLM(
+                [assistant(TextContent(text="too late"))], started, release
+            ),
+            tools=make_registry([]),
+            events=make_bus([]),
+            clock=clock,
+            lease_ttl_s=0.02,
+        )
+        config = make_config(tools=())
+
+        run = asyncio.create_task(loop.say(session_id="s1", text="go", config=config))
+        await started.wait()
+
+        # The clock jumps past the lease: the next renewal finds the session
+        # taken over, so the run is stopped instead of writing under a dead epoch.
+        clock.advance(3_600)
+
+        with pytest.raises(LeaseLost, match="taken over"):
+            await run
+        assert [entry.message.role for entry in await store.path("s1")] == ["user"]
 
     asyncio.run(scenario())

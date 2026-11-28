@@ -14,7 +14,11 @@ from contextlib import asynccontextmanager
 import psycopg
 import pytest
 
+from app.agent.session import AgentSession
 from app.store.db import Database
+from app.store.input_postgres import PostgresInputStore
+from app.store.lease_postgres import PostgresLeaseStore
+from app.store.session_postgres import PostgresSessionStore
 
 TEST_DSN = os.getenv(
     "TEST_DATABASE_URL",
@@ -61,3 +65,24 @@ async def reachable() -> bool:
         return False
     await connection.close()
     return True
+
+
+def postgres_session(
+    database: Database,
+    store: PostgresSessionStore,
+    stream_fn: object,
+    *,
+    tools: object,
+    events: object,
+    **options: object,
+) -> AgentSession:
+    """A session whose lease, queue and transcript all live in the database."""
+    return AgentSession(
+        store=store,
+        leases=PostgresLeaseStore(database),
+        inputs=PostgresInputStore(database),
+        stream_fn=stream_fn,  # type: ignore[arg-type]
+        tools=tools,  # type: ignore[arg-type]
+        events=events,  # type: ignore[arg-type]
+        **options,  # type: ignore[arg-type]
+    )

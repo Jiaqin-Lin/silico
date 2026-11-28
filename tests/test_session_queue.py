@@ -15,8 +15,9 @@ from tests.fakes import (
     InMemorySessionStore,
     assistant,
     make_bus,
-    make_profile,
+    make_config,
     make_registry,
+    session_over,
 )
 
 
@@ -25,11 +26,11 @@ def build(
     llm: GatedLLM,
     events: list[RunEvent] | None = None,
 ) -> AgentSession:
-    return AgentSession(
+    return session_over(
+        store,
         stream_fn=llm,
         tools=make_registry([]),
         events=make_bus(events) if events is not None else EventBus(),
-        store=store,
     )
 
 
@@ -48,14 +49,14 @@ def test_a_steer_message_is_delivered_after_the_current_turn() -> None:
         )
         events: list[RunEvent] = []
         conversation = build(store, llm, events)
-        profile = make_profile(tools=())
+        config = make_config(tools=())
 
         run = asyncio.create_task(
-            conversation.say(session_id="s1", text="go", profile=profile)
+            conversation.say(session_id="s1", text="go", config=config)
         )
         await started.wait()
         release.set()
-        conversation.steer("s1", "change of plan")
+        await conversation.steer("s1", "change of plan")
 
         result = await run
 
@@ -123,15 +124,15 @@ def test_only_one_queued_steer_message_enters_per_turn() -> None:
             release,
         )
         conversation = build(store, llm)
-        profile = make_profile(tools=())
+        config = make_config(tools=())
 
         run = asyncio.create_task(
-            conversation.say(session_id="s1", text="go", profile=profile)
+            conversation.say(session_id="s1", text="go", config=config)
         )
         await started.wait()
         release.set()
-        conversation.steer("s1", "first hint")
-        conversation.steer("s1", "second hint")
+        await conversation.steer("s1", "first hint")
+        await conversation.steer("s1", "second hint")
 
         await run
 
@@ -164,13 +165,13 @@ def test_a_follow_up_waits_until_the_agent_would_stop() -> None:
             release,
         )
         conversation = build(store, llm)
-        profile = make_profile(tools=("echo",))
+        config = make_config(tools=("echo",))
 
         run = asyncio.create_task(
-            conversation.say(session_id="s1", text="go", profile=profile)
+            conversation.say(session_id="s1", text="go", config=config)
         )
         await started.wait()
-        conversation.follow_up("s1", "and then say goodbye")
+        await conversation.follow_up("s1", "and then say goodbye")
         release.set()
 
         result = await run
@@ -205,9 +206,9 @@ def test_steering_a_session_that_is_not_running_is_refused() -> None:
         conversation = build(store, GatedLLM([], asyncio.Event(), asyncio.Event()))
 
         with pytest.raises(NotRunning, match="not running"):
-            conversation.steer("s1", "hello")
+            await conversation.steer("s1", "hello")
         with pytest.raises(NotRunning, match="not running"):
-            conversation.follow_up("s1", "hello")
+            await conversation.follow_up("s1", "hello")
 
     asyncio.run(scenario())
 
@@ -217,25 +218,23 @@ def test_a_cancelled_run_gives_its_queue_back() -> None:
         store = InMemorySessionStore()
         started = asyncio.Event()
         release = asyncio.Event()
-        llm = GatedLLM(
-            [assistant(TextContent(text="next time"))], started, release
-        )
+        llm = GatedLLM([assistant(TextContent(text="next time"))], started, release)
         conversation = build(store, llm)
-        profile = make_profile(tools=())
+        config = make_config(tools=())
 
         run = asyncio.create_task(
-            conversation.say(session_id="s1", text="go", profile=profile)
+            conversation.say(session_id="s1", text="go", config=config)
         )
         await started.wait()
-        conversation.steer("s1", "queued but never delivered")
+        await conversation.steer("s1", "queued but never delivered")
         run.cancel()
         with pytest.raises(asyncio.CancelledError):
             await run
 
         with pytest.raises(NotRunning):
-            conversation.steer("s1", "too late")
+            await conversation.steer("s1", "too late")
 
-        result = await conversation.say(session_id="s1", text="again", profile=profile)
+        result = await conversation.say(session_id="s1", text="again", config=config)
 
         assert result.output == "next time"
         assert [

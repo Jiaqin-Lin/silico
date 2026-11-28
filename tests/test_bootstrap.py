@@ -15,7 +15,7 @@ from app.store import events_postgres as mapper
 from tests.fakes import (
     StreamingFakeLLM,
     assistant,
-    make_profile,
+    make_config,
     make_registry,
 )
 from tests.pg import TEST_DSN, empty_database
@@ -43,7 +43,7 @@ def test_a_runtime_answers_and_writes_both_records() -> None:
             result = await runtime.session.say(
                 session_id="boot1",
                 text="hello",
-                profile=make_profile(),
+                config=make_config(),
             )
             await runtime.sink.flush()
 

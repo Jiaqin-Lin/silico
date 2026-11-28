@@ -1,11 +1,32 @@
+"""What the model sees: the system prompt, the skill catalog, and whole rounds.
+
+Stored messages are not sent verbatim. The prompt is rebuilt from the config
+and the loaded skills, aborted answers are left out, and a tool round is only
+sent when every call in it has a result.
+"""
+
 from __future__ import annotations
+
+from collections.abc import Sequence
 
 from app.core.agent_loop import TransformContext
 from app.core.messages import Message, SystemMessage, is_aborted
 from app.core.tool_execution import complete_tool_rounds
 
+from .skills import Skill, format_skills_for_prompt
 
-def build_transform_context(system_prompt: str) -> TransformContext:
+
+def visible_skills(skills: Sequence[Skill]) -> list[Skill]:
+    """The skills the model may decide to load itself."""
+    return [skill for skill in skills if not skill.disable_model_invocation]
+
+
+def compose_system_prompt(base: str, skills: Sequence[Skill]) -> str:
+    """The configured prompt plus the catalog of skills the model may invoke."""
+    return base + format_skills_for_prompt(visible_skills(skills))
+
+
+def transform_context(system_prompt: str) -> TransformContext:
     """Build the default context transform: prompt first, then whole tool rounds."""
 
     async def transform(messages: list[Message]) -> list[Message]:
@@ -30,4 +51,9 @@ def context_messages(messages: list[Message]) -> list[Message]:
     )
 
 
-__all__ = ["build_transform_context", "context_messages"]
+__all__ = [
+    "compose_system_prompt",
+    "context_messages",
+    "transform_context",
+    "visible_skills",
+]

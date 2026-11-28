@@ -1,8 +1,9 @@
 """The composition layer: one session, one run at a time, one transcript.
 
-`AgentSession` turns a profile into a concrete `Agent`, persists what the
-auditor sees, and decides the outside-world questions the kernel asks:
-context size, step limit, overflow recovery, and the two message queues.
+`AgentSession` takes the session lease, turns a config into a concrete `Agent`,
+persists what the auditor sees through that lease, and decides the outside-world
+questions the kernel asks: context size, step limit, overflow recovery, and the
+two message queues.
 """
 
 from __future__ import annotations
@@ -10,9 +11,8 @@ from __future__ import annotations
 import asyncio
 import contextlib
 import logging
-import time
-from collections.abc import Iterator
-from contextlib import contextmanager
+from collections.abc import AsyncIterator
+from contextlib import asynccontextmanager
 from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Literal
@@ -24,21 +24,25 @@ from app.core.agent_loop import (
     RequestOverrides,
     TurnContext,
     TurnDecision,
+    TurnUpdate,
 )
+from app.core.clock import SYSTEM_CLOCK, Clock
 from app.core.events import AgentEvent, MessageEnd, TurnEnd
-from app.core.ids import new_id
+from app.core.ids import DEFAULT_IDS, IdSource
 from app.core.llm import StreamFn, StreamOptions
-from app.core.messages import (
-    AssistantMessage,
-    CompactionSummaryMessage,
-    Message,
-    SystemMessage,
-    Usage,
-)
+from app.core.messages import AssistantMessage, Message, SystemMessage, Usage
 from app.core.tools import Tool, ToolContext, ToolRegistry
 from app.llm.estimate import context_tokens, estimate_messages_tokens
 from app.store.bus import EventBus
 from app.store.events import CompactionReason
+from app.store.input import InputKind, InputStore
+from app.store.lease import (
+    Lease,
+    LeaseBusy,
+    LeasedSessionStore,
+    LeaseLost,
+    LeaseStore,
+)
 from app.store.projection import project
 from app.store.session import SessionError, SessionStore
 
@@ -47,18 +51,23 @@ from .compaction import (
     CompactionError,
     CompactionResult,
     NothingToCompact,
+    compaction_entry,
     needs_recovery,
     prepare,
     summarize,
 )
-from .context import build_transform_context, context_messages
-from .profile import AgentProfile
+from .config import AgentConfig
+from .context import (
+    compose_system_prompt,
+    context_messages,
+    transform_context,
+    visible_skills,
+)
 from .queue import InputQueue
 from .skills import (
     LoadedSkills,
     find_skill,
     format_skill_block,
-    format_skills_for_prompt,
     load_skills,
 )
 
@@ -98,87 +107,43 @@ class AgentSession:
         self,
         *,
         store: SessionStore,
+        leases: LeaseStore,
+        inputs: InputStore,
         stream_fn: StreamFn,
         tools: ToolRegistry,
         events: EventBus,
         skills_root: Path | None = None,
         max_output_chars: int = 8000,
+        lease_ttl_s: float = 60.0,
+        clock: Clock = SYSTEM_CLOCK,
+        ids: IdSource = DEFAULT_IDS,
     ) -> None:
+        if lease_ttl_s <= 0:
+            raise ValueError("lease_ttl_s must be positive")
         self._store = store
+        self._leases = leases
+        self._inputs = inputs
         self._stream_fn = stream_fn
         self._tools = tools
         self._events = events
         self._skills_root = skills_root
         self._max_output_chars = max_output_chars
-        self._runs: dict[str, InputQueue] = {}
-
-    @contextmanager
-    def _exclusive(self, session_id: str) -> Iterator[InputQueue]:
-        if session_id in self._runs:
-            raise SessionBusy(
-                f"session {session_id} is already running; wait for it to finish"
-            )
-        inbox = InputQueue()
-        self._runs[session_id] = inbox
-        try:
-            yield inbox
-        finally:
-            del self._runs[session_id]
-
-    def _inbox(self, session_id: str) -> InputQueue:
-        inbox = self._runs.get(session_id)
-        if inbox is None:
-            raise NotRunning(f"session {session_id} is not running")
-        return inbox
-
-    def steer(self, session_id: str, text: str) -> None:
-        self._inbox(session_id).steer(text)
-
-    def follow_up(self, session_id: str, text: str) -> None:
-        self._inbox(session_id).follow_up(text)
+        self._lease_ttl_s = lease_ttl_s
+        self._clock = clock
+        self._ids = ids
 
     async def say(
         self,
         *,
         session_id: str,
         text: str,
-        profile: AgentProfile,
+        config: AgentConfig,
         skill: str | None = None,
     ) -> RunResult:
-        with self._exclusive(session_id) as inbox:
-            return await self._run(session_id, text, profile, inbox, skill)
-
-    async def run(
-        self,
-        *,
-        session_id: str,
-        user_input: str,
-        profile: AgentProfile,
-        interjections: InputQueue | None = None,
-        skill: str | None = None,
-    ) -> RunResult:
-        """Run one input against an explicit queue; `say` uses the session's queue."""
-        return await self._run(
-            session_id,
-            user_input,
-            profile,
-            interjections or InputQueue(),
-            skill,
-        )
-
-    async def compact(
-        self,
-        *,
-        session_id: str,
-        profile: AgentProfile,
-        instructions: str | None = None,
-    ) -> CompactionResult:
-        with self._exclusive(session_id):
-            return await self._compact(
-                session_id=session_id,
-                profile=profile,
-                instructions=instructions,
-            )
+        """Answer one message on the session, extending the path it is on."""
+        await self._ensure_session(session_id, config)
+        async with self._leased(session_id) as store:
+            return await self._run(store, session_id, text, config, skill)
 
     async def fork(
         self,
@@ -186,57 +151,148 @@ class AgentSession:
         session_id: str,
         from_entry_id: str,
         text: str,
-        profile: AgentProfile,
+        config: AgentConfig,
         skill: str | None = None,
     ) -> RunResult:
-        with self._exclusive(session_id) as inbox:
-            entry = await self._store.get_entry(session_id, from_entry_id)
-            if entry.kind != "assistant":
-                raise CannotFork(
-                    f"entry {entry.id} is a {entry.kind} message; a fork starts below "
-                    "an assistant answer"
+        """Move the session head below an answer, then answer on the new branch."""
+        # Read before taking the lease: asking for an unknown session must say
+        # so, and taking a lease on it would create the row first.
+        _require_forkable(await self._store.get_entry(session_id, from_entry_id))
+        await self._ensure_session(session_id, config)
+        async with self._leased(session_id) as store:
+            await store.move_to(session_id, from_entry_id)
+            return await self._run(store, session_id, text, config, skill)
+
+    async def compact(
+        self,
+        *,
+        session_id: str,
+        config: AgentConfig,
+        instructions: str | None = None,
+    ) -> CompactionResult:
+        """Summarize the old turns now, without waiting for a threshold."""
+        async with self._leased(session_id) as store:
+            return await self._compact(
+                store,
+                session_id=session_id,
+                config=config,
+                instructions=instructions,
+            )
+
+    async def steer(self, session_id: str, text: str) -> None:
+        """Queue a message for the running turn, from this process or another."""
+        await self._push(session_id, "steering", text)
+
+    async def follow_up(self, session_id: str, text: str) -> None:
+        """Queue a message for when the agent would otherwise stop."""
+        await self._push(session_id, "follow_up", text)
+
+    async def _push(self, session_id: str, kind: InputKind, text: str) -> None:
+        try:
+            await InputQueue(self._inputs, session_id).push(kind, text)
+        except LeaseLost as exc:
+            raise NotRunning(f"session {session_id} is not running") from exc
+
+    async def _ensure_session(self, session_id: str, config: AgentConfig) -> None:
+        await self._store.ensure(
+            session_id, agent=config.name, model=config.model or self._stream_fn.model
+        )
+
+    @asynccontextmanager
+    async def _leased(self, session_id: str) -> AsyncIterator[LeasedSessionStore]:
+        try:
+            lease = await self._leases.acquire(
+                session_id, holder=self._ids.new_id(), ttl_s=self._lease_ttl_s
+            )
+        except LeaseBusy as exc:
+            raise SessionBusy(
+                f"session {session_id} is already running; wait for it to finish"
+            ) from exc
+
+        run = asyncio.current_task()
+        lost = asyncio.Event()
+        keeper = (
+            asyncio.create_task(
+                self._keep(lease, run, lost), name=f"lease-{session_id}"
+            )
+            if run is not None
+            else None
+        )
+        try:
+            yield LeasedSessionStore(self._store, lease)
+        except asyncio.CancelledError:
+            # The caller's own cancellation is not ours to translate; a run
+            # stopped because its lease was taken over says so.
+            if not lost.is_set():
+                raise
+            raise LeaseLost(
+                f"session {session_id} was taken over at epoch {lease.epoch}"
+            ) from None
+        finally:
+            if keeper is not None:
+                keeper.cancel()
+                with contextlib.suppress(asyncio.CancelledError):
+                    await keeper
+            # A finished run leaves no undelivered messages behind: the queue is
+            # stamped with the epoch that just ended, so nobody would read them.
+            with contextlib.suppress(Exception):
+                await self._inputs.clear(session_id, epoch=lease.epoch)
+            await self._leases.release(lease)
+
+    async def _keep(
+        self, lease: Lease, run: asyncio.Task[object], lost: asyncio.Event
+    ) -> None:
+        """Renew the lease while the run lasts; a lost lease ends the run."""
+        while True:
+            await asyncio.sleep(self._lease_ttl_s / 3)
+            try:
+                lease = await self._leases.renew(lease, ttl_s=self._lease_ttl_s)
+            except LeaseLost:
+                logger.error(
+                    "session %s lost its lease at epoch %d; stopping the run",
+                    lease.session_id,
+                    lease.epoch,
                 )
-            if entry.message.tool_calls:
-                raise CannotFork(
-                    f"entry {entry.id} is a tool call, not a finished answer; wait for "
-                    "the answer it leads to and fork there"
+                lost.set()
+                run.cancel()
+                return
+            except Exception:
+                logger.exception(
+                    "could not renew the lease on session %s; retrying",
+                    lease.session_id,
                 )
-            await self._store.move_to(session_id, from_entry_id)
-            return await self._run(session_id, text, profile, inbox, skill)
 
     async def _run(
         self,
+        store: LeasedSessionStore,
         session_id: str,
         user_input: str,
-        profile: AgentProfile,
-        inbox: InputQueue,
+        config: AgentConfig,
         skill: str | None,
     ) -> RunResult:
-        started = time.perf_counter()
-        loaded, system_prompt, selected_tools, model = await self._prepare(profile)
+        started = self._clock.monotonic_s()
+        loaded, system_prompt, selected_tools, model = await self._prepare(config)
         if skill is not None:
             user_input = format_skill_block(
                 find_skill(loaded.skills, skill), user_input
             )
         tool_specs = [tool.spec() for tool in selected_tools]
 
-        record = await self._store.ensure(
-            session_id, agent=profile.name, model=model
-        )
+        record = await store.ensure(session_id, agent=config.name, model=model)
         if record.model != model:
-            await self._store.set_model(session_id, model)
-        path = await self._store.path(session_id)
+            await store.set_model(session_id, model)
+        path = await store.path(session_id)
         initial = context_messages(project(path))
 
-        auditor = Auditor(store=self._store, bus=self._events)
+        auditor = Auditor(store=store, bus=self._events, ids=self._ids)
         await auditor.start_run(
             session_id,
-            agent=profile.name,
+            agent=config.name,
             input=user_input,
             request={
                 "model": model,
-                "temperature": profile.temperature,
-                "max_tokens": profile.max_tokens,
+                "temperature": config.temperature,
+                "max_tokens": config.max_tokens,
                 "tools": [spec["function"]["name"] for spec in tool_specs],
                 "system_prompt": system_prompt,
             },
@@ -244,23 +300,51 @@ class AgentSession:
         )
 
         state = _RunState()
+        queue = InputQueue(self._inputs, session_id)
+        epoch = store.lease.epoch
+
+        async def context() -> list[Message]:
+            return context_messages(project(await store.path(session_id)))
+
+        def over_threshold(messages: list[Message]) -> bool:
+            if config.context_window is None:
+                return False
+            tokens = context_tokens(
+                [SystemMessage(content=system_prompt), *messages], tool_specs
+            )
+            return tokens > config.context_window - config.reserve_tokens
+
+        async def compact_threshold(messages: list[Message]) -> bool:
+            if not over_threshold(messages):
+                return False
+            try:
+                await self._compact(
+                    store,
+                    session_id=session_id,
+                    config=config,
+                    auditor=auditor,
+                    step=auditor.step,
+                    reason="threshold",
+                )
+            except CompactionError:
+                return False
+            return True
 
         async def finish_turn(turn: TurnContext) -> TurnDecision | None:
             if turn.message.stop_reason not in ("error", "aborted") and (
-                auditor.step >= profile.max_steps
+                auditor.step >= config.max_steps
             ):
                 state.max_steps = True
                 return TurnDecision("end")
 
-            if not state.recovered and needs_recovery(
-                turn.message, profile.max_tokens
-            ):
+            if not state.recovered and needs_recovery(turn.message, config.max_tokens):
                 state.recovered = True
                 auditor.discard_pending()
                 try:
                     await self._compact(
+                        store,
                         session_id=session_id,
-                        profile=profile,
+                        config=config,
                         auditor=auditor,
                         step=auditor.step,
                         reason="overflow",
@@ -275,43 +359,32 @@ class AgentSession:
                 return TurnDecision(
                     "continue",
                     context=AgentContext(
-                        messages=await self._context(session_id),
-                        tools=selected_tools,
+                        messages=await context(), tools=selected_tools
                     ),
                 )
 
             if turn.message.stop_reason == "error":
-                state.final_error = (
-                    turn.message.error_message or "model request failed"
-                )
+                state.final_error = turn.message.error_message or "model request failed"
             return None
 
         async def prepare_request(
             request: PrepareRequestContext,
         ) -> RequestOverrides | None:
-            if profile.context_window is None:
-                return None
-            tokens = context_tokens(
-                [SystemMessage(content=system_prompt), *request.context.messages],
-                tool_specs,
-            )
-            if tokens <= profile.context_window - profile.reserve_tokens:
-                return None
-            try:
-                await self._compact(
-                    session_id=session_id,
-                    profile=profile,
-                    auditor=auditor,
-                    step=auditor.step,
-                    reason="threshold",
-                )
-            except CompactionError:
+            # Threshold compaction runs before the request, because that is when
+            # the prompt being asked about is already in the context.
+            if not await compact_threshold(request.context.messages):
                 return None
             return RequestOverrides(
-                context=AgentContext(
-                    messages=await self._context(session_id),
-                    tools=selected_tools,
-                )
+                context=AgentContext(messages=await context(), tools=selected_tools)
+            )
+
+        async def prepare_next_turn(turn: TurnContext) -> TurnUpdate | None:
+            # A tool turn grows the context without a request in between; cut
+            # here so the request after it is already smaller.
+            if not await compact_threshold(turn.context.messages):
+                return None
+            return TurnUpdate(
+                context=AgentContext(messages=await context(), tools=selected_tools)
             )
 
         async def record(event: AgentEvent) -> None:
@@ -325,28 +398,24 @@ class AgentSession:
             elif event.type == "agent_end":
                 state.messages = list(event.messages)
 
-        async def steering() -> list[Message]:
-            return inbox.take_steering()
-
-        async def follow_ups() -> list[Message]:
-            return inbox.take_follow_up()
-
         agent = Agent(
             AgentOptions(
                 stream_fn=self._stream_fn,
+                clock=self._clock,
                 messages=initial,
                 tools=selected_tools,
                 stream_options=StreamOptions(
                     model=model,
-                    temperature=profile.temperature,
-                    max_tokens=profile.max_tokens,
+                    temperature=config.temperature,
+                    max_tokens=config.max_tokens,
                 ),
                 tool_context=ToolContext(session_id=session_id),
-                transform_context=build_transform_context(system_prompt),
+                transform_context=transform_context(system_prompt),
                 prepare_request=prepare_request,
+                prepare_next_turn=prepare_next_turn,
                 finish_turn=finish_turn,
-                get_steering_messages=steering,
-                get_follow_up_messages=follow_ups,
+                get_steering_messages=lambda: queue.take_steering(epoch=epoch),
+                get_follow_up_messages=lambda: queue.take_follow_up(epoch=epoch),
                 max_output_chars=self._max_output_chars,
             )
         )
@@ -354,17 +423,19 @@ class AgentSession:
         unsubscribe_record = agent.subscribe(record)
 
         def elapsed_ms() -> float:
-            return (time.perf_counter() - started) * 1000
+            return (self._clock.monotonic_s() - started) * 1000
 
         try:
             await agent.prompt(user_input)
         except asyncio.CancelledError:
-            await auditor.cancel_run(
-                output=state.last.text if state.last is not None else state.output,
-                steps=auditor.step,
-                usage=state.usage,
-                duration_ms=elapsed_ms(),
-            )
+            # A cancelled run may have lost its lease; it may no longer write.
+            with contextlib.suppress(LeaseLost):
+                await auditor.cancel_run(
+                    output=state.last.text if state.last is not None else state.output,
+                    steps=auditor.step,
+                    usage=state.usage,
+                    duration_ms=elapsed_ms(),
+                )
             raise
         except Exception as exc:
             with contextlib.suppress(Exception):
@@ -387,6 +458,7 @@ class AgentSession:
         ):
             error_message = state.last.error_message or "model request failed"
 
+        stop_reason: RunStopReason
         if error_message is not None:
             await auditor.fail_run(
                 error_message=error_message,
@@ -398,7 +470,7 @@ class AgentSession:
                 steps=auditor.step,
                 duration_ms=elapsed_ms(),
             )
-            stop_reason: RunStopReason = "error"
+            stop_reason = "error"
         elif state.max_steps:
             await auditor.finish_run(
                 stop_reason="max_steps",
@@ -419,7 +491,7 @@ class AgentSession:
             stop_reason = "completed"
 
         return RunResult(
-            agent=profile.name,
+            agent=config.name,
             session_id=session_id,
             run_id=auditor.run_id,
             output=state.output,
@@ -432,53 +504,46 @@ class AgentSession:
         )
 
     async def _prepare(
-        self, profile: AgentProfile
+        self, config: AgentConfig
     ) -> tuple[LoadedSkills, str, list[Tool], str]:
-        if profile.skills and self._skills_root is None:
-            raise ValueError("profile declares skills but SKILLS_DIR is not set")
+        if config.skills and self._skills_root is None:
+            raise ValueError("config declares skills but SKILLS_DIR is not set")
 
         loaded = (
-            await asyncio.to_thread(
-                load_skills, profile.skills, cwd=self._skills_root
-            )
-            if profile.skills
+            await asyncio.to_thread(load_skills, config.skills, cwd=self._skills_root)
+            if config.skills
             else LoadedSkills()
         )
         for diagnostic in loaded.diagnostics:
             logger.warning("skill %s: %s", diagnostic.path, diagnostic.message)
 
-        visible_skills = [
-            item for item in loaded.skills if not item.disable_model_invocation
-        ]
-        system_prompt = profile.system_prompt + format_skills_for_prompt(
-            visible_skills
-        )
-
-        tool_names = list(profile.tools)
-        if visible_skills and "read" not in tool_names:
+        system_prompt = compose_system_prompt(config.system_prompt, loaded.skills)
+        tool_names = list(config.tools)
+        if visible_skills(loaded.skills) and "read" not in tool_names:
             tool_names.append("read")
         selected_tools = self._tools.select(tool_names)
-        model = profile.model or self._stream_fn.model
+        model = config.model or self._stream_fn.model
         return loaded, system_prompt, selected_tools, model
 
-    async def _context(self, session_id: str) -> list[Message]:
-        return context_messages(project(await self._store.path(session_id)))
+    async def _context(
+        self, store: LeasedSessionStore, session_id: str
+    ) -> list[Message]:
+        return context_messages(project(await store.path(session_id)))
 
     async def _compact(
         self,
+        store: LeasedSessionStore,
         *,
         session_id: str,
-        profile: AgentProfile,
+        config: AgentConfig,
         instructions: str | None = None,
         auditor: Auditor | None = None,
         step: int = 0,
         reason: CompactionReason = "manual",
         will_retry: bool = False,
     ) -> CompactionResult:
-        entries = await self._store.path(session_id)
-        preparation = prepare(
-            entries, keep_recent_tokens=profile.keep_recent_tokens
-        )
+        entries = await store.path(session_id)
+        preparation = prepare(entries, keep_recent_tokens=config.keep_recent_tokens)
         if preparation is None:
             raise NothingToCompact("nothing to compact in this session")
 
@@ -489,19 +554,13 @@ class AgentSession:
             summary = await summarize(
                 self._stream_fn,
                 preparation,
-                model=profile.model,
+                model=config.model,
                 instructions=instructions,
             )
-            entry_id = new_id()
-            await self._store.append(
+            entry_id = self._ids.new_id()
+            await store.append(
                 session_id,
-                [
-                    CompactionSummaryMessage(
-                        summary=summary,
-                        tokens_before=preparation.tokens_before,
-                        first_kept_entry_id=preparation.first_kept_entry_id,
-                    )
-                ],
+                [compaction_entry(preparation, summary)],
                 ids=[entry_id],
             )
         except Exception as exc:
@@ -516,9 +575,7 @@ class AgentSession:
                 )
             raise error from exc
 
-        tokens_after = estimate_messages_tokens(
-            project(await self._store.path(session_id))
-        )
+        tokens_after = estimate_messages_tokens(project(await store.path(session_id)))
         if auditor is not None:
             await auditor.compaction_end(
                 step=step,
@@ -532,6 +589,19 @@ class AgentSession:
             summary=summary,
             tokens_before=preparation.tokens_before,
             tokens_after=tokens_after,
+        )
+
+
+def _require_forkable(entry) -> None:  # type: ignore[no-untyped-def]
+    if entry.kind != "assistant":
+        raise CannotFork(
+            f"entry {entry.id} is a {entry.kind} message; a fork starts below "
+            "an assistant answer"
+        )
+    if entry.message.tool_calls:
+        raise CannotFork(
+            f"entry {entry.id} is a tool call, not a finished answer; wait for "
+            "the answer it leads to and fork there"
         )
 
 

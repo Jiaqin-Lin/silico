@@ -26,7 +26,7 @@ class LLMClient:
 
     @property
     def model(self) -> str:
-        """The model used when a profile does not name one."""
+        """The model used when an agent config does not name one."""
         return self._config.model
 
     async def __call__(

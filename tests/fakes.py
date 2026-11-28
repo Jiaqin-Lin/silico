@@ -1,4 +1,4 @@
-"""Doubles the agent tests share: a scripted model, two tools, a profile,
+"""Doubles the agent tests share: a scripted model, two tools, a config,
 and a transcript that keeps itself in a dict instead of a database."""
 
 from __future__ import annotations
@@ -11,7 +11,7 @@ from typing import Any
 
 from pydantic import BaseModel
 
-from app.agent.profile import AgentProfile
+from app.agent.config import AgentConfig
 from app.core.clock import SYSTEM_CLOCK, Clock
 from app.core.ids import DEFAULT_IDS, IdSource
 from app.core.messages import (
@@ -31,7 +31,13 @@ from app.store import (
     Entry,
     EntryConflict,
     EventBus,
+    InputKind,
+    Lease,
+    LeaseBusy,
+    LeaseLost,
+    LeaseStore,
     ParentRef,
+    QueuedInput,
     RunEvent,
     SessionRecord,
     UnknownEntry,
@@ -96,10 +102,10 @@ def make_tools(recorder: list[dict[str, Any]]) -> list[Tool]:
     return registry.select(registry.names())
 
 
-def make_profile(
+def make_config(
     *, tools: tuple[str, ...] = ("echo",), max_steps: int = 4, **overrides: Any
-) -> AgentProfile:
-    return AgentProfile(
+) -> AgentConfig:
+    return AgentConfig(
         name="test",
         system_prompt="You are a test agent.",
         tools=list(tools),
@@ -263,19 +269,176 @@ def assistant(
     )
 
 
+class InMemoryLeaseStore:
+    """The lease table in a dict; expiry is judged by the injected clock."""
+
+    def __init__(self, *, clock: Clock = SYSTEM_CLOCK) -> None:
+        self._clock = clock
+        self._leases: dict[str, Lease] = {}
+
+    async def acquire(self, session_id: str, *, holder: str, ttl_s: float) -> Lease:
+        current = self._leases.get(session_id)
+        if current is not None and current.expires_at > self._clock.now():
+            raise LeaseBusy(f"session {session_id} is held by {current.holder}")
+        lease = Lease(
+            session_id=session_id,
+            holder=holder,
+            epoch=1 if current is None else current.epoch + 1,
+            expires_at=self._clock.now() + timedelta(seconds=ttl_s),
+        )
+        self._leases[session_id] = lease
+        return lease
+
+    async def renew(self, lease: Lease, *, ttl_s: float) -> Lease:
+        if not await self.holds(lease):
+            raise LeaseLost(f"lease {lease.epoch} on {lease.session_id} is gone")
+        renewed = replace(
+            lease, expires_at=self._clock.now() + timedelta(seconds=ttl_s)
+        )
+        self._leases[lease.session_id] = renewed
+        return renewed
+
+    async def release(self, lease: Lease) -> None:
+        # The row stays and expires: the epoch must keep climbing, or a stale
+        # holder could come back with an epoch the next holder also gets.
+        current = self._leases.get(lease.session_id)
+        if (
+            current is not None
+            and current.holder == lease.holder
+            and current.epoch == lease.epoch
+        ):
+            self._leases[lease.session_id] = replace(
+                current, expires_at=self._clock.now()
+            )
+
+    async def holds(self, lease: Lease) -> bool:
+        current = self._leases.get(lease.session_id)
+        return (
+            current is not None
+            and current.holder == lease.holder
+            and current.epoch == lease.epoch
+            and current.expires_at > self._clock.now()
+        )
+
+    def current(self, session_id: str) -> Lease | None:
+        return self._leases.get(session_id)
+
+
+class InMemoryInputStore:
+    """The queue table in a list, with the same lease/epoch rules."""
+
+    def __init__(
+        self,
+        *,
+        leases: InMemoryLeaseStore,
+        clock: Clock = SYSTEM_CLOCK,
+        ids: IdSource = DEFAULT_IDS,
+    ) -> None:
+        self._leases = leases
+        self._clock = clock
+        self._ids = ids
+        self._items: list[QueuedInput] = []
+
+    async def push(self, session_id: str, kind: InputKind, content: str) -> QueuedInput:
+        lease = await self._live_lease(session_id)
+        queued = QueuedInput(
+            id=self._ids.new_id(),
+            session_id=session_id,
+            kind=kind,
+            epoch=lease.epoch,
+            content=content,
+            enqueued_at=self._clock.now(),
+        )
+        self._items.append(queued)
+        return queued
+
+    async def take(
+        self, session_id: str, kind: InputKind, *, epoch: int
+    ) -> QueuedInput | None:
+        for item in self._items:
+            if (
+                item.session_id == session_id
+                and item.kind == kind
+                and item.epoch == epoch
+                and item.taken_at is None
+            ):
+                taken = replace(item, taken_at=self._clock.now())
+                self._items[self._items.index(item)] = taken
+                return taken
+        return None
+
+    async def pending(
+        self, session_id: str, *, epoch: int | None = None
+    ) -> list[QueuedInput]:
+        return [
+            item
+            for item in self._items
+            if item.session_id == session_id
+            and item.taken_at is None
+            and (epoch is None or item.epoch == epoch)
+        ]
+
+    async def clear(self, session_id: str, *, epoch: int) -> int:
+        kept = [
+            item
+            for item in self._items
+            if not (
+                item.session_id == session_id
+                and item.epoch == epoch
+                and item.taken_at is None
+            )
+        ]
+        dropped = len(self._items) - len(kept)
+        self._items = kept
+        return dropped
+
+    async def _live_lease(self, session_id: str) -> Lease:
+        lease = self._leases.current(session_id)
+        if lease is None or lease.expires_at <= self._clock.now():
+            raise LeaseLost(
+                f"session {session_id} has no live run; the message was not queued"
+            )
+        return lease
+
+
 # The second implementation of `SessionStore`, and the one every agent test
 # uses. It holds the same rules as the Postgres store, in the plainest form:
 # a pointer, a parent link, and the checks that keep a caller inside one
 # session. `test_session_store.py` runs one body of assertions against both.
+def session_over(
+    store: InMemorySessionStore,
+    stream_fn: Any,
+    *,
+    tools: Any,
+    events: Any,
+    **options: Any,
+) -> Any:
+    """A session on the in-memory backend, with its lease and queue wired in."""
+    from app.agent.session import AgentSession
+
+    return AgentSession(
+        store=store,
+        leases=store.leases,
+        inputs=store.inputs,
+        stream_fn=stream_fn,
+        tools=tools,
+        events=events,
+        **options,
+    )
+
+
 class InMemorySessionStore:
     def __init__(
         self, *, clock: Clock = SYSTEM_CLOCK, ids: IdSource = DEFAULT_IDS
     ) -> None:
+        self.leases = InMemoryLeaseStore(clock=clock)
+        self.inputs = InMemoryInputStore(leases=self.leases, clock=clock, ids=ids)
         self._sessions: dict[str, SessionRecord] = {}
         self._entries: dict[str, Entry] = {}
         self._next_ord = 1
         self._clock = clock
         self._ids = ids
+        self._leases: LeaseStore = self.leases
 
     async def ensure(
         self, session_id: str, *, agent: str, model: str | None = None
@@ -297,8 +460,10 @@ class InMemorySessionStore:
         *,
         ids: Sequence[str] | None = None,
         parent_id: ParentRef = CURRENT,
+        lease: Lease | None = None,
     ) -> list[Entry]:
         record = self._require(session_id)
+        await self._check_lease(lease)
         assigned = (
             list(ids) if ids is not None else [self._ids.new_id() for _ in messages]
         )
@@ -381,7 +546,10 @@ class InMemorySessionStore:
             key=lambda entry: entry.ord or 0,
         )
 
-    async def move_to(self, session_id: str, entry_id: str | None) -> None:
+    async def move_to(
+        self, session_id: str, entry_id: str | None, *, lease: Lease | None = None
+    ) -> None:
+        await self._check_lease(lease)
         record = self._require(session_id)
         if entry_id is not None:
             self._require_entry(session_id, entry_id)
@@ -389,7 +557,10 @@ class InMemorySessionStore:
             record, current_entry_id=entry_id, updated_at=datetime.now(UTC)
         )
 
-    async def set_model(self, session_id: str, model: str | None) -> None:
+    async def set_model(
+        self, session_id: str, model: str | None, *, lease: Lease | None = None
+    ) -> None:
+        await self._check_lease(lease)
         record = self._require(session_id)
         self._sessions[session_id] = replace(
             record, model=model, updated_at=datetime.now(UTC)
@@ -412,6 +583,15 @@ class InMemorySessionStore:
             for entry_id, entry in self._entries.items()
             if entry.session_id != session_id
         }
+
+    async def _check_lease(self, lease: Lease | None) -> None:
+        if lease is None:
+            return
+        if self._leases is None or not await self._leases.holds(lease):
+            raise LeaseLost(
+                f"lease {lease.epoch} on session {lease.session_id} is no longer "
+                "live; the write was refused"
+            )
 
     def _require(self, session_id: str) -> SessionRecord:
         record = self._sessions.get(session_id)

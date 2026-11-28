@@ -18,6 +18,8 @@ from app.settings import Settings
 from app.store import BatchedEventSink, EventBus, RunEventType
 from app.store.db import Database
 from app.store.events_postgres import PostgresEventStore
+from app.store.input_postgres import PostgresInputStore
+from app.store.lease_postgres import PostgresLeaseStore
 from app.store.session_postgres import PostgresSessionStore
 
 __all__ = ["Runtime", "build_runtime"]
@@ -27,6 +29,8 @@ __all__ = ["Runtime", "build_runtime"]
 class Runtime:
     database: Database
     store: PostgresSessionStore
+    leases: PostgresLeaseStore
+    inputs: PostgresInputStore
     events: EventBus
     sink: BatchedEventSink
     session: AgentSession
@@ -54,6 +58,8 @@ async def build_runtime(
 
     database = await Database.open(database_url or settings.require_database_url())
     store = PostgresSessionStore(database)
+    leases = PostgresLeaseStore(database)
+    inputs = PostgresInputStore(database)
     events = EventBus()
     sink = BatchedEventSink(
         PostgresEventStore(database),
@@ -63,6 +69,8 @@ async def build_runtime(
     sink.attach(events)
     session = AgentSession(
         store=store,
+        leases=leases,
+        inputs=inputs,
         stream_fn=selected_llm,
         tools=selected_tools,
         events=events,
@@ -74,6 +82,8 @@ async def build_runtime(
     return Runtime(
         database=database,
         store=store,
+        leases=leases,
+        inputs=inputs,
         events=events,
         sink=sink,
         session=session,

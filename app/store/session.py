@@ -3,9 +3,12 @@ from __future__ import annotations
 from collections.abc import Sequence
 from dataclasses import dataclass, field
 from datetime import UTC, datetime
-from typing import Literal, Protocol
+from typing import TYPE_CHECKING, Literal, Protocol
 
 from app.core.messages import Message
+
+if TYPE_CHECKING:
+    from .lease import Lease
 
 EntryKind = Literal["system", "user", "assistant", "toolResult", "compactionSummary"]
 
@@ -106,6 +109,7 @@ class SessionStore(Protocol):
         *,
         ids: Sequence[str] | None = None,
         parent_id: ParentRef = CURRENT,
+        lease: Lease | None = None,
     ) -> list[Entry]: ...
 
     async def path(
@@ -120,9 +124,13 @@ class SessionStore(Protocol):
 
     async def all_entries(self, session_id: str) -> list[Entry]: ...
 
-    async def move_to(self, session_id: str, entry_id: str | None) -> None: ...
+    async def move_to(
+        self, session_id: str, entry_id: str | None, *, lease: Lease | None = None
+    ) -> None: ...
 
-    async def set_model(self, session_id: str, model: str | None) -> None: ...
+    async def set_model(
+        self, session_id: str, model: str | None, *, lease: Lease | None = None
+    ) -> None: ...
 
     async def list(self, *, limit: int = 50) -> list[SessionRecord]: ...
 

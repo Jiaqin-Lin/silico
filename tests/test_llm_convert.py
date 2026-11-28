@@ -4,6 +4,7 @@ from typing import Any
 
 from app.core.messages import (
     AssistantMessage,
+    CompactionSummaryMessage,
     Delta,
     SystemMessage,
     TextContent,
@@ -374,3 +375,16 @@ def test_delta_from_chunk_returns_only_visible_text() -> None:
     )
     assert delta_from_chunk(make_chunk(content="")) is None
     assert delta_from_chunk(make_chunk()) is None
+
+
+def test_a_summary_reaches_the_model_as_a_user_message() -> None:
+    summary = CompactionSummaryMessage(
+        summary="## Goal\nShip the thing.", tokens_before=10, first_kept_entry_id="u1"
+    )
+
+    converted = to_openai_messages([SystemMessage(content="prompt"), summary])
+
+    assert converted[1]["role"] == "user"
+    assert "compacted into the following summary" in converted[1]["content"]
+    assert "<summary>" in converted[1]["content"]
+    assert "Ship the thing." in converted[1]["content"]

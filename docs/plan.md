@@ -319,15 +319,16 @@ store/events.py  RunEvent（持久，审计）
 
 - [x] `agent/session.py::AgentSession`：`say()`、`compact()`、`fork()`、`steer()`、`follow_up()`，
       内部只用 `Agent` + `store` + `queue`
-- [ ] `store/lease.py`：获取 / 续租 / 释放，`epoch` 写入每个 store 写操作
-- [ ] `store/input.py`：持久化的 `steer` / `follow_up` 队列，run 内轮询
-- [ ] 删掉内存里的 `_exclusive` 与 `_runs` 字典（不保留快速路径）
-- [ ] `agent/queue.py::InputQueue`（DB 之上的一层，不是内存真值）
-- [ ] `agent/context.py::transform_context`：system prompt + skills 注入 + 半轮修复
-- [ ] `agent/compaction/`：`prepare` / `summarize` / `entries` / `branch` 四文件
-- [ ] 阈值压缩接到 `prepare_next_turn`；overflow 恢复接到 `finish_turn`
-- [ ] 删掉 `conversation.py`、`interjections.py`、`profile.py`、`compaction.py`
-- [ ] 验收：现有会话/压缩/技能/插话测试全绿；不变量 11、12 有测试（两个连接互相抢租约）
+- [x] `store/lease.py`：获取 / 续租 / 释放，`epoch` 写入每个 store 写操作
+- [x] `store/input.py`：持久化的 `steer` / `follow_up` 队列，run 内轮询
+- [x] 删掉内存里的 `_exclusive` 与 `_runs` 字典（不保留快速路径）
+- [x] `agent/queue.py::InputQueue`（DB 之上的一层，不是内存真值）
+- [x] `agent/context.py::transform_context`：system prompt + skills 注入 + 半轮修复
+- [x] `agent/compaction/`：`prepare` / `summarize` / `entries` / `branch` 四文件
+- [x] 阈值压缩接到 `prepare_next_turn`（首个请求在 `prepare_request`，此时待发的 prompt 已在
+      上下文里）；overflow 恢复接到 `finish_turn`
+- [x] 删掉 `conversation.py`、`interjections.py`、`profile.py`、`compaction.py`
+- [x] 验收：现有会话/压缩/技能/插话测试全绿；不变量 11、12 有测试（两个连接互相抢租约）
 
 ### P5 细节补齐（3–4 天）
 

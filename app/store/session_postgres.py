@@ -12,6 +12,8 @@ from app.core.ids import DEFAULT_IDS, IdSource
 from app.core.messages import Message
 
 from .db import Database
+from .lease import Lease
+from .lease_postgres import require_lease
 from .session import (
     CURRENT,
     Entry,
@@ -207,6 +209,7 @@ class PostgresSessionStore:
         *,
         ids: Sequence[str] | None = None,
         parent_id: ParentRef = CURRENT,
+        lease: Lease | None = None,
     ) -> list[Entry]:
         assigned = (
             list(ids) if ids is not None else [self._ids.new_id() for _ in messages]
@@ -218,6 +221,7 @@ class PostgresSessionStore:
 
         async with self._db.transaction() as tx:
             record = await _require_session(tx, session_id, for_update=True)
+            await _check_lease(tx, lease)
             parent = record.current_entry_id if parent_id is CURRENT else parent_id
             if parent is not None:
                 await _require_entry(tx, session_id, parent)
@@ -282,16 +286,22 @@ class PostgresSessionStore:
             await _require_session(tx, session_id)
             return await select_entries(tx, session_id)
 
-    async def move_to(self, session_id: str, entry_id: str | None) -> None:
+    async def move_to(
+        self, session_id: str, entry_id: str | None, *, lease: Lease | None = None
+    ) -> None:
         async with self._db.transaction() as tx:
             await _require_session(tx, session_id, for_update=True)
+            await _check_lease(tx, lease)
             if entry_id is not None:
                 await _require_entry(tx, session_id, entry_id)
             await set_current_entry(tx, session_id, entry_id)
 
-    async def set_model(self, session_id: str, model: str | None) -> None:
+    async def set_model(
+        self, session_id: str, model: str | None, *, lease: Lease | None = None
+    ) -> None:
         async with self._db.transaction() as tx:
             await _require_session(tx, session_id, for_update=True)
+            await _check_lease(tx, lease)
             await set_model(tx, session_id, model)
 
     async def list(self, *, limit: int = 50) -> list[SessionRecord]:
@@ -303,6 +313,11 @@ class PostgresSessionStore:
     async def delete(self, session_id: str) -> None:
         async with self._db.transaction() as tx:
             await delete_session(tx, session_id)
+
+
+async def _check_lease(tx: AsyncConnection, lease: Lease | None) -> None:
+    if lease is not None:
+        await require_lease(tx, lease)
 
 
 async def _require_session(

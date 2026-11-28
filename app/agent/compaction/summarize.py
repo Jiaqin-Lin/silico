@@ -1,98 +1,28 @@
+"""Ask the model for a structured summary of the turns being dropped.
+
+The conversation is serialized as text, not replayed as messages: otherwise the
+model treats the summary request as a conversation to continue.
+"""
+
 from __future__ import annotations
 
 import json
-import re
-from dataclasses import dataclass
 
 from app.core.llm import StreamFn, StreamOptions, StreamRequest
 from app.core.messages import (
     AssistantMessage,
-    CompactionSummaryMessage,
     Message,
     SystemMessage,
     ToolCallContent,
     ToolResultMessage,
     UserMessage,
-    is_aborted,
 )
-from app.llm.estimate import estimate_message_tokens, estimate_messages_tokens
-from app.store import Entry, project_entries
+from app.llm.errors import is_context_overflow
+
+from .errors import CompactionError
+from .prepare import Preparation
 
 TOOL_RESULT_MAX_CHARS = 2000
-
-
-class CompactionError(Exception):
-    pass
-
-
-class NothingToCompact(CompactionError):
-    pass
-
-
-@dataclass(frozen=True, slots=True)
-class Preparation:
-    messages: list[Message]
-    first_kept_entry_id: str
-    previous_summary: str | None
-    tokens_before: int
-
-
-@dataclass(frozen=True, slots=True)
-class CompactionResult:
-    entry_id: str
-    summary: str
-    tokens_before: int
-    tokens_after: int
-
-
-def prepare(entries: list[Entry], *, keep_recent_tokens: int) -> Preparation | None:
-    projected = project_entries(entries)
-    start = 0
-    previous_summary = None
-    if projected and isinstance(projected[0].message, CompactionSummaryMessage):
-        start = 1
-        previous_summary = projected[0].message.summary
-
-    first_kept = _first_kept(projected, start, keep_recent_tokens)
-    if first_kept is None:
-        return None
-
-    messages = [
-        entry.message
-        for entry in projected[start:first_kept]
-        if not is_aborted(entry.message)
-    ]
-    if not messages:
-        return None
-
-    return Preparation(
-        messages=messages,
-        first_kept_entry_id=projected[first_kept].id,
-        previous_summary=previous_summary,
-        tokens_before=estimate_messages_tokens(
-            [entry.message for entry in projected]
-        ),
-    )
-
-
-def _first_kept(
-    entries: list[Entry], start: int, keep_recent_tokens: int
-) -> int | None:
-    candidates = [
-        index
-        for index in range(start, len(entries))
-        if isinstance(entries[index].message, UserMessage)
-    ]
-    if not candidates:
-        return None
-
-    total = 0
-    for index in range(len(entries) - 1, start - 1, -1):
-        total += estimate_message_tokens(entries[index].message)
-        if total >= keep_recent_tokens:
-            kept = next((c for c in candidates if c >= index), candidates[-1])
-            return kept if kept > start else None
-    return candidates[0] if candidates[0] > start else None
 
 
 async def summarize(
@@ -102,6 +32,7 @@ async def summarize(
     model: str | None = None,
     instructions: str | None = None,
 ) -> str:
+    """One summary request; raises `CompactionError` when it does not produce text."""
     prompt = _UPDATE_PROMPT if preparation.previous_summary else _INITIAL_PROMPT
     if instructions:
         prompt = f"{prompt}\n\nAdditional focus: {instructions}"
@@ -130,6 +61,18 @@ async def summarize(
     if not summary:
         raise CompactionError("summarization returned no text")
     return summary
+
+
+def needs_recovery(message: AssistantMessage, max_tokens: int | None) -> bool:
+    """Whether this turn should be compacted and retried once."""
+    if is_context_overflow(message):
+        return True
+    return (
+        message.stop_reason == "length"
+        and not message.tool_calls
+        and max_tokens is not None
+        and message.usage.output_tokens < max_tokens
+    )
 
 
 def _summary_failure(reply: AssistantMessage) -> str | None:
@@ -173,65 +116,7 @@ def _truncate(text: str) -> str:
         return text
     truncated = len(text) - TOOL_RESULT_MAX_CHARS
     return (
-        f"{text[:TOOL_RESULT_MAX_CHARS]}\n\n"
-        f"[... {truncated} more characters truncated]"
-    )
-
-
-_OVERFLOW_PATTERNS = tuple(
-    re.compile(pattern, re.IGNORECASE)
-    for pattern in (
-        r"prompt (?:is )?too long",
-        r"prompt exceeds max length",
-        r"request_too_large",
-        r"input is too long for requested model",
-        r"exceeds the context window",
-        r"exceeds (?:the )?(?:model'?s )?maximum context length",
-        r"context window exceeded",
-        r"input token count.*exceeds the maximum",
-        r"maximum prompt length is \d+",
-        r"reduce the length of the messages",
-        r"maximum context length is \d+ tokens",
-        r"exceeds (?:the )?maximum allowed input length",
-        r"input \(\d+ tokens\) is longer than the model'?s context length",
-        r"exceeds the limit of \d+",
-        r"exceeds the available context size",
-        r"greater than the context length",
-        r"context window exceeds limit",
-        r"exceeded model token limit",
-        r"too large for model with \d+ maximum context length",
-        r"context[_ ]length[_ ]exceeded",
-        r"too many tokens",
-        r"token limit exceeded",
-    )
-)
-
-_NON_OVERFLOW_PATTERNS = tuple(
-    re.compile(pattern, re.IGNORECASE)
-    for pattern in (
-        r"rate limit",
-        r"too many requests",
-    )
-)
-
-
-def is_context_overflow(message: AssistantMessage) -> bool:
-    if message.stop_reason != "error" or not message.error_message:
-        return False
-    text = message.error_message
-    if any(pattern.search(text) for pattern in _NON_OVERFLOW_PATTERNS):
-        return False
-    return any(pattern.search(text) for pattern in _OVERFLOW_PATTERNS)
-
-
-def needs_recovery(message: AssistantMessage, max_tokens: int | None) -> bool:
-    if is_context_overflow(message):
-        return True
-    return (
-        message.stop_reason == "length"
-        and not message.tool_calls
-        and max_tokens is not None
-        and message.usage.output_tokens < max_tokens
+        f"{text[:TOOL_RESULT_MAX_CHARS]}\n\n[... {truncated} more characters truncated]"
     )
 
 
@@ -278,8 +163,8 @@ _UPDATE_PROMPT = (
     "Update the existing structured summary with new information. RULES:\n"
     "- PRESERVE all existing information from the previous summary\n"
     "- ADD new progress, decisions, and context from the new messages\n"
-    "- UPDATE the Progress section: move items from \"In Progress\" to "
-    "\"Done\" when completed\n"
+    '- UPDATE the Progress section: move items from "In Progress" to '
+    '"Done" when completed\n'
     '- UPDATE "Next Steps" based on what was accomplished\n'
     "- PRESERVE exact file paths, function names, and error messages\n"
     "- If something is no longer relevant, you may remove it\n\n"
@@ -304,3 +189,5 @@ _UPDATE_PROMPT = (
     "Keep each section concise. Preserve exact file paths, function names, "
     "and error messages."
 )
+
+__all__ = ["needs_recovery", "summarize"]

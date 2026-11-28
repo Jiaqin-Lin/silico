@@ -20,8 +20,9 @@ from tests.fakes import (
     FakeLLM,
     InMemorySessionStore,
     assistant,
-    make_profile,
+    make_config,
     make_registry,
+    session_over,
 )
 
 
@@ -29,11 +30,11 @@ def build(
     store: InMemorySessionStore, replies: list[AssistantMessage]
 ) -> tuple[AgentSession, FakeLLM]:
     llm = FakeLLM(replies)
-    loop = AgentSession(
+    loop = session_over(
+        store,
         stream_fn=llm,
         tools=make_registry([]),
         events=EventBus(),
-        store=store,
     )
     return loop, llm
 
@@ -65,26 +66,26 @@ def test_a_second_turn_in_one_session_is_refused_while_it_runs() -> None:
             started,
             release,
         )
-        conversation = AgentSession(
+        conversation = session_over(
+            store,
             stream_fn=llm,
             tools=make_registry([]),
             events=EventBus(),
-            store=store,
         )
-        profile = make_profile(tools=())
+        config = make_config(tools=())
 
         first = asyncio.create_task(
-            conversation.say(session_id="s1", text="first", profile=profile)
+            conversation.say(session_id="s1", text="first", config=config)
         )
         await started.wait()
 
         with pytest.raises(SessionBusy, match="already running"):
-            await conversation.say(session_id="s1", text="second", profile=profile)
+            await conversation.say(session_id="s1", text="second", config=config)
 
         release.set()
         assert (await first).output == "one"
 
-        second = await conversation.say(session_id="s1", text="second", profile=profile)
+        second = await conversation.say(session_id="s1", text="second", config=config)
         assert second.output == "two"
 
     asyncio.run(scenario())
@@ -100,10 +101,10 @@ def test_say_extends_the_path_it_is_on() -> None:
                 assistant(TextContent(text="two")),
             ],
         )
-        profile = make_profile(tools=())
+        config = make_config(tools=())
 
-        await conversation.say(session_id="s1", text="first", profile=profile)
-        await conversation.say(session_id="s1", text="second", profile=profile)
+        await conversation.say(session_id="s1", text="first", config=config)
+        await conversation.say(session_id="s1", text="second", config=config)
 
         path = await store.path("s1")
         assert [entry.kind for entry in path] == [
@@ -128,18 +129,18 @@ def test_fork_puts_the_new_question_beside_the_path_it_leaves() -> None:
                 assistant(TextContent(text="the other question")),
             ],
         )
-        profile = make_profile(tools=())
+        config = make_config(tools=())
 
-        await conversation.say(session_id="s1", text="the question", profile=profile)
+        await conversation.say(session_id="s1", text="the question", config=config)
         answer = (await store.path("s1"))[-1].id
-        await conversation.say(session_id="s1", text="a follow-up", profile=profile)
+        await conversation.say(session_id="s1", text="a follow-up", config=config)
         left_behind = (await store.path("s1"))[-1].id
 
         await conversation.fork(
             session_id="s1",
             from_entry_id=answer,
             text="the other question",
-            profile=profile,
+            config=config,
         )
 
         # Two questions now hang off the same answer: that is the fork.
@@ -174,9 +175,9 @@ def test_fork_refuses_to_start_below_a_question() -> None:
     async def scenario() -> None:
         store = InMemorySessionStore()
         conversation, _ = build(store, [assistant(TextContent(text="an answer"))])
-        profile = make_profile(tools=())
+        config = make_config(tools=())
 
-        await conversation.say(session_id="s1", text="the question", profile=profile)
+        await conversation.say(session_id="s1", text="the question", config=config)
         question = (await store.path("s1"))[0].id
 
         with pytest.raises(CannotFork, match="user message"):
@@ -184,7 +185,7 @@ def test_fork_refuses_to_start_below_a_question() -> None:
                 session_id="s1",
                 from_entry_id=question,
                 text="a second question",
-                profile=profile,
+                config=config,
             )
 
         # Refusing changed nothing: the session is where it was.
@@ -208,9 +209,9 @@ def test_fork_refuses_an_answer_that_is_still_calling_tools() -> None:
                 assistant(TextContent(text="done")),
             ],
         )
-        profile = make_profile(tools=("echo",))
+        config = make_config(tools=("echo",))
 
-        await conversation.say(session_id="s1", text="do it", profile=profile)
+        await conversation.say(session_id="s1", text="do it", config=config)
         tool_call = (await store.path("s1"))[1].id
 
         with pytest.raises(CannotFork, match="tool call"):
@@ -218,7 +219,7 @@ def test_fork_refuses_an_answer_that_is_still_calling_tools() -> None:
                 session_id="s1",
                 from_entry_id=tool_call,
                 text="something else",
-                profile=profile,
+                config=config,
             )
 
     asyncio.run(scenario())
@@ -234,9 +235,9 @@ def test_fork_refuses_an_entry_from_another_session() -> None:
                 assistant(TextContent(text="two")),
             ],
         )
-        profile = make_profile(tools=())
+        config = make_config(tools=())
 
-        await conversation.say(session_id="s1", text="first", profile=profile)
+        await conversation.say(session_id="s1", text="first", config=config)
         foreign = (await store.path("s1"))[-1].id
 
         with pytest.raises(UnknownSession, match="no session"):
@@ -244,7 +245,7 @@ def test_fork_refuses_an_entry_from_another_session() -> None:
                 session_id="s2",
                 from_entry_id=foreign,
                 text="elsewhere",
-                profile=profile,
+                config=config,
             )
 
     asyncio.run(scenario())
@@ -258,16 +259,16 @@ def test_forking_from_an_aborted_answer_is_allowed() -> None:
             store,
             [aborted, assistant(TextContent(text="a full answer"))],
         )
-        profile = make_profile(tools=())
+        config = make_config(tools=())
 
-        await conversation.say(session_id="s1", text="first", profile=profile)
+        await conversation.say(session_id="s1", text="first", config=config)
         aborted_id = (await store.path("s1"))[-1].id
 
         await conversation.fork(
             session_id="s1",
             from_entry_id=aborted_id,
             text="ask it differently",
-            profile=profile,
+            config=config,
         )
 
         sent = llm.requests[-1]["messages"]

@@ -9,7 +9,6 @@ from __future__ import annotations
 import asyncio
 from typing import Any
 
-from app.agent.session import AgentSession
 from app.core.messages import TextContent, ThinkingContent, ToolCallContent
 from app.store import BatchedEventSink, EventBus, RunEvent
 from app.store import events_postgres as mapper
@@ -17,8 +16,14 @@ from app.store.db import Database
 from app.store.events_postgres import PostgresEventStore
 from app.store.session_postgres import PostgresSessionStore
 from tests.checks import assert_no_question_below_a_question
-from tests.fakes import FakeLLM, assistant, make_payload, make_profile, make_registry
-from tests.pg import postgres
+from tests.fakes import (
+    FakeLLM,
+    assistant,
+    make_config,
+    make_payload,
+    make_registry,
+)
+from tests.pg import postgres, postgres_session
 
 
 async def run_events(database: Database, run_id: str) -> list[RunEvent]:
@@ -50,17 +55,18 @@ def test_a_run_lands_in_the_transcript_and_the_trace() -> None:
                     ),
                 ]
             )
-            loop = AgentSession(
+            loop = postgres_session(
+                database,
+                store,
                 stream_fn=llm,
                 tools=make_registry(recorder),
                 events=bus,
-                store=store,
             )
 
-            result = await loop.run(
+            result = await loop.say(
                 session_id="s1",
-                user_input="use the tool",
-                profile=make_profile(),
+                text="use the tool",
+                config=make_config(),
             )
             await sink.flush()
 
@@ -118,27 +124,29 @@ def test_the_next_run_reads_the_tree_back() -> None:
             bus = EventBus()
 
             first = FakeLLM([assistant(TextContent(text="first answer"))])
-            await AgentSession(
+            await postgres_session(
+                database,
+                store,
                 stream_fn=first,
                 tools=make_registry([]),
                 events=bus,
-                store=store,
-            ).run(
+            ).say(
                 session_id="s1",
-                user_input="first question",
-                profile=make_profile(tools=()),
+                text="first question",
+                config=make_config(tools=()),
             )
 
             second = FakeLLM([assistant(TextContent(text="second answer"))])
-            await AgentSession(
+            await postgres_session(
+                database,
+                store,
                 stream_fn=second,
                 tools=make_registry([]),
                 events=bus,
-                store=store,
-            ).run(
+            ).say(
                 session_id="s1",
-                user_input="second question",
-                profile=make_profile(tools=()),
+                text="second question",
+                config=make_config(tools=()),
             )
 
             sent = second.requests[0]["messages"]
@@ -166,7 +174,9 @@ def test_a_fork_below_an_answer_writes_a_second_path() -> None:
                 PostgresEventStore(database), batch_size=8, flush_interval_s=30
             )
             sink.attach(bus)
-            conversation = AgentSession(
+            conversation = postgres_session(
+                database,
+                store,
                 stream_fn=FakeLLM(
                     [
                         assistant(TextContent(text="the answer")),
@@ -176,22 +186,19 @@ def test_a_fork_below_an_answer_writes_a_second_path() -> None:
                 ),
                 tools=make_registry([]),
                 events=bus,
-                store=store,
             )
-            profile = make_profile(tools=())
+            config = make_config(tools=())
 
-            await conversation.say(
-                session_id="s1", text="the question", profile=profile
-            )
+            await conversation.say(session_id="s1", text="the question", config=config)
             answer = (await store.path("s1"))[-1].id
-            await conversation.say(session_id="s1", text="a follow-up", profile=profile)
+            await conversation.say(session_id="s1", text="a follow-up", config=config)
             left_behind = (await store.path("s1"))[-1].id
 
             result = await conversation.fork(
                 session_id="s1",
                 from_entry_id=answer,
                 text="the other question",
-                profile=profile,
+                config=config,
             )
 
             # Both questions hang off the same answer: that is the fork.

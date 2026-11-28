@@ -4,7 +4,7 @@ import yaml
 from pydantic import BaseModel, ConfigDict, Field, field_validator
 
 
-class AgentProfile(BaseModel):
+class AgentConfig(BaseModel):
     model_config = ConfigDict(extra="forbid", frozen=True)
 
     name: str = Field(min_length=1)
@@ -35,8 +35,10 @@ class AgentProfile(BaseModel):
                 )
         return values
 
-def load_profile(path: Path | str) -> AgentProfile:
+
+def load_agent_config(path: Path | str) -> AgentConfig:
+    """Read one agent's YAML definition; unknown keys are rejected."""
     data = yaml.safe_load(Path(path).read_text(encoding="utf-8"))
     if not isinstance(data, dict):
-        raise TypeError(f"profile must be a YAML mapping: {path}")
-    return AgentProfile.model_validate(data)
+        raise TypeError(f"agent config must be a YAML mapping: {path}")
+    return AgentConfig.model_validate(data)

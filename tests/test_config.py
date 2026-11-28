@@ -2,10 +2,13 @@
 
 from __future__ import annotations
 
+from pathlib import Path
 from typing import Any
 
 import pytest
+from pydantic import ValidationError
 
+from app.agent.config import load_agent_config
 from app.settings import Settings
 
 
@@ -38,3 +41,44 @@ def test_required_values_raise_a_readable_error() -> None:
         Settings().require_database_url()
     with pytest.raises(RuntimeError, match="MODEL"):
         Settings().require_model()
+
+
+def test_a_config_is_read_from_yaml(tmp_path: Path) -> None:
+    path = tmp_path / "tester.yaml"
+    path.write_text(
+        "name: tester\n"
+        "system_prompt: You are a test agent.\n"
+        "model: openai/test-model\n"
+        "tools: [read, bash]\n"
+        "skills: [writing/SKILL.md]\n"
+        "max_steps: 3\n",
+        encoding="utf-8",
+    )
+
+    config = load_agent_config(path)
+
+    assert config.name == "tester"
+    assert config.model == "openai/test-model"
+    assert config.tools == ["read", "bash"]
+    assert config.skills == ["writing/SKILL.md"]
+    assert config.max_steps == 3
+    assert config.context_window is None
+    assert config.reserve_tokens == 16384
+
+
+def test_an_unknown_key_is_rejected(tmp_path: Path) -> None:
+    path = tmp_path / "tester.yaml"
+    path.write_text(
+        "name: tester\nsystem_prompt: prompt\nmax_step: 3\n", encoding="utf-8"
+    )
+
+    with pytest.raises(ValidationError, match="max_step"):
+        load_agent_config(path)
+
+
+def test_a_config_file_must_be_a_mapping(tmp_path: Path) -> None:
+    path = tmp_path / "tester.yaml"
+    path.write_text("- name: tester\n", encoding="utf-8")
+
+    with pytest.raises(TypeError, match="YAML mapping"):
+        load_agent_config(path)
