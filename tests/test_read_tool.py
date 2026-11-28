@@ -8,9 +8,7 @@ from app.core.tools import ToolContext, ToolRegistry, read_tool
 
 async def read(path: Path | str, **kwargs: object):
     registry = ToolRegistry([read_tool])
-    return await registry.call(
-        "read", {"path": str(path), **kwargs}, ToolContext()
-    )
+    return await registry.call("read", {"path": str(path), **kwargs}, ToolContext())
 
 
 def test_reads_a_whole_file(tmp_path: Path) -> None:
@@ -112,9 +110,7 @@ def test_read_output_uses_the_tool_limit(tmp_path: Path) -> None:
     path.write_text("x" * 100, encoding="utf-8")
     registry = ToolRegistry([read_tool], max_output_chars=10)
 
-    result = asyncio.run(
-        registry.call("read", {"path": str(path)}, ToolContext())
-    )
+    result = asyncio.run(registry.call("read", {"path": str(path)}, ToolContext()))
 
     assert result.is_error is False
     assert result.content == "x" * 100

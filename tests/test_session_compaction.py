@@ -8,13 +8,21 @@ import pytest
 
 from app.agent.compaction import CompactionError, NothingToCompact
 from app.agent.session import SessionBusy
-from app.core.messages import CompactionSummaryMessage, TextContent, Usage
+from app.core.messages import (
+    CompactionSummaryMessage,
+    TextContent,
+    ToolCallContent,
+    ToolResultMessage,
+    Usage,
+    UserMessage,
+)
 from app.store import RunEvent, project
 from tests.fakes import (
     FakeLLM,
     GatedLLM,
     InMemorySessionStore,
     assistant,
+    declared_registry,
     make_bus,
     make_config,
     make_registry,
@@ -44,6 +52,60 @@ def test_manual_compaction_writes_a_summary_entry() -> None:
         assert entry.message.first_kept_entry_id in {item.id for item in path}
         assert entry.message.tokens_before == result.tokens_before == 412
         assert result.tokens_after < result.tokens_before
+
+    asyncio.run(scenario())
+
+
+def test_manual_compaction_writes_the_files_the_tools_declared() -> None:
+    async def scenario() -> None:
+        store = InMemorySessionStore()
+        await store.ensure("s1", agent="tester")
+        await store.append("s1", [UserMessage(content="work on files")])
+        await store.append(
+            "s1",
+            [
+                assistant(
+                    ToolCallContent(id="c1", name="look", arguments={"path": "a.txt"}),
+                    ToolCallContent(
+                        id="c2", name="change", arguments={"path": "b.txt"}
+                    ),
+                    stop_reason="tool_use",
+                )
+            ],
+        )
+        await store.append(
+            "s1",
+            [
+                ToolResultMessage(tool_call_id="c1", tool_name="look", content="seen"),
+                ToolResultMessage(
+                    tool_call_id="c2", tool_name="change", content="changed"
+                ),
+            ],
+        )
+        await store.append("s1", [UserMessage(content="keep this turn")])
+
+        llm = FakeLLM([assistant(TextContent(text=SUMMARY))])
+        loop = session_over(
+            store,
+            stream_fn=llm,
+            tools=declared_registry(),
+            events=make_bus([]),
+        )
+
+        await loop.compact(
+            session_id="s1",
+            config=make_config(tools=("look", "change"), keep_recent_tokens=1),
+        )
+
+        summary = [
+            entry.message
+            for entry in await store.path("s1")
+            if isinstance(entry.message, CompactionSummaryMessage)
+        ][0]
+        assert summary.read_files == ["a.txt"]
+        assert summary.modified_files == ["b.txt"]
+        assert "<read-files>\na.txt\n</read-files>" in summary.summary
+        assert "<modified-files>\nb.txt\n</modified-files>" in summary.summary
 
     asyncio.run(scenario())
 

@@ -153,9 +153,7 @@ def test_invalid_name_loads_with_a_warning(tmp_path: Path) -> None:
     loaded = load_skills([tmp_path])
 
     assert loaded.skills[0].name == "Bad_Name"
-    assert any(
-        "invalid characters" in item.message for item in loaded.diagnostics
-    )
+    assert any("invalid characters" in item.message for item in loaded.diagnostics)
 
 
 def test_long_description_loads_with_a_warning(tmp_path: Path) -> None:
@@ -318,9 +316,7 @@ def test_format_skill_block_appends_args(tmp_path: Path) -> None:
 
     block = format_skill_block(skill, "extract report.pdf")
 
-    assert block.startswith(
-        f'<skill name="pdf-tools" location="{skill.file_path}">\n'
-    )
+    assert block.startswith(f'<skill name="pdf-tools" location="{skill.file_path}">\n')
     assert f"References are relative to {skill.base_dir}." in block
     assert "# PDF tools\n\nUse the reference." in block
     assert block.endswith("</skill>\n\nextract report.pdf")

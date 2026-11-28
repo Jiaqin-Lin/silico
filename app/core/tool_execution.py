@@ -228,9 +228,7 @@ async def execute_tool(
 ) -> ToolResult:
     """Run one named tool without the loop, for callers that already have a tool set."""
     allowed = (
-        sorted(available)
-        if available is not None
-        else [item.name for item in tools]
+        sorted(available) if available is not None else [item.name for item in tools]
     )
     tool = next((item for item in tools if item.name == name), None)
     if tool is None or name not in allowed:

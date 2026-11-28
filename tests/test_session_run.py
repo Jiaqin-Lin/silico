@@ -273,7 +273,11 @@ def test_max_steps_stops_the_loop() -> None:
             ToolCallContent(id="c1", name="echo", arguments={"text": "again"}),
             stop_reason="tool_use",
         )
-        llm = FakeLLM([reply, reply])
+        second = assistant(
+            ToolCallContent(id="c2", name="echo", arguments={"text": "again"}),
+            stop_reason="tool_use",
+        )
+        llm = FakeLLM([reply, second])
         loop = session_over(
             InMemorySessionStore(),
             stream_fn=llm,

@@ -19,8 +19,7 @@ _MIGRATION_LOCK_ID = 0x7265_7562
 _APPLICATION_NAME = "reuben-agent"
 
 
-class MigrationError(RuntimeError):
-    ...
+class MigrationError(RuntimeError): ...
 
 
 def _migration_files() -> list[tuple[str, str, str]]:
@@ -100,9 +99,7 @@ class Database:
         async with self._pool.connection() as lock:
             await lock.set_autocommit(True)
             try:
-                await lock.execute(
-                    "select pg_advisory_lock(%s)", (_MIGRATION_LOCK_ID,)
-                )
+                await lock.execute("select pg_advisory_lock(%s)", (_MIGRATION_LOCK_ID,))
                 try:
                     await self._apply_pending()
                 finally:
@@ -121,8 +118,7 @@ class Database:
             unknown = set(applied) - {version for version, _, _ in files}
             if unknown:
                 raise MigrationError(
-                    "migrations recorded but not present: "
-                    + ", ".join(sorted(unknown))
+                    "migrations recorded but not present: " + ", ".join(sorted(unknown))
                 )
             for version, sql, checksum in files:
                 known = applied.get(version)

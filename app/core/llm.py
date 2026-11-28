@@ -36,16 +36,14 @@ class StreamFn(Protocol):
     """
 
     @property
-    def model(self) -> str:
-        ...
+    def model(self) -> str: ...
 
     async def __call__(
         self,
         request: StreamRequest,
         *,
         on_delta: DeltaHandler | None = None,
-    ) -> AssistantMessage:
-        ...
+    ) -> AssistantMessage: ...
 
 
 __all__ = [

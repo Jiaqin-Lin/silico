@@ -3,7 +3,7 @@ import asyncio
 import pytest
 from pydantic import BaseModel
 
-from app.core.tools import ToolContext, ToolRegistry, tool
+from app.core.tools import ToolContext, ToolFailure, ToolRegistry, tool
 
 
 class AddArgs(BaseModel):
@@ -177,6 +177,27 @@ def test_a_tool_can_raise_its_output_limit() -> None:
 
         assert result.is_error is False
         assert result.content == "x" * 20
+
+    asyncio.run(scenario())
+
+
+def test_a_failure_details_stay_visible_in_the_model_text() -> None:
+    class InputArgs(BaseModel):
+        command: str
+
+    @tool(InputArgs, name="fail", description="Fail", timeout_s=1.0)
+    def fail(args: InputArgs, ctx: ToolContext) -> str:
+        raise ToolFailure("Command exited with code 3", details={"exit_code": 3})
+
+    async def scenario() -> None:
+        registry = ToolRegistry([fail])
+        result = await registry.call("fail", {"command": "exit 3"}, ToolContext())
+
+        assert result.is_error is True
+        assert result.details == {"exit_code": 3}
+        # A failure's structured details must be in the text the model reads,
+        # or it cannot act on the same information a caller sees.
+        assert f"code {result.details['exit_code']}" in result.content
 
     asyncio.run(scenario())
 

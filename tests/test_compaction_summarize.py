@@ -13,7 +13,7 @@ from app.core.messages import (
     Usage,
     UserMessage,
 )
-from tests.fakes import FakeLLM, assistant
+from tests.fakes import FakeLLM, assistant, declared_registry
 from tests.helpers import SUMMARY
 
 
@@ -55,6 +55,7 @@ def test_the_summary_prompt_serializes_the_conversation() -> None:
 
     asyncio.run(scenario())
 
+
 def test_custom_instructions_focus_an_update() -> None:
     async def scenario() -> None:
         preparation = Preparation(
@@ -74,10 +75,102 @@ def test_custom_instructions_focus_an_update() -> None:
 
     asyncio.run(scenario())
 
+
+def test_the_summary_lists_the_files_the_dropped_tools_touched() -> None:
+    async def scenario() -> None:
+        preparation = Preparation(
+            messages=[
+                UserMessage(content="work on the files"),
+                AssistantMessage(
+                    content=[
+                        ToolCallContent(
+                            id="c1", name="look", arguments={"path": "a.txt"}
+                        ),
+                        ToolCallContent(
+                            id="c2", name="change", arguments={"path": "b.txt"}
+                        ),
+                    ],
+                    model="m",
+                ),
+            ],
+            first_kept_entry_id="u1",
+            previous_summary=None,
+            tokens_before=10,
+        )
+        llm = FakeLLM([assistant(TextContent(text=SUMMARY))])
+
+        result = await summarize(
+            llm, preparation, tools=declared_registry().select(["look", "change"])
+        )
+
+        assert result.text == (
+            f"{SUMMARY}\n\n"
+            "<read-files>\na.txt\n</read-files>\n\n"
+            "<modified-files>\nb.txt\n</modified-files>"
+        )
+        assert result.read_files == ("a.txt",)
+        assert result.modified_files == ("b.txt",)
+
+    asyncio.run(scenario())
+
+
+def test_file_tracking_comes_from_the_declaration_not_the_tool_name() -> None:
+    async def scenario() -> None:
+        preparation = Preparation(
+            messages=[
+                AssistantMessage(
+                    content=[
+                        # Calls a familiar name, but its tool declares nothing.
+                        ToolCallContent(
+                            id="c1", name="read", arguments={"path": "guessed.txt"}
+                        ),
+                        ToolCallContent(
+                            id="c2", name="look", arguments={"path": "declared.txt"}
+                        ),
+                    ],
+                    model="m",
+                )
+            ],
+            first_kept_entry_id="u1",
+            previous_summary=None,
+            tokens_before=10,
+        )
+        llm = FakeLLM([assistant(TextContent(text=SUMMARY))])
+
+        result = await summarize(
+            llm, preparation, tools=declared_registry().select(["look"])
+        )
+
+        assert result.read_files == ("declared.txt",)
+        assert "guessed.txt" not in result.text
+
+    asyncio.run(scenario())
+
+
+def test_a_second_summary_carries_the_first_ones_files() -> None:
+    async def scenario() -> None:
+        preparation = Preparation(
+            messages=[UserMessage(content="the next turns")],
+            first_kept_entry_id="u2",
+            previous_summary=SUMMARY,
+            tokens_before=10,
+            previous_read_files=("old.txt", "changed.txt"),
+            previous_modified_files=("changed.txt",),
+        )
+        llm = FakeLLM([assistant(TextContent(text="## Goal\nstill shipping"))])
+
+        result = await summarize(llm, preparation)
+
+        assert result.read_files == ("old.txt",)
+        assert result.modified_files == ("changed.txt",)
+        assert "<read-files>\nold.txt\n</read-files>" in result.text
+        assert "<modified-files>\nchanged.txt\n</modified-files>" in result.text
+
+    asyncio.run(scenario())
+
+
 def test_a_length_stop_below_the_output_limit_needs_recovery() -> None:
-    truncated = assistant(
-        stop_reason="length", usage=Usage(output_tokens=10)
-    )
+    truncated = assistant(stop_reason="length", usage=Usage(output_tokens=10))
     at_limit = assistant(stop_reason="length", usage=Usage(output_tokens=100))
     with_calls = assistant(
         ToolCallContent(id="c1", name="echo", arguments={"text": "x"}),

@@ -8,7 +8,7 @@ answer instead of writing it to the transcript. The kernel never sees
 
 from __future__ import annotations
 
-from typing import Any
+from typing import Any, Literal
 
 from app.core.events import (
     AgentEvent,
@@ -209,6 +209,23 @@ class Auditor:
             tokens_after=tokens_after,
             will_retry=will_retry,
             error_message=error_message,
+        )
+
+    async def queue_update(
+        self,
+        *,
+        kind: Literal["steering", "follow_up"],
+        taken: int,
+        pending: int,
+        epoch: int,
+    ) -> None:
+        await self._require_run().emit(
+            "queue_update",
+            step=self._step,
+            kind=kind,
+            taken=taken,
+            pending=pending,
+            epoch=epoch,
         )
 
     async def _finish_message(self, message: Message) -> None:

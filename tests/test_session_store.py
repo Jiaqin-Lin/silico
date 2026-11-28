@@ -13,10 +13,12 @@ import pytest
 
 from app.core.messages import (
     AssistantMessage,
+    BranchSummaryMessage,
     CompactionSummaryMessage,
     TextContent,
     ThinkingContent,
     ToolCallContent,
+    ToolResultMessage,
     Usage,
     UserMessage,
 )
@@ -258,6 +260,75 @@ def test_a_compaction_summary_keeps_its_boundary(backend: str) -> None:
             "user",
             "compactionSummary",
         ]
+
+    run(backend, scene)
+
+
+@pytest.mark.parametrize("backend", ["memory", "postgres"])
+def test_a_tool_result_is_written_once_per_call(backend: str) -> None:
+    async def scene(store: SessionStore) -> None:
+        await store.ensure("s1", agent="tester")
+        result = ToolResultMessage(
+            tool_call_id="c1", tool_name="echo", content="echo: hi"
+        )
+        await store.append("s1", [result], ids=["t1"])
+
+        # The same result under a new entry id is a retry, not a second result.
+        again = await store.append(
+            "s1",
+            [
+                ToolResultMessage(
+                    tool_call_id="c1", tool_name="echo", content="echo: hi"
+                )
+            ],
+            ids=["t2"],
+        )
+
+        assert again == []
+        assert [entry.id for entry in await store.path("s1")] == ["t1"]
+
+    run(backend, scene)
+
+
+@pytest.mark.parametrize("backend", ["memory", "postgres"])
+def test_two_results_for_one_tool_call_are_refused(backend: str) -> None:
+    async def scene(store: SessionStore) -> None:
+        await store.ensure("s1", agent="tester")
+        await store.append(
+            "s1",
+            [ToolResultMessage(tool_call_id="c1", tool_name="echo", content="one")],
+            ids=["t1"],
+        )
+
+        with pytest.raises(EntryConflict):
+            await store.append(
+                "s1",
+                [ToolResultMessage(tool_call_id="c1", tool_name="echo", content="two")],
+                ids=["t2"],
+            )
+
+        assert [entry.id for entry in await store.path("s1")] == ["t1"]
+
+    run(backend, scene)
+
+
+@pytest.mark.parametrize("backend", ["memory", "postgres"])
+def test_a_branch_summary_keeps_its_source(backend: str) -> None:
+    async def scene(store: SessionStore) -> None:
+        await store.ensure("s1", agent="tester")
+        await store.append("s1", [user()], ids=["u1"])
+        await store.append("s1", [answer("a")], ids=["a1"])
+        summary = BranchSummaryMessage(
+            summary="## Goal\nthe other path",
+            from_id="a1",
+            read_files=["a.txt"],
+            modified_files=["b.txt"],
+        )
+        await store.append("s1", [summary], ids=["b1"])
+
+        stored = (await store.messages("s1"))[-1]
+        assert stored == summary
+        assert (await store.get_entry("s1", "b1")).kind == "branchSummary"
 
     run(backend, scene)
 

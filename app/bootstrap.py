@@ -5,6 +5,7 @@ from dataclasses import dataclass
 from pathlib import Path
 
 from app.agent import AgentSession
+from app.agent.reaper import ReapedRun, reap_dead_runs
 from app.core.llm import StreamFn
 from app.core.tools import (
     ToolRegistry,
@@ -32,8 +33,10 @@ class Runtime:
     leases: PostgresLeaseStore
     inputs: PostgresInputStore
     events: EventBus
+    event_store: PostgresEventStore
     sink: BatchedEventSink
     session: AgentSession
+    recovered: list[ReapedRun]
 
     async def close(self) -> None:
         await self.sink.close()
@@ -47,6 +50,7 @@ async def build_runtime(
     tools: ToolRegistry | None = None,
     event_flush_interval_s: float = 0.5,
     event_skip: Collection[RunEventType] = ("message_delta",),
+    lease_ttl_s: float = 60.0,
 ) -> Runtime:
     settings = Settings.from_env()
 
@@ -60,9 +64,10 @@ async def build_runtime(
     store = PostgresSessionStore(database)
     leases = PostgresLeaseStore(database)
     inputs = PostgresInputStore(database)
+    event_store = PostgresEventStore(database)
     events = EventBus()
     sink = BatchedEventSink(
-        PostgresEventStore(database),
+        event_store,
         flush_interval_s=event_flush_interval_s,
         skip=event_skip,
     )
@@ -77,6 +82,13 @@ async def build_runtime(
         skills_root=(
             Path(settings.skills_dir) if settings.skills_dir is not None else None
         ),
+        lease_ttl_s=lease_ttl_s,
+    )
+    recovered = await reap_dead_runs(
+        store=store,
+        leases=leases,
+        events=event_store,
+        lease_ttl_s=lease_ttl_s,
     )
 
     return Runtime(
@@ -85,6 +97,8 @@ async def build_runtime(
         leases=leases,
         inputs=inputs,
         events=events,
+        event_store=event_store,
         sink=sink,
         session=session,
+        recovered=recovered,
     )

@@ -27,6 +27,7 @@ RunEventType = Literal[
     "turn_end",
     "compaction_start",
     "compaction_end",
+    "queue_update",
     "run_finished",
     "run_failed",
     "run_cancelled",
@@ -39,12 +40,10 @@ RunEventSubscription = RunEventType | Literal["*"]
 RunStatus = Literal["running", "completed", "failed", "cancelled"]
 
 
-class EventError(Exception):
-    ...
+class EventError(Exception): ...
 
 
-class InvalidEvent(EventError, ValueError):
-    ...
+class InvalidEvent(EventError, ValueError): ...
 
 
 @dataclass(frozen=True, slots=True)
@@ -156,6 +155,14 @@ class CompactionEndPayload(Payload):
     error_message: str | None = None
 
 
+class QueueUpdatePayload(Payload):
+    step: int = Field(ge=0)
+    kind: Literal["steering", "follow_up"]
+    taken: int = Field(ge=0)
+    pending: int = Field(ge=0)
+    epoch: int = Field(ge=1)
+
+
 class RunFinishedPayload(Payload):
     stop_reason: Literal["completed", "max_steps"]
     output: str
@@ -190,6 +197,7 @@ PAYLOADS: dict[RunEventType, type[Payload]] = {
     "turn_end": TurnEndPayload,
     "compaction_start": CompactionStartPayload,
     "compaction_end": CompactionEndPayload,
+    "queue_update": QueueUpdatePayload,
     "run_finished": RunFinishedPayload,
     "run_failed": RunFailedPayload,
     "run_cancelled": RunCancelledPayload,
@@ -208,14 +216,11 @@ def validate_payload(
     except ValidationError as exc:
         raise InvalidEvent(f"{event_type} payload is invalid: {exc}") from exc
     except (TypeError, ValueError) as exc:
-        raise InvalidEvent(
-            f"{event_type} payload cannot be serialized: {exc}"
-        ) from exc
+        raise InvalidEvent(f"{event_type} payload cannot be serialized: {exc}") from exc
 
 
 class EventStore(Protocol):
-    async def append(self, events: Sequence[RunEvent]) -> None:
-        ...
+    async def append(self, events: Sequence[RunEvent]) -> None: ...
 
     async def read_run(
         self,
@@ -223,8 +228,7 @@ class EventStore(Protocol):
         *,
         after_seq: int = 0,
         limit: int | None = None,
-    ) -> list[RunEvent]:
-        ...
+    ) -> list[RunEvent]: ...
 
     async def read_session(
         self,
@@ -232,11 +236,9 @@ class EventStore(Protocol):
         *,
         after_ord: int = 0,
         limit: int | None = None,
-    ) -> list[RunEvent]:
-        ...
+    ) -> list[RunEvent]: ...
 
-    async def read_run_state(self, run_id: str) -> RunState | None:
-        ...
+    async def read_run_state(self, run_id: str) -> RunState | None: ...
 
     async def list_runs(
         self,
@@ -244,5 +246,8 @@ class EventStore(Protocol):
         *,
         status: RunStatus | None = None,
         limit: int = 50,
-    ) -> list[RunState]:
+    ) -> list[RunState]: ...
+
+    async def list_running(self) -> list[RunState]:
+        """Every run the store still calls running, oldest first."""
         ...

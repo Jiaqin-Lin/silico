@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+from collections.abc import Sequence
 from dataclasses import dataclass
 
 from app.core.messages import CompactionSummaryMessage
@@ -18,13 +19,19 @@ class CompactionResult:
 
 
 def compaction_entry(
-    preparation: Preparation, summary: str
+    preparation: Preparation,
+    summary: str,
+    *,
+    read_files: Sequence[str] = (),
+    modified_files: Sequence[str] = (),
 ) -> CompactionSummaryMessage:
     """The message that replaces the summarized turns in the model context."""
     return CompactionSummaryMessage(
         summary=summary,
         tokens_before=preparation.tokens_before,
         first_kept_entry_id=preparation.first_kept_entry_id,
+        read_files=list(read_files),
+        modified_files=list(modified_files),
     )
 
 

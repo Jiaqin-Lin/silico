@@ -46,8 +46,46 @@
 3. 在 `app/bootstrap.py` 的默认注册表里加上它。
 4. 在 `tests/` 里加一个测试文件，覆盖成功、参数错误、截断三种情况。
 
+```python
+class WordCountArgs(BaseModel):
+    path: str = Field(description="File to count")
+
+
+@tool(
+    WordCountArgs,
+    name="word_count",
+    description="Count the words in a file",
+    timeout_s=10.0,
+    truncate="head",
+    resources=lambda args: ([args.path], []),
+)
+def word_count(args: WordCountArgs, ctx: ToolContext) -> str:
+    """Count the words in one UTF-8 file."""
+    return str(len(resolve_path(args.path, ctx.cwd).read_text().split()))
+```
+
+`resources` 是摘要资源清单的唯一来源；`agent/compaction` 不按工具名猜读过什么。失败用
+`ToolFailure(content, details=...)`，让 `details` 与模型看到的文本说同一件事。
+
 ## 新增一个钩子
 
-1. 在 `app/core/agent.py` 的 `AgentOptions` 里加字段，写明调用点。
+1. 在 `app/core/agent.py` 的 `AgentOptions` 里加字段，docstring 写明调用点。
 2. 在 `app/core/agent_loop.py` 的对应位置调用它；钩子只能观察或替换上下文，不能改事件顺序。
-3. 在 `tests/test_agent_loop.py` 里锁住调用时机。
+3. 会改变流程的钩子返回 tagged union（`TurnDecision` / `ToolCallDecision` / `TurnUpdate`）；
+   替换上下文的钩子返回新的 `list`。不加布尔开关参数。
+4. 在 `tests/test_agent_loop.py` 里锁住调用时机。
+
+```python
+# app/agent/context.py
+async def convert_to_llm(messages: list[Message]) -> list[Message]:
+    return [
+        UserMessage(content=render_branch_summary(message.summary))
+        if isinstance(message, BranchSummaryMessage)
+        else message
+        for message in messages
+    ]
+
+
+# 组装点
+AgentOptions(..., convert_to_llm=convert_to_llm)
+```

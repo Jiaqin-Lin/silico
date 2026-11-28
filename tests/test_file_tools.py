@@ -15,9 +15,7 @@ from app.core.tools import (
 def run_tool(tool, arguments: dict, cwd: Path):
     async def scenario():
         registry = ToolRegistry([tool])
-        return await registry.call(
-            tool.name, arguments, ToolContext(cwd=cwd)
-        )
+        return await registry.call(tool.name, arguments, ToolContext(cwd=cwd))
 
     return asyncio.run(scenario())
 
@@ -176,6 +174,8 @@ def test_bash_non_zero_exit_keeps_the_output(tmp_path: Path) -> None:
     assert "before" in result.content
     assert "code 3" in result.content
     assert result.details == {"exit_code": 3}
+    # The structured detail and the model-facing sentence say the same thing.
+    assert str(result.details["exit_code"]) in result.content
 
 
 def test_bash_timeout_kills_the_command(tmp_path: Path) -> None:
@@ -214,15 +214,14 @@ def test_builtin_tools_declare_the_paths_they_touch() -> None:
     )
 
     assert write_tool.resources is not None
-    assert write_tool.resources(
-        write_tool.args_model(path="b.txt", content="")
-    ) == ([], ["b.txt"])
+    assert write_tool.resources(write_tool.args_model(path="b.txt", content="")) == (
+        [],
+        ["b.txt"],
+    )
 
     assert edit_tool.resources is not None
     assert edit_tool.resources(
-        edit_tool.args_model(
-            path="c.txt", edits=[Edit(oldText="x", newText="y")]
-        )
+        edit_tool.args_model(path="c.txt", edits=[Edit(oldText="x", newText="y")])
     ) == ([], ["c.txt"])
 
     assert bash_tool.resources is None

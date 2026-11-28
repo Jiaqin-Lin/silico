@@ -97,9 +97,7 @@ def edit_tool(args: EditArgs, ctx: ToolContext) -> str:
         old = _normalize(edit.oldText)
         new = _normalize(edit.newText)
         if old == "":
-            raise ValueError(
-                f"edits[{index}].oldText must not be empty in {args.path}"
-            )
+            raise ValueError(f"edits[{index}].oldText must not be empty in {args.path}")
         occurrences = normalized.count(old)
         if occurrences == 0:
             raise ValueError(
@@ -112,9 +110,7 @@ def edit_tool(args: EditArgs, ctx: ToolContext) -> str:
                 f"{args.path}; each oldText must be unique"
             )
         start = normalized.index(old)
-        matches.append(
-            _Match(index=index, start=start, end=start + len(old), text=new)
-        )
+        matches.append(_Match(index=index, start=start, end=start + len(old), text=new))
 
     ordered = sorted(matches, key=lambda item: item.start)
     for previous, current in zip(ordered, ordered[1:], strict=False):

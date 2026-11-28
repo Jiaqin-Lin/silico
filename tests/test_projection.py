@@ -60,9 +60,9 @@ def test_a_newer_summary_replaces_the_older_one() -> None:
         await summarize(store, "the first summary", path[2].id)
         # A compaction only ever summarizes up to the newest summary, so the
         # second cut lands after it, never before.
-        kept = (
-            await store.append("s1", [UserMessage(content="the next question")])
-        )[0].id
+        kept = (await store.append("s1", [UserMessage(content="the next question")]))[
+            0
+        ].id
         second = await summarize(store, "the second summary", kept)
 
         projected = project_entries(await store.path("s1"))

@@ -22,6 +22,7 @@ from app.core.messages import (
     TextContent,
     ThinkingContent,
     ToolCallContent,
+    ToolResultMessage,
     Usage,
     UserMessage,
 )
@@ -102,6 +103,35 @@ def make_tools(recorder: list[dict[str, Any]]) -> list[Tool]:
     return registry.select(registry.names())
 
 
+def declared_registry() -> ToolRegistry:
+    """Two tools that declare which files they read and change."""
+
+    class PathArgs(BaseModel):
+        path: str
+
+    @tool(
+        PathArgs,
+        name="look",
+        description="Look at a file",
+        timeout_s=1.0,
+        resources=lambda args: ([args.path], []),
+    )
+    def look(args: PathArgs, ctx: ToolContext) -> str:
+        return "seen"
+
+    @tool(
+        PathArgs,
+        name="change",
+        description="Change a file",
+        timeout_s=1.0,
+        resources=lambda args: ([], [args.path]),
+    )
+    def change(args: PathArgs, ctx: ToolContext) -> str:
+        return "changed"
+
+    return ToolRegistry([look, change])
+
+
 def make_config(
     *, tools: tuple[str, ...] = ("echo",), max_steps: int = 4, **overrides: Any
 ) -> AgentConfig:
@@ -149,6 +179,13 @@ def make_payload(event_type: str = "run_started", **overrides: Any) -> dict[str,
             "duration_ms": 1.0,
         },
         "turn_end": {"step": 1, "stop_reason": "stop"},
+        "queue_update": {
+            "step": 1,
+            "kind": "steering",
+            "taken": 1,
+            "pending": 0,
+            "epoch": 1,
+        },
         "run_finished": {
             "stop_reason": "completed",
             "output": "hi",
@@ -320,6 +357,12 @@ class InMemoryLeaseStore:
             and current.expires_at > self._clock.now()
         )
 
+    async def live(self, session_id: str) -> Lease | None:
+        current = self._leases.get(session_id)
+        if current is None or current.expires_at <= self._clock.now():
+            return None
+        return current
+
     def current(self, session_id: str) -> Lease | None:
         return self._leases.get(session_id)
 
@@ -490,6 +533,20 @@ class InMemorySessionStore:
                     )
                 parent = existing.id
                 continue
+
+            # A tool call owns its result: retrying the same result under a new
+            # entry id must not write it twice.
+            if isinstance(message, ToolResultMessage):
+                prior = self._find_tool_result(session_id, message.tool_call_id)
+                if prior is not None:
+                    if not same_message(prior.message, message):
+                        raise EntryConflict(
+                            f"tool call {message.tool_call_id} already has a "
+                            "different result"
+                        )
+                    parent = prior.id
+                    continue
+
             entry = Entry.of(
                 message,
                 session_id=session_id,
@@ -604,6 +661,18 @@ class InMemorySessionStore:
         if entry is None or entry.session_id != session_id:
             raise UnknownEntry(f"entry {entry_id} is not in session {session_id}")
         return entry
+
+    def _find_tool_result(self, session_id: str, tool_call_id: str) -> Entry | None:
+        return next(
+            (
+                entry
+                for entry in self._entries.values()
+                if entry.session_id == session_id
+                and isinstance(entry.message, ToolResultMessage)
+                and entry.message.tool_call_id == tool_call_id
+            ),
+            None,
+        )
 
 
 __all__ = ["InMemorySessionStore"]

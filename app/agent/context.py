@@ -10,10 +10,22 @@ from __future__ import annotations
 from collections.abc import Sequence
 
 from app.core.agent_loop import TransformContext
-from app.core.messages import Message, SystemMessage, is_aborted
+from app.core.messages import (
+    BranchSummaryMessage,
+    Message,
+    SystemMessage,
+    UserMessage,
+    is_aborted,
+)
 from app.core.tool_execution import complete_tool_rounds
 
 from .skills import Skill, format_skills_for_prompt
+
+BRANCH_SUMMARY_PREFIX = (
+    "The following is a summary of a branch that this conversation came back "
+    "from:\n\n<summary>\n"
+)
+BRANCH_SUMMARY_SUFFIX = "</summary>"
 
 
 def visible_skills(skills: Sequence[Skill]) -> list[Skill]:
@@ -40,6 +52,23 @@ def transform_context(system_prompt: str) -> TransformContext:
     return transform
 
 
+def render_branch_summary(summary: str) -> str:
+    """The branch summary as the model reads it; the wording is pi's."""
+    return f"{BRANCH_SUMMARY_PREFIX}{summary}{BRANCH_SUMMARY_SUFFIX}"
+
+
+async def convert_to_llm(messages: list[Message]) -> list[Message]:
+    """Render our own message kinds as provider messages the model can read."""
+    return [
+        UserMessage(
+            content=render_branch_summary(message.summary), timestamp=message.timestamp
+        )
+        if isinstance(message, BranchSummaryMessage)
+        else message
+        for message in messages
+    ]
+
+
 def context_messages(messages: list[Message]) -> list[Message]:
     """The part of a stored transcript that belongs in the model context."""
     return complete_tool_rounds(
@@ -52,8 +81,12 @@ def context_messages(messages: list[Message]) -> list[Message]:
 
 
 __all__ = [
+    "BRANCH_SUMMARY_PREFIX",
+    "BRANCH_SUMMARY_SUFFIX",
     "compose_system_prompt",
     "context_messages",
+    "convert_to_llm",
+    "render_branch_summary",
     "transform_context",
     "visible_skills",
 ]

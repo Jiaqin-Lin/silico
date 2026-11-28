@@ -40,6 +40,11 @@ class InputQueue:
     async def pending(self, *, epoch: int | None = None) -> list[QueuedInput]:
         return await self._inputs.pending(self._session_id, epoch=epoch)
 
+    async def count(self, kind: InputKind, *, epoch: int) -> int:
+        """How many messages of this kind are still waiting for this run."""
+        waiting = await self._inputs.pending(self._session_id, epoch=epoch)
+        return sum(1 for item in waiting if item.kind == kind)
+
     async def clear(self, *, epoch: int) -> int:
         return await self._inputs.clear(self._session_id, epoch=epoch)
 

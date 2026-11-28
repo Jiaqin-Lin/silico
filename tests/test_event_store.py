@@ -44,6 +44,26 @@ def test_written_events_come_back_in_order() -> None:
     asyncio.run(scenario())
 
 
+def test_a_queue_update_roundtrips() -> None:
+    async def scenario() -> None:
+        async with postgres() as database:
+            store = PostgresEventStore(database)
+            await store.append([event(seq=1), event("queue_update", seq=2)])
+
+            stored = await store.read_run("r1")
+
+            assert stored[1].type == "queue_update"
+            assert stored[1].payload == {
+                "step": 1,
+                "kind": "steering",
+                "taken": 1,
+                "pending": 0,
+                "epoch": 1,
+            }
+
+    asyncio.run(scenario())
+
+
 def test_the_same_event_is_stored_once() -> None:
     async def scenario() -> None:
         async with postgres() as database:
@@ -70,9 +90,7 @@ def test_reads_follow_the_run_order_not_the_insert_order() -> None:
 
             stored = await store.read_run("r1")
             assert [item.seq for item in stored] == [1, 2]
-            assert [item.ord for item in stored] == sorted(
-                item.ord for item in stored
-            )
+            assert [item.ord for item in stored] == sorted(item.ord for item in stored)
 
     asyncio.run(scenario())
 
@@ -219,9 +237,7 @@ def test_a_late_batch_cannot_move_a_finished_run_backwards() -> None:
     async def scenario() -> None:
         async with postgres() as database:
             store = PostgresEventStore(database)
-            await store.append(
-                [event(seq=1), run_event("r1", "run_finished", 5)]
-            )
+            await store.append([event(seq=1), run_event("r1", "run_finished", 5)])
             # seq 3 从未写过，数据库允许写入；投影不能因此回到 running。
             await store.append([run_event("r1", "turn_end", 3)])
 
@@ -236,12 +252,8 @@ def test_runs_can_be_listed_by_session_and_status() -> None:
     async def scenario() -> None:
         async with postgres() as database:
             store = PostgresEventStore(database)
-            await store.append(
-                [event(seq=1), run_event("r1", "run_finished", 2)]
-            )
-            await store.append(
-                [run_event("r2", "run_started", 1)]
-            )
+            await store.append([event(seq=1), run_event("r1", "run_finished", 2)])
+            await store.append([run_event("r2", "run_started", 1)])
 
             runs = await store.list_runs("s1")
             assert {run.id for run in runs} == {"r1", "r2"}

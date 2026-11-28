@@ -10,7 +10,14 @@ from app.core.messages import Message
 if TYPE_CHECKING:
     from .lease import Lease
 
-EntryKind = Literal["system", "user", "assistant", "toolResult", "compactionSummary"]
+EntryKind = Literal[
+    "system",
+    "user",
+    "assistant",
+    "toolResult",
+    "compactionSummary",
+    "branchSummary",
+]
 
 
 class _Current:

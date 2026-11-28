@@ -258,9 +258,7 @@ async def _run_loop(
             if decision is not None and decision.context is not None:
                 current = decision.context
 
-            explicit_continue = (
-                decision is not None and decision.action == "continue"
-            )
+            explicit_continue = decision is not None and decision.action == "continue"
             pending = await _take(config.get_steering_messages)
             if has_more_tool_calls or pending:
                 explicit_continue = False

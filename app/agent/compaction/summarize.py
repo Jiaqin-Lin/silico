@@ -1,65 +1,103 @@
 """Ask the model for a structured summary of the turns being dropped.
 
 The conversation is serialized as text, not replayed as messages: otherwise the
-model treats the summary request as a conversation to continue.
+model treats the summary request as a conversation to continue. The summary is
+followed by the files the dropped tool calls declared they touched.
 """
 
 from __future__ import annotations
 
-import json
+from collections.abc import Sequence
+from dataclasses import dataclass
 
 from app.core.llm import StreamFn, StreamOptions, StreamRequest
-from app.core.messages import (
-    AssistantMessage,
-    Message,
-    SystemMessage,
-    ToolCallContent,
-    ToolResultMessage,
-    UserMessage,
-)
+from app.core.messages import AssistantMessage, SystemMessage, UserMessage
+from app.core.tools import Tool
 from app.llm.errors import is_context_overflow
 
 from .errors import CompactionError
 from .prepare import Preparation
+from .resources import collect_resources, format_file_operations
+from .serialize import serialize_conversation
 
-TOOL_RESULT_MAX_CHARS = 2000
+SUMMARIZATION_SYSTEM_PROMPT = (
+    "You are a context summarization assistant. Your task is to read a "
+    "conversation between a user and an AI assistant, then produce a structured "
+    "summary following the exact format specified.\n\n"
+    "Do NOT continue the conversation. Do NOT respond to any questions in the "
+    "conversation. ONLY output the structured summary."
+)
+
+
+@dataclass(frozen=True, slots=True)
+class Summary:
+    """Summary text and the files behind it, as stored on the entry."""
+
+    text: str
+    read_files: tuple[str, ...] = ()
+    modified_files: tuple[str, ...] = ()
 
 
 async def summarize(
     llm: StreamFn,
     preparation: Preparation,
     *,
+    tools: Sequence[Tool] = (),
     model: str | None = None,
     instructions: str | None = None,
-) -> str:
+) -> Summary:
     """One summary request; raises `CompactionError` when it does not produce text."""
     prompt = _UPDATE_PROMPT if preparation.previous_summary else _INITIAL_PROMPT
     if instructions:
         prompt = f"{prompt}\n\nAdditional focus: {instructions}"
 
-    parts = [f"<conversation>\n{_serialize(preparation.messages)}\n</conversation>"]
+    parts = [
+        f"<conversation>\n{serialize_conversation(preparation.messages)}\n"
+        "</conversation>"
+    ]
     if preparation.previous_summary:
         parts.append(
             f"<previous-summary>\n{preparation.previous_summary}\n</previous-summary>"
         )
     parts.append(prompt)
 
+    text = await complete_summary(
+        llm, "\n\n".join(parts), model=model, what="summarization"
+    )
+
+    operations = collect_resources(preparation.messages, tools)
+    operations.include(
+        preparation.previous_read_files, preparation.previous_modified_files
+    )
+    read_files, modified_files = operations.lists()
+    text += format_file_operations(read_files, modified_files)
+    return Summary(
+        text=text,
+        read_files=tuple(read_files),
+        modified_files=tuple(modified_files),
+    )
+
+
+async def complete_summary(
+    llm: StreamFn, prompt: str, *, model: str | None, what: str
+) -> str:
+    """Send one summarization request and return its text, or raise."""
     reply = await llm(
         StreamRequest(
             messages=[
-                SystemMessage(content=_SYSTEM_PROMPT),
-                UserMessage(content="\n\n".join(parts)),
+                SystemMessage(content=SUMMARIZATION_SYSTEM_PROMPT),
+                UserMessage(content=prompt),
             ],
             options=StreamOptions(model=model),
         )
     )
 
-    failure = _summary_failure(reply)
+    failure = _summary_failure(reply, what)
     if failure is not None:
         raise CompactionError(failure)
     summary = reply.text.strip()
     if not summary:
-        raise CompactionError("summarization returned no text")
+        raise CompactionError(f"{what} returned no text")
     return summary
 
 
@@ -75,58 +113,15 @@ def needs_recovery(message: AssistantMessage, max_tokens: int | None) -> bool:
     )
 
 
-def _summary_failure(reply: AssistantMessage) -> str | None:
+def _summary_failure(reply: AssistantMessage, what: str) -> str | None:
     if reply.stop_reason == "error":
-        return f"summarization failed: {reply.error_message or 'unknown error'}"
+        return f"{what} failed: {reply.error_message or 'unknown error'}"
     if reply.stop_reason == "length":
-        return "summarization hit the output token limit"
+        return f"{what} hit the output token limit"
     if reply.tool_calls:
-        return "summarization attempted to call a tool"
+        return f"{what} attempted to call a tool"
     return None
 
-
-def _serialize(messages: list[Message]) -> str:
-    parts: list[str] = []
-    for message in messages:
-        if isinstance(message, UserMessage):
-            parts.append(f"[User]: {message.content}")
-        elif isinstance(message, AssistantMessage):
-            if message.text:
-                parts.append(f"[Assistant]: {message.text}")
-            calls = [_describe_call(call) for call in message.tool_calls]
-            if calls:
-                parts.append(f"[Assistant tool calls]: {'; '.join(calls)}")
-        elif isinstance(message, ToolResultMessage):
-            content = message.content.strip()
-            if content:
-                parts.append(f"[Tool result]: {_truncate(content)}")
-    return "\n\n".join(parts)
-
-
-def _describe_call(call: ToolCallContent) -> str:
-    arguments = ", ".join(
-        f"{name}={json.dumps(value, ensure_ascii=False)}"
-        for name, value in call.arguments.items()
-    )
-    return f"{call.name}({arguments})"
-
-
-def _truncate(text: str) -> str:
-    if len(text) <= TOOL_RESULT_MAX_CHARS:
-        return text
-    truncated = len(text) - TOOL_RESULT_MAX_CHARS
-    return (
-        f"{text[:TOOL_RESULT_MAX_CHARS]}\n\n[... {truncated} more characters truncated]"
-    )
-
-
-_SYSTEM_PROMPT = (
-    "You are a context summarization assistant. Your task is to read a "
-    "conversation between a user and an AI assistant, then produce a structured "
-    "summary following the exact format specified.\n\n"
-    "Do NOT continue the conversation. Do NOT respond to any questions in the "
-    "conversation. ONLY output the structured summary."
-)
 
 _INITIAL_PROMPT = (
     "The messages above are a conversation to summarize. Create a structured "
@@ -190,4 +185,10 @@ _UPDATE_PROMPT = (
     "and error messages."
 )
 
-__all__ = ["needs_recovery", "summarize"]
+__all__ = [
+    "SUMMARIZATION_SYSTEM_PROMPT",
+    "Summary",
+    "complete_summary",
+    "needs_recovery",
+    "summarize",
+]

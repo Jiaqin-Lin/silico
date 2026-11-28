@@ -6,6 +6,7 @@ from typing import Any
 
 from app.core.messages import (
     AssistantMessage,
+    BranchSummaryMessage,
     CompactionSummaryMessage,
     Message,
     SystemMessage,
@@ -20,12 +21,12 @@ from app.core.messages import (
 CHARS_PER_TOKEN = 3.5
 
 _CJK_RANGES = (
-    (0x3040, 0x30FF), 
-    (0x3400, 0x4DBF), 
-    (0x4E00, 0x9FFF), 
-    (0xAC00, 0xD7AF), 
-    (0xF900, 0xFAFF), 
-    (0xFF00, 0xFFEF), 
+    (0x3040, 0x30FF),
+    (0x3400, 0x4DBF),
+    (0x4E00, 0x9FFF),
+    (0xAC00, 0xD7AF),
+    (0xF900, 0xFAFF),
+    (0xFF00, 0xFFEF),
 )
 
 
@@ -43,7 +44,7 @@ def estimate_text_tokens(text: str) -> int:
 
 
 def estimate_message_tokens(message: Message) -> int:
-    if isinstance(message, CompactionSummaryMessage):
+    if isinstance(message, (CompactionSummaryMessage, BranchSummaryMessage)):
         return estimate_text_tokens(message.summary)
 
     if isinstance(message, (SystemMessage, UserMessage, ToolResultMessage)):

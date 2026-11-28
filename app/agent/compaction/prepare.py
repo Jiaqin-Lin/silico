@@ -24,16 +24,18 @@ class Preparation:
     first_kept_entry_id: str
     previous_summary: str | None
     tokens_before: int
+    previous_read_files: tuple[str, ...] = ()
+    previous_modified_files: tuple[str, ...] = ()
 
 
 def prepare(entries: list[Entry], *, keep_recent_tokens: int) -> Preparation | None:
     """Messages to summarize and the entry the kept tail starts at, or None."""
     projected = project_entries(entries)
     start = 0
-    previous_summary = None
+    previous: CompactionSummaryMessage | None = None
     if projected and isinstance(projected[0].message, CompactionSummaryMessage):
         start = 1
-        previous_summary = projected[0].message.summary
+        previous = projected[0].message
 
     first_kept = _first_kept(projected, start, keep_recent_tokens)
     if first_kept is None:
@@ -50,8 +52,12 @@ def prepare(entries: list[Entry], *, keep_recent_tokens: int) -> Preparation | N
     return Preparation(
         messages=messages,
         first_kept_entry_id=projected[first_kept].id,
-        previous_summary=previous_summary,
+        previous_summary=None if previous is None else previous.summary,
         tokens_before=estimate_messages_tokens([entry.message for entry in projected]),
+        previous_read_files=() if previous is None else tuple(previous.read_files),
+        previous_modified_files=(
+            () if previous is None else tuple(previous.modified_files)
+        ),
     )
 
 

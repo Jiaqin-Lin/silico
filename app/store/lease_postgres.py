@@ -17,6 +17,11 @@ LEASE_COLUMNS = "session_id, holder, epoch, expires_at"
 
 _SELECT_LEASE = f"select {LEASE_COLUMNS} from session_lease where session_id = %s"
 
+_LIVE_SESSION_LEASE = (
+    f"select {LEASE_COLUMNS} from session_lease "
+    "where session_id = %s and expires_at > now()"
+)
+
 
 _INSERT_LEASE = f"""
 insert into session_lease (session_id, holder, epoch, expires_at)
@@ -180,6 +185,12 @@ class PostgresLeaseStore:
     async def holds(self, lease: Lease) -> bool:
         async with self._db.transaction(readonly=True) as tx:
             return await lease_is_live(tx, lease)
+
+    async def live(self, session_id: str) -> Lease | None:
+        async with self._db.transaction(readonly=True) as tx:
+            cursor = await tx.execute(_LIVE_SESSION_LEASE, (session_id,))
+            row = await cursor.fetchone()
+            return _to_lease(row) if row is not None else None
 
 
 __all__ = [

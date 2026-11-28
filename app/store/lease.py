@@ -60,6 +60,10 @@ class LeaseStore(Protocol):
         """Whether this lease is still live at the epoch it names."""
         ...
 
+    async def live(self, session_id: str) -> Lease | None:
+        """The live lease on this session, or None when nobody may write."""
+        ...
+
 
 class LeasedSessionStore:
     """The session store as one lease holder sees it: writes carry the lease.

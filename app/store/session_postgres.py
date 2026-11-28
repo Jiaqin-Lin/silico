@@ -3,13 +3,13 @@ from __future__ import annotations
 from collections.abc import Sequence
 from typing import Any
 
-from psycopg import AsyncConnection
+from psycopg import AsyncConnection, errors
 from psycopg.types.json import Jsonb
 from pydantic import TypeAdapter
 
 from app.core.clock import SYSTEM_CLOCK, Clock
 from app.core.ids import DEFAULT_IDS, IdSource
-from app.core.messages import Message
+from app.core.messages import Message, ToolResultMessage
 
 from .db import Database
 from .lease import Lease
@@ -56,6 +56,12 @@ _DELETE_SESSION = "delete from session where id = %s"
 
 _SELECT_ENTRY = f"""
 select {ENTRY_COLUMNS} from entry where id = %s and session_id = %s
+"""
+
+_SELECT_TOOL_RESULT = f"""
+select {ENTRY_COLUMNS} from entry
+where session_id = %s and kind = 'toolResult'
+  and payload->>'tool_call_id' = %s
 """
 
 _SELECT_ENTRIES = f"""
@@ -126,6 +132,14 @@ async def select_entry(
     conn: AsyncConnection, session_id: str, entry_id: str
 ) -> Entry | None:
     cursor = await conn.execute(_SELECT_ENTRY, (entry_id, session_id))
+    row = await cursor.fetchone()
+    return to_entry(row) if row is not None else None
+
+
+async def select_tool_result(
+    conn: AsyncConnection, session_id: str, tool_call_id: str
+) -> Entry | None:
+    cursor = await conn.execute(_SELECT_TOOL_RESULT, (session_id, tool_call_id))
     row = await cursor.fetchone()
     return to_entry(row) if row is not None else None
 
@@ -237,6 +251,21 @@ class PostgresSessionStore:
                     parent = existing.id
                     continue
 
+                # A tool call owns its result: retrying the same result under a
+                # new entry id must not write it twice.
+                if isinstance(message, ToolResultMessage):
+                    prior = await select_tool_result(
+                        tx, session_id, message.tool_call_id
+                    )
+                    if prior is not None:
+                        if not same_message(prior.message, message):
+                            raise EntryConflict(
+                                f"tool call {message.tool_call_id} already has a "
+                                "different result"
+                            )
+                        parent = prior.id
+                        continue
+
                 candidate = Entry.of(
                     message,
                     session_id=session_id,
@@ -244,7 +273,14 @@ class PostgresSessionStore:
                     parent_id=parent,
                     created_at=self._clock.now(),
                 )
-                stored = await insert_entry(tx, candidate)
+                try:
+                    stored = await insert_entry(tx, candidate)
+                except errors.UniqueViolation as exc:
+                    if isinstance(message, ToolResultMessage):
+                        raise EntryConflict(
+                            f"tool call {message.tool_call_id} already has a result"
+                        ) from exc
+                    raise
                 if stored is None:
                     if await select_entry(tx, session_id, entry_id) is None:
                         raise UnknownEntry(

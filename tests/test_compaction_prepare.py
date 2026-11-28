@@ -33,6 +33,7 @@ def test_the_cut_keeps_the_newest_turns_that_fit() -> None:
 
     asyncio.run(scenario())
 
+
 def test_a_session_that_fits_has_nothing_to_compact() -> None:
     async def scenario() -> None:
         store = InMemorySessionStore()
@@ -42,6 +43,7 @@ def test_a_session_that_fits_has_nothing_to_compact() -> None:
         assert prepare(path, keep_recent_tokens=20_000) is None
 
     asyncio.run(scenario())
+
 
 def test_a_second_compaction_starts_after_the_previous_summary() -> None:
     async def scenario() -> None:

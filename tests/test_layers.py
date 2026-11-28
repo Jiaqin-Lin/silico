@@ -43,9 +43,7 @@ def _imports(path: Path) -> set[str]:
 
 def _app_modules(directory: Path) -> list[Path]:
     return sorted(
-        path
-        for path in directory.rglob("*.py")
-        if "__pycache__" not in path.parts
+        path for path in directory.rglob("*.py") if "__pycache__" not in path.parts
     )
 
 
@@ -76,9 +74,7 @@ def test_agent_depends_on_the_stream_protocol_not_litellm() -> None:
 
 def test_settings_is_the_bottom_layer() -> None:
     path = APP / "settings.py"
-    assert not [
-        module for module in _imports(path) if module.startswith("app.")
-    ]
+    assert not [module for module in _imports(path) if module.startswith("app.")]
 
 
 def test_no_module_still_lives_under_app_infra() -> None:

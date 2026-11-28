@@ -39,6 +39,9 @@ def test_a_runtime_answers_and_writes_both_records() -> None:
             ),
             tools=make_registry([]),
         )
+        # Nothing was left running before this process started.
+        assert runtime.recovered == []
+
         try:
             result = await runtime.session.say(
                 session_id="boot1",

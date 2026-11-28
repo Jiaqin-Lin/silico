@@ -224,7 +224,7 @@ def test_a_fork_below_an_answer_writes_a_second_path() -> None:
 
             # The run recorded where it started, so a trace can show the fork.
             await sink.flush()
-            started = (await run_events(database, result.run_id))[0]
+            started = (await run_events(database, result.run.run_id))[0]
             assert started.payload["current_entry_id"] == answer
 
             await assert_no_question_below_a_question(store, "s1")

@@ -11,7 +11,7 @@ from __future__ import annotations
 import asyncio
 import contextlib
 import logging
-from collections.abc import AsyncIterator
+from collections.abc import AsyncIterator, Sequence
 from contextlib import asynccontextmanager
 from dataclasses import dataclass, field
 from pathlib import Path
@@ -30,7 +30,13 @@ from app.core.clock import SYSTEM_CLOCK, Clock
 from app.core.events import AgentEvent, MessageEnd, TurnEnd
 from app.core.ids import DEFAULT_IDS, IdSource
 from app.core.llm import StreamFn, StreamOptions
-from app.core.messages import AssistantMessage, Message, SystemMessage, Usage
+from app.core.messages import (
+    AssistantMessage,
+    BranchSummaryMessage,
+    Message,
+    SystemMessage,
+    Usage,
+)
 from app.core.tools import Tool, ToolContext, ToolRegistry
 from app.llm.estimate import context_tokens, estimate_messages_tokens
 from app.store.bus import EventBus
@@ -44,22 +50,26 @@ from app.store.lease import (
     LeaseStore,
 )
 from app.store.projection import project
-from app.store.session import SessionError, SessionStore
+from app.store.session import Entry, SessionError, SessionStore
 
 from .audit import Auditor
 from .compaction import (
     CompactionError,
     CompactionResult,
     NothingToCompact,
+    Summary,
+    collect_branch_entries,
     compaction_entry,
     needs_recovery,
     prepare,
     summarize,
+    summarize_branch,
 )
 from .config import AgentConfig
 from .context import (
     compose_system_prompt,
     context_messages,
+    convert_to_llm,
     transform_context,
     visible_skills,
 )
@@ -100,6 +110,15 @@ class RunResult:
     duration_ms: float
     messages: list[Message]
     error_message: str | None = None
+
+
+@dataclass(slots=True)
+class ForkResult:
+    """A fork's run, plus the branch summary it did or did not store."""
+
+    run: RunResult
+    summary_entry_id: str | None
+    summary_error: str | None
 
 
 class AgentSession:
@@ -153,15 +172,53 @@ class AgentSession:
         text: str,
         config: AgentConfig,
         skill: str | None = None,
-    ) -> RunResult:
+        summarize: bool = False,
+        summary_instructions: str | None = None,
+    ) -> ForkResult:
         """Move the session head below an answer, then answer on the new branch."""
         # Read before taking the lease: asking for an unknown session must say
         # so, and taking a lease on it would create the row first.
         _require_forkable(await self._store.get_entry(session_id, from_entry_id))
         await self._ensure_session(session_id, config)
         async with self._leased(session_id) as store:
+            current_path = await store.path(session_id)
+            target_path = await store.path(session_id, up_to=from_entry_id)
+            branch = collect_branch_entries(current_path, target_path)
             await store.move_to(session_id, from_entry_id)
-            return await self._run(store, session_id, text, config, skill)
+
+            summary_entry_id: str | None = None
+            summary_error: str | None = None
+            if summarize and branch.entries:
+                try:
+                    summary = await summarize_branch(
+                        self._stream_fn,
+                        branch,
+                        tools=self._tools.select(self._tools.names()),
+                        model=config.model or self._stream_fn.model,
+                        instructions=summary_instructions,
+                        token_budget=_branch_token_budget(config),
+                    )
+                    summary_entry_id = self._ids.new_id()
+                    await store.append(
+                        session_id,
+                        [_branch_summary_message(summary, current_path)],
+                        ids=[summary_entry_id],
+                    )
+                except Exception as exc:
+                    # A branch summary is context, not a precondition: the fork
+                    # still happens and the caller decides what to do about it.
+                    logger.warning(
+                        "branch summary failed for session %s: %s", session_id, exc
+                    )
+                    summary_error = str(exc) or type(exc).__name__
+
+            run = await self._run(store, session_id, text, config, skill)
+
+        return ForkResult(
+            run=run,
+            summary_entry_id=summary_entry_id,
+            summary_error=summary_error,
+        )
 
     async def compact(
         self,
@@ -177,6 +234,7 @@ class AgentSession:
                 session_id=session_id,
                 config=config,
                 instructions=instructions,
+                tools=self._tools.select(self._tools.names()),
             )
 
     async def steer(self, session_id: str, text: str) -> None:
@@ -322,6 +380,7 @@ class AgentSession:
                     store,
                     session_id=session_id,
                     config=config,
+                    tools=selected_tools,
                     auditor=auditor,
                     step=auditor.step,
                     reason="threshold",
@@ -345,6 +404,7 @@ class AgentSession:
                         store,
                         session_id=session_id,
                         config=config,
+                        tools=selected_tools,
                         auditor=auditor,
                         step=auditor.step,
                         reason="overflow",
@@ -398,6 +458,30 @@ class AgentSession:
             elif event.type == "agent_end":
                 state.messages = list(event.messages)
 
+        async def take_steering() -> list[Message]:
+            messages = await queue.take_steering(epoch=epoch)
+            pending = await queue.count("steering", epoch=epoch)
+            if messages or pending:
+                await auditor.queue_update(
+                    kind="steering",
+                    taken=len(messages),
+                    pending=pending,
+                    epoch=epoch,
+                )
+            return messages
+
+        async def take_follow_up() -> list[Message]:
+            messages = await queue.take_follow_up(epoch=epoch)
+            pending = await queue.count("follow_up", epoch=epoch)
+            if messages or pending:
+                await auditor.queue_update(
+                    kind="follow_up",
+                    taken=len(messages),
+                    pending=pending,
+                    epoch=epoch,
+                )
+            return messages
+
         agent = Agent(
             AgentOptions(
                 stream_fn=self._stream_fn,
@@ -411,11 +495,12 @@ class AgentSession:
                 ),
                 tool_context=ToolContext(session_id=session_id),
                 transform_context=transform_context(system_prompt),
+                convert_to_llm=convert_to_llm,
                 prepare_request=prepare_request,
                 prepare_next_turn=prepare_next_turn,
                 finish_turn=finish_turn,
-                get_steering_messages=lambda: queue.take_steering(epoch=epoch),
-                get_follow_up_messages=lambda: queue.take_follow_up(epoch=epoch),
+                get_steering_messages=take_steering,
+                get_follow_up_messages=take_follow_up,
                 max_output_chars=self._max_output_chars,
             )
         )
@@ -536,6 +621,7 @@ class AgentSession:
         *,
         session_id: str,
         config: AgentConfig,
+        tools: Sequence[Tool] = (),
         instructions: str | None = None,
         auditor: Auditor | None = None,
         step: int = 0,
@@ -554,13 +640,21 @@ class AgentSession:
             summary = await summarize(
                 self._stream_fn,
                 preparation,
+                tools=tools,
                 model=config.model,
                 instructions=instructions,
             )
             entry_id = self._ids.new_id()
             await store.append(
                 session_id,
-                [compaction_entry(preparation, summary)],
+                [
+                    compaction_entry(
+                        preparation,
+                        summary.text,
+                        read_files=summary.read_files,
+                        modified_files=summary.modified_files,
+                    )
+                ],
                 ids=[entry_id],
             )
         except Exception as exc:
@@ -586,10 +680,27 @@ class AgentSession:
             )
         return CompactionResult(
             entry_id=entry_id,
-            summary=summary,
+            summary=summary.text,
             tokens_before=preparation.tokens_before,
             tokens_after=tokens_after,
         )
+
+
+def _branch_token_budget(config: AgentConfig) -> int:
+    """How much of the model window a branch summary may read."""
+    window = config.context_window or 128_000
+    return max(0, window - config.reserve_tokens)
+
+
+def _branch_summary_message(
+    summary: Summary, old_path: Sequence[Entry]
+) -> BranchSummaryMessage:
+    return BranchSummaryMessage(
+        summary=summary.text,
+        from_id=old_path[-1].id if old_path else None,
+        read_files=list(summary.read_files),
+        modified_files=list(summary.modified_files),
+    )
 
 
 def _require_forkable(entry) -> None:  # type: ignore[no-untyped-def]
@@ -622,6 +733,7 @@ class _RunState:
 __all__ = [
     "AgentSession",
     "CannotFork",
+    "ForkResult",
     "NotRunning",
     "RunResult",
     "RunStopReason",

@@ -198,11 +198,7 @@ def _load_skill(file_path: Path) -> tuple[Skill | None, list[SkillDiagnostic]]:
         return None, diagnostics
 
     raw_name = frontmatter.get("name")
-    name = (
-        raw_name
-        if isinstance(raw_name, str) and raw_name
-        else file_path.parent.name
-    )
+    name = raw_name if isinstance(raw_name, str) and raw_name else file_path.parent.name
     for error in _name_errors(name):
         diagnostics.append(
             SkillDiagnostic(type="warning", message=error, path=file_path)
@@ -257,8 +253,7 @@ def format_skills_for_prompt(skills: Sequence[Skill]) -> str:
     lines = [
         "",
         "",
-        "The following skills provide specialized instructions for specific "
-        "tasks.",
+        "The following skills provide specialized instructions for specific tasks.",
         "Use the read tool to load a skill's file when the task matches its "
         "description.",
         "Resolve relative paths against the skill's directory (parent of "

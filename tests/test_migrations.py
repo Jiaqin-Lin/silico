@@ -66,9 +66,7 @@ def test_every_migration_is_recorded_and_running_again_is_a_no_op() -> None:
 
 def checksum_of(version: str) -> str:
     return next(
-        checksum
-        for name, _sql, checksum in _migration_files()
-        if name == version
+        checksum for name, _sql, checksum in _migration_files() if name == version
     )
 
 
@@ -140,8 +138,7 @@ def test_a_dangling_current_entry_is_refused() -> None:
             with pytest.raises(psycopg.errors.ForeignKeyViolation):
                 async with database.transaction() as connection:
                     await connection.execute(
-                        "update session set current_entry_id = 'ghost' "
-                        "where id = 's1'"
+                        "update session set current_entry_id = 'ghost' where id = 's1'"
                     )
 
     asyncio.run(scenario())

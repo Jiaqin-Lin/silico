@@ -153,6 +153,19 @@ class CompactionSummaryMessage(BaseModel):
     summary: str
     tokens_before: int
     first_kept_entry_id: str
+    read_files: list[str] = Field(default_factory=list)
+    modified_files: list[str] = Field(default_factory=list)
+    timestamp: datetime = Field(default_factory=_now)
+
+
+class BranchSummaryMessage(BaseModel):
+    model_config = ConfigDict(extra="forbid", frozen=True)
+
+    role: Literal["branchSummary"] = "branchSummary"
+    summary: str
+    from_id: str | None = None
+    read_files: list[str] = Field(default_factory=list)
+    modified_files: list[str] = Field(default_factory=list)
     timestamp: datetime = Field(default_factory=_now)
 
 
@@ -161,7 +174,8 @@ Message = Annotated[
     | UserMessage
     | AssistantMessage
     | ToolResultMessage
-    | CompactionSummaryMessage,
+    | CompactionSummaryMessage
+    | BranchSummaryMessage,
     Field(discriminator="role"),
 ]
 

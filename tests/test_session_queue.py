@@ -85,7 +85,7 @@ def test_a_steer_message_is_delivered_after_the_current_turn() -> None:
         ] == ["go"]
         assert llm.requests[1]["messages"][-1].content == "change of plan"
 
-        assert [event.type for event in events] == [
+        assert [event.type for event in events if event.type != "queue_update"] == [
             "run_started",
             "message_start",
             "message_end",
@@ -101,6 +101,11 @@ def test_a_steer_message_is_delivered_after_the_current_turn() -> None:
             "turn_end",
             "run_finished",
         ]
+        updates = [event.payload for event in events if event.type == "queue_update"]
+        assert {
+            (update["kind"], update["step"], update["taken"]) for update in updates
+        } == {("steering", 1, 1)}
+        assert all(update["pending"] == 0 for update in updates)
         steered = [
             event
             for event in events
@@ -123,7 +128,8 @@ def test_only_one_queued_steer_message_enters_per_turn() -> None:
             started,
             release,
         )
-        conversation = build(store, llm)
+        events: list[RunEvent] = []
+        conversation = build(store, llm, events)
         config = make_config(tools=())
 
         run = asyncio.create_task(
@@ -135,6 +141,14 @@ def test_only_one_queued_steer_message_enters_per_turn() -> None:
         await conversation.steer("s1", "second hint")
 
         await run
+
+        updates = [
+            (event.payload["taken"], event.payload["pending"])
+            for event in events
+            if event.type == "queue_update"
+        ]
+        # The first poll leaves the second hint waiting; the second poll takes it.
+        assert updates == [(1, 1), (1, 0)]
 
         assert llm.requests[1]["messages"][-1].content == "first hint"
         assert llm.requests[2]["messages"][-1].content == "second hint"

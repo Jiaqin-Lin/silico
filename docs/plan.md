@@ -177,7 +177,8 @@ ForkResult(run: RunResult, summary_entry_id: str | None, summary_error: str | No
 - 差集为空（目标就是当前 leaf）时不调模型，直接跑
 - **摘要失败不阻塞导航**：照常切换并跑，`summary_error` 返回原因，`summary_entry_id` 为 `None`
   （与 pi 一致：`summaryText` 为空时走 `branch()` 而不是 `branchWithSummary()`）
-- 摘要 entry 本身是一条普通消息，走现有的 `message_start` / `message_end` 事件，不新增事件类型
+- 摘要 entry 本身是一条普通 session entry，不新增事件类型；它写在下一条 run 开始之前，
+  所以不产生该 run 的 `message_start` / `message_end`
 
 ## 6. 行为契约
 
@@ -188,13 +189,21 @@ class AgentOptions:
     stream_fn: StreamFn
     convert_to_llm: Callable[[list[Message]], list[Message]]
     transform_context: Callable[[list[Message]], Awaitable[list[Message]]] | None
-    prepare_request: Callable[[PrepareRequestContext], Awaitable[RequestOverrides | None]] | None
-    prepare_next_turn: Callable[[PrepareNextTurnContext], Awaitable[TurnOverrides | None]] | None
+    prepare_request: (
+        Callable[[PrepareRequestContext], Awaitable[RequestOverrides | None]] | None
+    )
+    prepare_next_turn: (
+        Callable[[PrepareNextTurnContext], Awaitable[TurnOverrides | None]] | None
+    )
     finish_turn: Callable[[FinishTurnContext], Awaitable[FinishTurnDecision]] | None
     get_steering_messages: Callable[[], Awaitable[list[Message]]] | None
     get_follow_up_messages: Callable[[], Awaitable[list[Message]]] | None
-    before_tool_call: Callable[[ToolCallContext], Awaitable[ToolCallDecision | None]] | None
-    after_tool_call: Callable[[ToolResultContext], Awaitable[ToolResultOverride | None]] | None
+    before_tool_call: (
+        Callable[[ToolCallContext], Awaitable[ToolCallDecision | None]] | None
+    )
+    after_tool_call: (
+        Callable[[ToolResultContext], Awaitable[ToolResultOverride | None]] | None
+    )
     tool_execution: Literal["sequential"] = "sequential"
 ```
 
@@ -332,20 +341,22 @@ store/events.py  RunEvent（持久，审计）
 
 ### P5 细节补齐（3–4 天）
 
-- [ ] 分支摘要：**由调用方决定**（`fork(..., summarize=True)`），默认不摘要（§5.1）。
-      `BranchSummaryMessage` + 迁移 0008（`entry_kind_check` 加 `branchSummary`）+ `fork()` 在
+- [x] 分支摘要：**由调用方决定**（`fork(..., summarize=True)`），默认不摘要（§5.1）。
+      `BranchSummaryMessage` + 迁移 0009（`entry_kind_check` 加 `branchSummary`）+ `fork()` 在
       `move_to` 之后 append + `convert_to_llm` 渲染。提示词、preamble、资源清单格式**照抄 pi**
       （`compaction/branch-summarization.ts`、`compaction/utils.ts`），不改写
-- [ ] 资源累积：`Tool.resources(args) -> (reads, writes)`，压缩时聚合后写在摘要末尾的 `## Resources`
-- [ ] reaper：启动时扫 `run.status='running'` 且租约过期 → 标 `failed`、补 `run_failed` 事件、
+- [x] 资源累积：`Tool.resources(args) -> (reads, writes)`，压缩时聚合后写在摘要末尾的
+      `<read-files>` / `<modified-files>`（pi 的格式），并随下一次摘要继续累积
+- [x] reaper：启动时扫 `run.status='running'` 且租约过期 → 标 `failed`、补 `run_failed` 事件、
       把半轮工具调用补成失败结果
-- [ ] 工具幂等：`unique (session_id, tool_call_id)`
+- [x] 工具幂等：`unique (session_id, tool_call_id)`
 - [x] 截断接到工具注册表：`Tool.truncate = "head" | "tail" | "none"`
-- [ ] `RunEvent` 增加 `queue_update`（队列可见）
-- [ ] 工具结果失败时的 `details` 与模型可见文本一致性测试
-- [ ] `README`/`AGENTS.md` 补"如何新增一个工具 / 一个钩子"的例子
-- [ ] 验收：全部 `pytest` + `ruff`；不变量 13、14 有测试；
-      `grep -R "AgentLoop\|Conversation\|Interjections\|AgentProfile\|app.infra" app tests` 无结果
+- [x] `RunEvent` 增加 `queue_update`（队列可见）
+- [x] 工具结果失败时的 `details` 与模型可见文本一致性测试
+- [x] `README`/`AGENTS.md` 补"如何新增一个工具 / 一个钩子"的例子
+- [x] 验收：全部 `pytest` + `ruff`；不变量 13、14 有测试；
+      `grep -RE "\bAgentLoop\b|Conversation|Interjections|AgentProfile|app\.infra" app` 无结果
+      （`app.infra` 只在 `tests/test_layers.py` 的守卫断言里出现）
 
 ## 9. 可选补齐
 

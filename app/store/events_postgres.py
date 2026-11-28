@@ -81,6 +81,12 @@ order by started_at desc, id
 limit %s
 """
 
+_SELECT_RUNNING = f"""
+select {RUN_COLUMNS} from run
+where status = 'running'
+order by started_at, id
+"""
+
 
 def _insert_statement(count: int) -> sql.SQL:
     row = sql.SQL("(" + ", ".join(["%s"] * len(_INSERT_COLUMNS)) + ")")
@@ -155,6 +161,11 @@ async def select_runs(
         query = sql.SQL(_SELECT_RUNS.format(filter="and status = %s"))
         params = (session_id, status, limit)
     cursor = await conn.execute(query, params)
+    return [to_run(row) for row in await cursor.fetchall()]
+
+
+async def select_running(conn: AsyncConnection) -> list[RunState]:
+    cursor = await conn.execute(_SELECT_RUNNING)
     return [to_run(row) for row in await cursor.fetchall()]
 
 
@@ -247,9 +258,7 @@ class PostgresEventStore:
         limit: int | None = None,
     ) -> list[RunEvent]:
         async with self._db.transaction(readonly=True) as tx:
-            return await select_run(
-                tx, run_id, after_seq=after_seq, limit=limit
-            )
+            return await select_run(tx, run_id, after_seq=after_seq, limit=limit)
 
     async def read_session(
         self,
@@ -277,9 +286,11 @@ class PostgresEventStore:
         if limit <= 0:
             raise ValueError("limit must be positive")
         async with self._db.transaction(readonly=True) as tx:
-            return await select_runs(
-                tx, session_id, status=status, limit=limit
-            )
+            return await select_runs(tx, session_id, status=status, limit=limit)
+
+    async def list_running(self) -> list[RunState]:
+        async with self._db.transaction(readonly=True) as tx:
+            return await select_running(tx)
 
 
 def _normalize(events: Sequence[RunEvent]) -> list[RunEvent]:
@@ -298,15 +309,12 @@ def _normalize(events: Sequence[RunEvent]) -> list[RunEvent]:
             raise InvalidEvent(f"duplicate event id in one batch: {event.id}")
         ids.add(event.id)
         if (event.run_id, event.session_id, event.seq) in sequences:
-            raise InvalidEvent(
-                f"duplicate seq {event.seq} for run {event.run_id}"
-            )
+            raise InvalidEvent(f"duplicate seq {event.seq} for run {event.run_id}")
         sequences.add((event.run_id, event.session_id, event.seq))
         owner = sessions.setdefault(event.run_id, event.session_id)
         if owner != event.session_id:
             raise InvalidEvent(
-                f"run {event.run_id} appears in sessions {owner} and "
-                f"{event.session_id}"
+                f"run {event.run_id} appears in sessions {owner} and {event.session_id}"
             )
         batch.append(
             replace(event, payload=validate_payload(event.type, event.payload))
@@ -347,9 +355,7 @@ def _summarize(batch: list[RunEvent]) -> list[RunState]:
                     last.payload.get("stop_reason") if status != "running" else None
                 ),
                 error_message=(
-                    last.payload.get("error_message")
-                    if status == "failed"
-                    else None
+                    last.payload.get("error_message") if status == "failed" else None
                 ),
             )
         )
