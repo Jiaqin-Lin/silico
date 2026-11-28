@@ -24,6 +24,7 @@ from .agent_loop import (
     default_convert_to_llm,
     run_agent_loop,
 )
+from .clock import SYSTEM_CLOCK, Clock
 from .events import (
     AgentEnd,
     AgentEvent,
@@ -55,6 +56,7 @@ class AgentState:
 @dataclass(frozen=True, slots=True)
 class AgentOptions:
     stream_fn: StreamFn
+    clock: Clock = SYSTEM_CLOCK
     messages: list[Message] = field(default_factory=list)
     tools: list[Tool] = field(default_factory=list)
     stream_options: StreamOptions = field(default_factory=StreamOptions)
@@ -102,7 +104,7 @@ class Agent:
             raise RuntimeError(
                 "agent is already running; use a queue or wait for completion"
             )
-        prompts = _normalize(message)
+        prompts = _normalize(message, self._options.clock)
         self._state.is_streaming = True
         self._state.streaming_message = None
         self._state.error_message = None
@@ -180,9 +182,9 @@ class Agent:
             self._state.streaming_message = None
 
 
-def _normalize(message: str | Message | list[Message]) -> list[Message]:
+def _normalize(message: str | Message | list[Message], clock: Clock) -> list[Message]:
     if isinstance(message, str):
-        return [UserMessage(content=message)]
+        return [UserMessage(content=message, timestamp=clock.now())]
     if isinstance(message, list):
         return list(message)
     return [message]

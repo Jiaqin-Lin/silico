@@ -7,7 +7,8 @@ from psycopg import AsyncConnection
 from psycopg.types.json import Jsonb
 from pydantic import TypeAdapter
 
-from app.core.ids import new_id
+from app.core.clock import SYSTEM_CLOCK, Clock
+from app.core.ids import DEFAULT_IDS, IdSource
 from app.core.messages import Message
 
 from .db import Database
@@ -111,9 +112,7 @@ async def set_current_entry(
     await conn.execute(_SET_CURRENT_ENTRY, (entry_id, session_id))
 
 
-async def set_model(
-    conn: AsyncConnection, session_id: str, model: str | None
-) -> None:
+async def set_model(conn: AsyncConnection, session_id: str, model: str | None) -> None:
     await conn.execute(_SET_MODEL, (model, session_id))
 
 
@@ -181,16 +180,18 @@ def to_session(row: dict[str, Any]) -> SessionRecord:
 
 
 class PostgresSessionStore:
-    def __init__(self, db: Database) -> None:
+    def __init__(
+        self, db: Database, *, clock: Clock = SYSTEM_CLOCK, ids: IdSource = DEFAULT_IDS
+    ) -> None:
         self._db = db
+        self._clock = clock
+        self._ids = ids
 
     async def ensure(
         self, session_id: str, *, agent: str, model: str | None = None
     ) -> SessionRecord:
         async with self._db.transaction() as tx:
-            created = await insert_session(
-                tx, session_id, agent=agent, model=model
-            )
+            created = await insert_session(tx, session_id, agent=agent, model=model)
             if created is not None:
                 return created
             return await _require_session(tx, session_id)
@@ -207,7 +208,9 @@ class PostgresSessionStore:
         ids: Sequence[str] | None = None,
         parent_id: ParentRef = CURRENT,
     ) -> list[Entry]:
-        assigned = list(ids) if ids is not None else [new_id() for _ in messages]
+        assigned = (
+            list(ids) if ids is not None else [self._ids.new_id() for _ in messages]
+        )
         if len(assigned) != len(messages):
             raise ValueError(f"got {len(assigned)} ids for {len(messages)} messages")
         if len(set(assigned)) != len(assigned):
@@ -235,6 +238,7 @@ class PostgresSessionStore:
                     session_id=session_id,
                     entry_id=entry_id,
                     parent_id=parent,
+                    created_at=self._clock.now(),
                 )
                 stored = await insert_entry(tx, candidate)
                 if stored is None:
@@ -252,9 +256,7 @@ class PostgresSessionStore:
                 await set_current_entry(tx, session_id, parent)
         return added
 
-    async def path(
-        self, session_id: str, *, up_to: str | None = None
-    ) -> list[Entry]:
+    async def path(self, session_id: str, *, up_to: str | None = None) -> list[Entry]:
         async with self._db.transaction(readonly=True) as tx:
             record = await _require_session(tx, session_id)
             cursor_id = record.current_entry_id if up_to is None else up_to
@@ -312,9 +314,7 @@ async def _require_session(
     return record
 
 
-async def _require_entry(
-    tx: AsyncConnection, session_id: str, entry_id: str
-) -> Entry:
+async def _require_entry(tx: AsyncConnection, session_id: str, entry_id: str) -> Entry:
     entry = await select_entry(tx, session_id, entry_id)
     if entry is None:
         raise UnknownEntry(f"entry {entry_id} is not in session {session_id}")

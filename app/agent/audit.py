@@ -20,7 +20,7 @@ from app.core.events import (
     TurnEnd,
     TurnStart,
 )
-from app.core.ids import new_id
+from app.core.ids import DEFAULT_IDS, IdSource
 from app.core.messages import AssistantMessage, Message, ToolResultMessage, Usage
 from app.store.bus import EventBus, RunEvents
 from app.store.events import CompactionReason
@@ -28,9 +28,12 @@ from app.store.session import SessionStore
 
 
 class Auditor:
-    def __init__(self, *, store: SessionStore, bus: EventBus) -> None:
+    def __init__(
+        self, *, store: SessionStore, bus: EventBus, ids: IdSource = DEFAULT_IDS
+    ) -> None:
         self._store = store
         self._bus = bus
+        self._ids = ids
         self._run: RunEvents | None = None
         self._session_id = ""
         self._step = 0
@@ -79,7 +82,7 @@ class Auditor:
             )
             return
         if isinstance(event, MessageStart):
-            self._message_id = new_id()
+            self._message_id = self._ids.new_id()
             if not isinstance(event.message, ToolResultMessage):
                 await self._require_run().emit(
                     "message_start",
@@ -186,9 +189,7 @@ class Auditor:
         )
 
     async def compaction_start(self, *, step: int, reason: CompactionReason) -> None:
-        await self._require_run().emit(
-            "compaction_start", step=step, reason=reason
-        )
+        await self._require_run().emit("compaction_start", step=step, reason=reason)
 
     async def compaction_end(
         self,
@@ -211,7 +212,7 @@ class Auditor:
         )
 
     async def _finish_message(self, message: Message) -> None:
-        entry_id = self._message_id or new_id()
+        entry_id = self._message_id or self._ids.new_id()
         if isinstance(message, ToolResultMessage):
             await self.flush()
             await self._store.append(self._session_id, [message], ids=[entry_id])
@@ -241,7 +242,7 @@ class Auditor:
         await self._require_run().emit(
             "message_end",
             step=self._step,
-            message_id=message_id or self._message_id or new_id(),
+            message_id=message_id or self._message_id or self._ids.new_id(),
             message=message.model_dump(mode="json"),
         )
 

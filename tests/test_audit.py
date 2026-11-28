@@ -24,7 +24,7 @@ from app.core.messages import (
     UserMessage,
 )
 from app.store import RunEvent
-from tests.fakes import InMemorySessionStore, make_bus
+from tests.fakes import InMemorySessionStore, SequenceIds, make_bus
 
 
 def build() -> tuple[InMemorySessionStore, Auditor, list[RunEvent]]:
@@ -67,6 +67,22 @@ def test_message_lifecycle_uses_the_entry_id_for_every_event() -> None:
         entries = await store.path("s1")
         assert [entry.id for entry in entries] == [started.payload["message_id"]]
         assert [event.payload["step"] for event in events[1:]] == [1, 1, 1]
+
+    asyncio.run(scenario())
+
+
+def test_entry_ids_come_from_the_injected_source() -> None:
+    async def scenario() -> None:
+        store = InMemorySessionStore(ids=SequenceIds("entry"))
+        auditor = Auditor(store=store, bus=make_bus([]), ids=SequenceIds("msg"))
+        await start(store, auditor)
+        message = UserMessage(content="hi")
+
+        await auditor.handle(TurnStart())
+        await auditor.handle(MessageStart(message=message))
+        await auditor.handle(MessageEnd(message=message))
+
+        assert [entry.id for entry in await store.path("s1")] == ["msg-1"]
 
     asyncio.run(scenario())
 

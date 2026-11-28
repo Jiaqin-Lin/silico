@@ -6,13 +6,14 @@ from __future__ import annotations
 import asyncio
 from collections.abc import Sequence
 from dataclasses import replace
-from datetime import UTC, datetime
+from datetime import UTC, datetime, timedelta
 from typing import Any
 
 from pydantic import BaseModel
 
 from app.agent.profile import AgentProfile
-from app.core.ids import new_id
+from app.core.clock import SYSTEM_CLOCK, Clock
+from app.core.ids import DEFAULT_IDS, IdSource
 from app.core.messages import (
     AssistantMessage,
     Delta,
@@ -24,7 +25,7 @@ from app.core.messages import (
     Usage,
     UserMessage,
 )
-from app.core.tools import ToolContext, ToolRegistry, tool
+from app.core.tools import Tool, ToolContext, ToolRegistry, tool
 from app.store import (
     CURRENT,
     Entry,
@@ -37,6 +38,36 @@ from app.store import (
     UnknownSession,
     same_message,
 )
+
+
+class FixedClock:
+    """A clock the test moves by hand, for stamps and lease expiry."""
+
+    def __init__(self, moment: datetime | None = None) -> None:
+        self.moment = moment or datetime(2024, 1, 1, 12, 0, tzinfo=UTC)
+        self._monotonic = 0.0
+
+    def now(self) -> datetime:
+        return self.moment
+
+    def monotonic_s(self) -> float:
+        return self._monotonic
+
+    def advance(self, seconds: float) -> None:
+        self.moment = self.moment + timedelta(seconds=seconds)
+        self._monotonic += seconds
+
+
+class SequenceIds:
+    """Predictable ids, so a test can name the row it is about to write."""
+
+    def __init__(self, prefix: str = "id") -> None:
+        self._prefix = prefix
+        self._next = 0
+
+    def new_id(self) -> str:
+        self._next += 1
+        return f"{self._prefix}-{self._next}"
 
 
 def make_registry(recorder: list[dict[str, Any]]) -> ToolRegistry:
@@ -59,6 +90,12 @@ def make_registry(recorder: list[dict[str, Any]]) -> ToolRegistry:
     return ToolRegistry([echo, other])
 
 
+def make_tools(recorder: list[dict[str, Any]]) -> list[Tool]:
+    """The two tools as a plain list, for callers that take tools, not a registry."""
+    registry = make_registry(recorder)
+    return registry.select(registry.names())
+
+
 def make_profile(
     *, tools: tuple[str, ...] = ("echo",), max_steps: int = 4, **overrides: Any
 ) -> AgentProfile:
@@ -71,9 +108,7 @@ def make_profile(
     )
 
 
-def make_payload(
-    event_type: str = "run_started", **overrides: Any
-) -> dict[str, Any]:
+def make_payload(event_type: str = "run_started", **overrides: Any) -> dict[str, Any]:
     """各事件类型的最小合法 payload，测试按需覆盖字段。"""
     message = UserMessage(content="hi").model_dump(mode="json")
     payloads: dict[str, dict[str, Any]] = {
@@ -233,10 +268,14 @@ def assistant(
 # a pointer, a parent link, and the checks that keep a caller inside one
 # session. `test_session_store.py` runs one body of assertions against both.
 class InMemorySessionStore:
-    def __init__(self) -> None:
+    def __init__(
+        self, *, clock: Clock = SYSTEM_CLOCK, ids: IdSource = DEFAULT_IDS
+    ) -> None:
         self._sessions: dict[str, SessionRecord] = {}
         self._entries: dict[str, Entry] = {}
         self._next_ord = 1
+        self._clock = clock
+        self._ids = ids
 
     async def ensure(
         self, session_id: str, *, agent: str, model: str | None = None
@@ -260,7 +299,9 @@ class InMemorySessionStore:
         parent_id: ParentRef = CURRENT,
     ) -> list[Entry]:
         record = self._require(session_id)
-        assigned = list(ids) if ids is not None else [new_id() for _ in messages]
+        assigned = (
+            list(ids) if ids is not None else [self._ids.new_id() for _ in messages]
+        )
         if len(assigned) != len(messages):
             raise ValueError(f"got {len(assigned)} ids for {len(messages)} messages")
         if len(set(assigned)) != len(assigned):
@@ -289,6 +330,7 @@ class InMemorySessionStore:
                 session_id=session_id,
                 entry_id=entry_id,
                 parent_id=parent,
+                created_at=self._clock.now(),
             )
             stored = replace(entry, ord=self._next_ord)
             self._next_ord += 1

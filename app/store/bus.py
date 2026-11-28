@@ -3,7 +3,7 @@ from __future__ import annotations
 import inspect
 import logging
 
-from app.core.ids import new_id
+from app.core.ids import DEFAULT_IDS, IdSource
 
 from .events import (
     RunEvent,
@@ -17,8 +17,9 @@ logger = logging.getLogger(__name__)
 
 
 class EventBus:
-    def __init__(self) -> None:
+    def __init__(self, *, ids: IdSource = DEFAULT_IDS) -> None:
         self._handlers: dict[RunEventSubscription, list[RunEventHandler]] = {}
+        self._ids = ids
 
     def subscribe(
         self, event_type: RunEventSubscription, *handlers: RunEventHandler
@@ -26,7 +27,7 @@ class EventBus:
         self._handlers.setdefault(event_type, []).extend(handlers)
 
     def start_run(self, session_id: str) -> RunEvents:
-        return RunEvents(self, session_id=session_id, run_id=new_id())
+        return RunEvents(self, session_id=session_id, run_id=self._ids.new_id())
 
     async def publish(self, event: RunEvent) -> None:
         handlers = self._handlers.get(event.type, []) + self._handlers.get("*", [])
@@ -58,9 +59,7 @@ class RunEvents:
         self.session_id = session_id
         self.run_id = run_id
 
-    async def emit(
-        self, event_type: RunEventType, **payload: object
-    ) -> RunEvent:
+    async def emit(self, event_type: RunEventType, **payload: object) -> RunEvent:
         self._seq += 1
         event = RunEvent(
             type=event_type,

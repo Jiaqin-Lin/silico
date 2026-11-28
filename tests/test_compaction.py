@@ -11,6 +11,7 @@ from app.agent.compaction import (
     NothingToCompact,
     Preparation,
     is_context_overflow,
+    needs_recovery,
     prepare,
     summarize,
 )
@@ -549,6 +550,53 @@ def test_a_second_overflow_is_reported() -> None:
         assert "91000 tokens" in result.error_message
         assert [event.type for event in events].count("compaction_start") == 1
         assert [event.type for event in events].count("run_failed") == 1
+
+    asyncio.run(scenario())
+
+
+def test_a_length_stop_below_the_output_limit_needs_recovery() -> None:
+    truncated = assistant(
+        stop_reason="length", usage=Usage(output_tokens=10)
+    )
+    at_limit = assistant(stop_reason="length", usage=Usage(output_tokens=100))
+    with_calls = assistant(
+        ToolCallContent(id="c1", name="echo", arguments={"text": "x"}),
+        stop_reason="length",
+        usage=Usage(output_tokens=10),
+    )
+
+    assert needs_recovery(truncated, 100) is True
+    assert needs_recovery(at_limit, 100) is False
+    assert needs_recovery(with_calls, 100) is False
+    assert needs_recovery(assistant(TextContent(text="fine")), 100) is False
+
+
+def test_a_truncated_answer_is_compacted_and_retried_once() -> None:
+    async def scenario() -> None:
+        store = InMemorySessionStore()
+        await seed(store, turns=2)
+        llm = FakeLLM(
+            [
+                assistant(stop_reason="length", usage=Usage(output_tokens=5)),
+                assistant(TextContent(text=SUMMARY)),
+                assistant(TextContent(text="recovered")),
+            ]
+        )
+        loop = AgentSession(
+            stream_fn=llm,
+            tools=make_registry([]),
+            events=make_bus([]),
+            store=store,
+        )
+        profile = make_profile(tools=(), max_tokens=1000, keep_recent_tokens=1)
+
+        result = await loop.run(
+            session_id="s1", user_input="third question", profile=profile
+        )
+
+        assert result.stop_reason == "completed"
+        assert result.output == "recovered"
+        assert result.steps == 2
 
     asyncio.run(scenario())
 

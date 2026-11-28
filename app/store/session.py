@@ -7,13 +7,12 @@ from typing import Literal, Protocol
 
 from app.core.messages import Message
 
-EntryKind = Literal[
-    "system", "user", "assistant", "toolResult", "compactionSummary"
-]
+EntryKind = Literal["system", "user", "assistant", "toolResult", "compactionSummary"]
 
 
 class _Current:
     __slots__ = ()
+
     def __repr__(self) -> str:
         return "CURRENT"
 
@@ -53,7 +52,7 @@ class Entry:
     parent_id: str | None
     kind: EntryKind
     message: Message
-    created_at: datetime = field(default_factory=lambda: datetime.now(UTC))
+    created_at: datetime
     ord: int | None = None
 
     def __post_init__(self) -> None:
@@ -71,6 +70,7 @@ class Entry:
         session_id: str,
         entry_id: str,
         parent_id: str | None,
+        created_at: datetime,
     ) -> Entry:
         return cls(
             id=entry_id,
@@ -78,6 +78,7 @@ class Entry:
             parent_id=parent_id,
             kind=message.role,
             message=message,
+            created_at=created_at,
         )
 
 
@@ -91,15 +92,12 @@ class SessionRecord:
     updated_at: datetime = field(default_factory=lambda: datetime.now(UTC))
 
 
-
 class SessionStore(Protocol):
     async def ensure(
         self, session_id: str, *, agent: str, model: str | None = None
-    ) -> SessionRecord:
-        ...
+    ) -> SessionRecord: ...
 
-    async def get(self, session_id: str) -> SessionRecord | None:
-        ...
+    async def get(self, session_id: str) -> SessionRecord | None: ...
 
     async def append(
         self,
@@ -108,33 +106,24 @@ class SessionStore(Protocol):
         *,
         ids: Sequence[str] | None = None,
         parent_id: ParentRef = CURRENT,
-    ) -> list[Entry]:
-        ...
+    ) -> list[Entry]: ...
 
     async def path(
         self, session_id: str, *, up_to: str | None = None
-    ) -> list[Entry]:
-        ...
+    ) -> list[Entry]: ...
 
     async def messages(
         self, session_id: str, *, up_to: str | None = None
-    ) -> list[Message]:
-        ...
+    ) -> list[Message]: ...
 
-    async def get_entry(self, session_id: str, entry_id: str) -> Entry:
-        ...
+    async def get_entry(self, session_id: str, entry_id: str) -> Entry: ...
 
-    async def all_entries(self, session_id: str) -> list[Entry]:
-        ...
+    async def all_entries(self, session_id: str) -> list[Entry]: ...
 
-    async def move_to(self, session_id: str, entry_id: str | None) -> None:
-        ...
+    async def move_to(self, session_id: str, entry_id: str | None) -> None: ...
 
-    async def set_model(self, session_id: str, model: str | None) -> None:
-        ...
+    async def set_model(self, session_id: str, model: str | None) -> None: ...
 
-    async def list(self, *, limit: int = 50) -> list[SessionRecord]:
-        ...
+    async def list(self, *, limit: int = 50) -> list[SessionRecord]: ...
 
-    async def delete(self, session_id: str) -> None:
-        ...
+    async def delete(self, session_id: str) -> None: ...

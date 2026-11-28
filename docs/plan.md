@@ -311,9 +311,9 @@ store/events.py  RunEvent（持久，审计）
 - [x] `core/tool_execution.py`：`execute_tool_calls` / `execute_one` / `complete_tool_rounds`
 - [x] `core/truncate.py`：`truncate_head` / `truncate_tail`（2000 行 / 50KB，不切半行）
 - [x] `core/tools/`：补齐 `read` / `write` / `edit` / `bash`（pi 默认集），统一走截断与资源声明
-- [ ] `core/clock.py`、`core/ids.py`：可注入，`Agent` 与 `Entry` 构造都从参数拿
+- [x] `core/clock.py`、`core/ids.py`：可注入，`Agent` 与 `Entry` 构造都从参数拿
 - [x] 删掉 `loop.py`（内容全部搬完）
-- [ ] 验收：6.3 的不变量 1–10 各有测试；`app/core` 依赖测试仍然绿
+- [x] 验收：6.3 的不变量 1–10 各有测试；`app/core` 依赖测试仍然绿
 
 ### P4 组合层（3 天）
 

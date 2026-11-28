@@ -3,7 +3,7 @@ import logging
 
 from app.core.ids import id_time_ms, new_id
 from app.store import EventBus, RunEvent
-from tests.fakes import make_payload
+from tests.fakes import SequenceIds, make_payload
 
 
 def test_subscribe_and_emit() -> None:
@@ -16,9 +16,7 @@ def test_subscribe_and_emit() -> None:
             seen.append(event.type)
 
         bus.subscribe("run_started", handler)
-        await run.emit(
-            "run_started", **make_payload("run_started", agent="test")
-        )
+        await run.emit("run_started", **make_payload("run_started", agent="test"))
         await run.emit("turn_start", step=1)
 
         assert seen == ["run_started"]
@@ -106,6 +104,16 @@ def test_a_failing_handler_does_not_stop_the_others(caplog) -> None:  # type: ig
 
         assert len(seen) == 1
         assert "event handler failed" in caplog.text
+
+    asyncio.run(scenario())
+
+
+def test_run_ids_come_from_the_injected_source() -> None:
+    async def scenario() -> None:
+        bus = EventBus(ids=SequenceIds("run"))
+
+        assert bus.start_run("s1").run_id == "run-1"
+        assert bus.start_run("s2").run_id == "run-2"
 
     asyncio.run(scenario())
 

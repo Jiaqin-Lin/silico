@@ -27,19 +27,19 @@ from app.store import (
     UnknownSession,
 )
 from app.store.session_postgres import PostgresSessionStore
-from tests.fakes import InMemorySessionStore
+from tests.fakes import FixedClock, InMemorySessionStore
 from tests.pg import postgres
 
 Scene = Callable[[SessionStore], Awaitable[None]]
 
 
-def run(backend: str, scene: Scene) -> None:
+def run(backend: str, scene: Scene, **options: object) -> None:
     async def execute() -> None:
         if backend == "memory":
-            await scene(InMemorySessionStore())
+            await scene(InMemorySessionStore(**options))  # type: ignore[arg-type]
             return
         async with postgres() as database:
-            await scene(PostgresSessionStore(database))
+            await scene(PostgresSessionStore(database, **options))  # type: ignore[arg-type]
 
     asyncio.run(execute())
 
@@ -67,6 +67,20 @@ def test_ensure_creates_once(backend: str) -> None:
         assert await store.get("nope") is None
 
     run(backend, scene)
+
+
+@pytest.mark.parametrize("backend", ["memory", "postgres"])
+def test_entry_timestamps_come_from_the_store_clock(backend: str) -> None:
+    moment = FixedClock().now()
+
+    async def scene(store: SessionStore) -> None:
+        await store.ensure("s1", agent="tester")
+
+        entries = await store.append("s1", [user()], ids=["u1"])
+
+        assert entries[0].created_at == moment
+
+    run(backend, scene, clock=FixedClock(moment))
 
 
 @pytest.mark.parametrize("backend", ["memory", "postgres"])
