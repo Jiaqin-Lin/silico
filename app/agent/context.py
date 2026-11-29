@@ -42,12 +42,10 @@ def transform_context(system_prompt: str) -> TransformContext:
     """Build the default context transform: prompt first, then whole tool rounds."""
 
     async def transform(messages: list[Message]) -> list[Message]:
-        kept = [
-            message
-            for message in messages
-            if not isinstance(message, SystemMessage) and not is_aborted(message)
+        return [
+            SystemMessage(content=system_prompt),
+            *context_messages(messages),
         ]
-        return [SystemMessage(content=system_prompt), *complete_tool_rounds(kept)]
 
     return transform
 
@@ -71,13 +69,39 @@ async def convert_to_llm(messages: list[Message]) -> list[Message]:
 
 def context_messages(messages: list[Message]) -> list[Message]:
     """The part of a stored transcript that belongs in the model context."""
-    return complete_tool_rounds(
-        [
-            message
-            for message in messages
-            if not isinstance(message, SystemMessage) and not is_aborted(message)
-        ]
+    return merge_user_turns(
+        complete_tool_rounds(
+            [
+                message
+                for message in messages
+                if not isinstance(message, SystemMessage) and not is_aborted(message)
+            ]
+        )
     )
+
+
+def merge_user_turns(messages: Sequence[Message]) -> list[Message]:
+    """Turn a run of user messages into one, as Anthropic requires.
+
+    Two questions in a row happen when an answer is aborted or its tool round
+    was dropped. The model still needs to read both questions. The merged
+    message keeps the first question's timestamp: that is when the run began.
+    """
+    merged: list[Message] = []
+    for message in messages:
+        if (
+            isinstance(message, UserMessage)
+            and merged
+            and isinstance(merged[-1], UserMessage)
+        ):
+            previous = merged[-1]
+            merged[-1] = UserMessage(
+                content=f"{previous.content}\n\n{message.content}",
+                timestamp=previous.timestamp,
+            )
+            continue
+        merged.append(message)
+    return merged
 
 
 __all__ = [
@@ -86,6 +110,7 @@ __all__ = [
     "compose_system_prompt",
     "context_messages",
     "convert_to_llm",
+    "merge_user_turns",
     "render_branch_summary",
     "transform_context",
     "visible_skills",

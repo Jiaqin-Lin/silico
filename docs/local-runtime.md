@@ -439,56 +439,56 @@ close() -> None
 
 这一阶段把 `AgentSession` 从 PostgreSQL 换到文件，旧代码暂时留着但不再被调用。
 
-- [ ] `agent/registry.py`：`create(*, agent, cwd)` / `open(*, cwd, session_id)`、按
+- [x] `agent/registry.py`：`create(*, agent, cwd)` / `open(*, cwd, session_id)`、按
       `(cwd, session_id)` 复用对象、`close`；测试里注入固定的 `IdSource`。
-- [ ] `agent/transcript.py`：订阅 `message_end` 写 message entry、分配 entry id；
+- [x] `agent/transcript.py`：订阅 `message_end` 写 message entry、分配 entry id；
       提供 `hide(entry_id)` 写 `context_edit`，以及 `last_assistant_entry_id`。
-- [ ] `agent/session.py`：去掉 `_leased` / `_keep` / `epoch` / auditor / `InputStore`；
+- [x] `agent/session.py`：去掉 `_leased` / `_keep` / `epoch` / auditor / `InputStore`；
       一个对象绑定一个会话，方法不再带 `session_id`；接入 registry、transcript、内存队列。
-- [ ] `agent/session.py`：每次 `say()` 开始时按 §6 的顺序补工具结果、定模型和思考强度、追
+- [x] `agent/session.py`：每次 `say()` 开始时按 §6 的顺序补工具结果、定模型和思考强度、追
       system prompt；`ToolContext.cwd` 用 header 的 `cwd`；`prepare_request` 从路径重算
       模型和强度。
-- [ ] `agent/session.py`：`fork` 改名 `tree`，`ForkResult` 改名 `TreeResult`，
+- [x] `agent/session.py`：`fork` 改名 `tree`，`ForkResult` 改名 `TreeResult`，
       `CannotFork` 改名 `NotABranchPoint`，测试文件改名 `tests/test_tree.py`。
-- [ ] `agent/session.py`：`set_model`、`set_thinking_level`、`rename`、`subscribe`；
+- [x] `agent/session.py`：`set_model`、`set_thinking_level`、`rename`、`subscribe`；
       `CompactionReason` 搬进来。
-- [ ] `core/llm.py`：`ThinkingLevel` 和 `StreamOptions.thinking_level`；
+- [x] `core/llm.py`：`ThinkingLevel` 和 `StreamOptions.thinking_level`；
       `llm/litellm.py`：把级别翻成 `reasoning_effort`（`off` 不传）；
       `agent/config.py`：加可选 `thinking_level`。
-- [ ] `agent/queue.py`：内存 `deque` + run token；空闲时 `NotRunning`，run 结束清队列。
-- [ ] `agent/context.py`：合并相邻 user 消息。
-- [ ] `store/session.py`：协议瘦身到 §7 的形状；删 `move_to`、`set_model`、`messages`、
+- [x] `agent/queue.py`：内存 `deque` + run token；空闲时 `NotRunning`，run 结束清队列。
+- [x] `agent/context.py`：合并相邻 user 消息。
+- [x] `store/session.py`：协议瘦身到 §7 的形状；删 `move_to`、`set_model`、`messages`、
       `all_entries`、租约参数，以及 `SessionRecord` 上的 `model` / `current_entry_id`；
       `find` / `list` / `delete` 都带 `cwd`，不再全局查找。
-- [ ] `bootstrap.py`：组装 `FileSessionStore` + `SessionRegistry`；`Runtime` 只留
+- [x] `bootstrap.py`：组装 `FileSessionStore` + `SessionRegistry`；`Runtime` 只留
       `store` / `registry`；`close()` 关 registry。
-- [ ] `settings.py`：加 `SESSIONS_DIR`，去 `DATABASE_URL` 和 `require_database_url`。
-- [ ] 测试：假 store 换成 `tmp_path` 下的真文件；`tests/test_audit.py` 改成
+- [x] `settings.py`：加 `SESSIONS_DIR`，去 `DATABASE_URL` 和 `require_database_url`。
+- [x] 测试：假 store 换成 `tmp_path` 下的真文件；`tests/test_audit.py` 改成
       `tests/test_transcript.py`。
 
 验收：
 
-- [ ] 一轮带工具的对话能跑完，本次新写入的 `message` entry 和 `RunResult.messages`
+- [x] 一轮带工具的对话能跑完，本次新写入的 `message` entry 和 `RunResult.messages`
       的尾部一致。
-- [ ] 跑完一轮后，`session.id` 和 header、文件名一致；关掉进程后用
+- [x] 跑完一轮后，`session.id` 和 header、文件名一致；关掉进程后用
       `registry.open(cwd, session.id)` 能拿回同一个会话。
-- [ ] 从另一个工作区 `open` 同一个 id 抛 `UnknownSession`（会话只属于它的 cwd 目录）。
-- [ ] 结束进程后重新打开，能接着上一轮继续。
-- [ ] 上下文溢出触发压缩重试后，文件里有 `context_edit`，下一次请求不带失败的回答。
-- [ ] 手工把文件尾部截掉一半，能打开；下一次 `say()` 补上缺失的工具结果，结果文本说明
+- [x] 从另一个工作区 `open` 同一个 id 抛 `UnknownSession`（会话只属于它的 cwd 目录）。
+- [x] 结束进程后重新打开，能接着上一轮继续。
+- [x] 上下文溢出触发压缩重试后，文件里有 `context_edit`，下一次请求不带失败的回答。
+- [x] 手工把文件尾部截掉一半，能打开；下一次 `say()` 补上缺失的工具结果，结果文本说明
       工具可能已经执行。
-- [ ] 同一个会话并发调用 `say`，第二个抛 `SessionBusy`；第一场结束后第二个能正常跑。
-- [ ] `set_model` 写一条 `model_change`，这场 run 的下一次请求用新模型（用假 LLM 记录
+- [x] 同一个会话并发调用 `say`，第二个抛 `SessionBusy`；第一场结束后第二个能正常跑。
+- [x] `set_model` 写一条 `model_change`，这场 run 的下一次请求用新模型（用假 LLM 记录
       收到的模型名）。
-- [ ] `set_thinking_level("high")` 写一条 `thinking_level_change`，下一次请求带着
+- [x] `set_thinking_level("high")` 写一条 `thinking_level_change`，下一次请求带着
       `thinking_level="high"`；`off` 时不发推理参数；YAML 里的 `thinking_level` 能作为
       会话初值。
-- [ ] `steer()` 在 run 进行中能送达；空闲时抛 `NotRunning`；run 结束后没取走的消息查得到
+- [x] `steer()` 在 run 进行中能送达；空闲时抛 `NotRunning`；run 结束后没取走的消息查得到
       `unanswered / run_ended`。
-- [ ] 从别的目录打开会话，读工具解析相对路径时用的是 header 的 `cwd`。
-- [ ] 第二个进程打开同一个文件抛 `SessionLocked`。
-- [ ] `rename` 后 `list()` 返回新名字。
-- [ ] 写失败时 `say()` 抛异常，文件最后一行完整，重新打开能读到写失败之前的内容。
+- [x] 从别的目录打开会话，读工具解析相对路径时用的是 header 的 `cwd`。
+- [x] 第二个进程打开同一个文件抛 `SessionLocked`。
+- [x] `rename` 后 `list()` 返回新名字。
+- [x] 写失败时 `say()` 抛异常，文件最后一行完整，重新打开能读到写失败之前的内容。
 
 ### 阶段 3：删掉 PostgreSQL 和旧文档
 

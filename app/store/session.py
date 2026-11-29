@@ -3,16 +3,13 @@ from __future__ import annotations
 from collections.abc import Sequence
 from dataclasses import dataclass, field
 from datetime import UTC, datetime
-from typing import TYPE_CHECKING, Any, Literal, Protocol
+from typing import Any, Literal, Protocol
 
 from app.core.messages import (
     BranchSummaryMessage,
     CompactionSummaryMessage,
     Message,
 )
-
-if TYPE_CHECKING:
-    from .lease import Lease
 
 EntryKind = Literal[
     "system",
@@ -277,47 +274,31 @@ class SessionRecord:
     name: str | None = None
     created_at: datetime = field(default_factory=lambda: datetime.now(UTC))
     updated_at: datetime = field(default_factory=lambda: datetime.now(UTC))
-    # Transitional: the Postgres store still keeps these two columns.
-    model: str | None = None
-    current_entry_id: str | None = None
 
 
 class SessionStore(Protocol):
-    async def ensure(
-        self, session_id: str, *, agent: str, model: str | None = None
-    ) -> SessionRecord: ...
+    """One append-only transcript per session, addressed by the session record."""
 
-    async def get(self, session_id: str) -> SessionRecord | None: ...
+    async def create(self, *, agent: str, cwd: str) -> SessionRecord: ...
+
+    async def find(self, *, cwd: str, session_id: str) -> SessionRecord | None: ...
 
     async def append(
-        self,
-        session_id: str,
-        entries: Sequence[Entry],
-        *,
-        parent_id: ParentRef = CURRENT,
-        lease: Lease | None = None,
+        self, session_id: str, entries: Sequence[Entry]
     ) -> list[Entry]: ...
 
     async def path(
         self, session_id: str, *, up_to: str | None = None
     ) -> list[Entry]: ...
 
-    async def messages(
-        self, session_id: str, *, up_to: str | None = None
-    ) -> list[Message]: ...
+    async def leaf(self, session_id: str) -> str | None: ...
+
+    async def set_leaf(self, session_id: str, entry_id: str | None) -> None: ...
 
     async def get_entry(self, session_id: str, entry_id: str) -> Entry: ...
 
-    async def all_entries(self, session_id: str) -> list[Entry]: ...
+    async def list(self, *, cwd: str, limit: int = 50) -> list[SessionRecord]: ...
 
-    async def move_to(
-        self, session_id: str, entry_id: str | None, *, lease: Lease | None = None
-    ) -> None: ...
+    async def delete(self, *, cwd: str, session_id: str) -> None: ...
 
-    async def set_model(
-        self, session_id: str, model: str | None, *, lease: Lease | None = None
-    ) -> None: ...
-
-    async def list(self, *, limit: int = 50) -> list[SessionRecord]: ...
-
-    async def delete(self, session_id: str) -> None: ...
+    async def close(self) -> None: ...

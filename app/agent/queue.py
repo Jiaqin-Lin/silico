@@ -1,72 +1,166 @@
-"""Steering and follow-up messages for one session, read from the store.
+"""Steering and follow-up messages for the run currently in progress.
 
-Nothing is kept in memory: a steer written in one process is seen by the run in
-another at its next poll point. The queue is fenced by the lease epoch, so a
-message written for one run is never handed to the next.
-
-Every message also reports what became of it, so a sender that never saw it
-arrive can find out why instead of guessing.
+The queue lives in this process only: one desktop process owns every window, so
+there is nothing to persist and nothing to coordinate. Every queued message
+carries the token of the run that may deliver it; a run that ends leaves its
+unread messages marked `unanswered / run_ended` instead of feeding them to the
+next one.
 """
 
 from __future__ import annotations
 
+from collections import deque
+from dataclasses import dataclass, replace
+from datetime import datetime
+from typing import Literal
+
+from app.core.clock import SYSTEM_CLOCK, Clock
+from app.core.ids import DEFAULT_IDS, IdSource
 from app.core.messages import Message, UserMessage
-from app.store.input import InputKind, InputReason, InputStore, QueuedInput
+
+InputKind = Literal["steering", "follow_up"]
+InputStatus = Literal["queued", "placed", "done", "unanswered"]
+InputReason = Literal["aborted", "max_steps", "error", "run_ended"]
+
+
+class NotRunning(Exception):
+    """No run is open, so there is nothing to steer."""
+
+
+class UnknownInput(Exception):
+    """The id was never queued in this process, or the process restarted."""
+
+
+@dataclass(frozen=True, slots=True)
+class QueuedInput:
+    """One message and what became of it, by the id `steer` returned."""
+
+    id: str
+    kind: InputKind
+    content: str
+    enqueued_at: datetime
+    token: int
+    status: InputStatus = "queued"
+    taken_at: datetime | None = None
+    reason: InputReason | None = None
+    settled_at: datetime | None = None
 
 
 class InputQueue:
-    """The durable queue as one session sees it.
+    """The messages waiting for one session's current run, in arrival order."""
 
-    One message is handed out per poll point. Draining all of them at once
-    would let a burst skip the turn the user wanted to steer.
-    """
+    def __init__(
+        self, *, clock: Clock = SYSTEM_CLOCK, ids: IdSource = DEFAULT_IDS
+    ) -> None:
+        self._clock = clock
+        self._ids = ids
+        self._waiting: deque[QueuedInput] = deque()
+        self._history: list[QueuedInput] = []
+        self._token: int | None = None
+        self._next_token = 0
 
-    def __init__(self, inputs: InputStore, session_id: str) -> None:
-        self._inputs = inputs
-        self._session_id = session_id
+    @property
+    def token(self) -> int | None:
+        """The run that may read the queue right now, if any."""
+        return self._token
 
-    async def push(self, kind: InputKind, text: str) -> QueuedInput:
-        return await self._inputs.push(self._session_id, kind, text)
+    def start_run(self) -> int:
+        """Open a new run; messages from earlier runs can no longer be read."""
+        self._next_token += 1
+        self._token = self._next_token
+        return self._token
 
-    async def steer(self, text: str) -> QueuedInput:
-        return await self.push("steering", text)
+    def finish_run(self, reason: InputReason | None) -> None:
+        """Close this run: delivered messages are done, the rest say why not."""
+        token = self._token
+        if token is None:
+            return
+        closed = reason or "run_ended"
+        while self._waiting:
+            item = self._waiting.popleft()
+            self._history.append(
+                replace(
+                    item,
+                    status="unanswered",
+                    reason=closed,
+                    settled_at=self._clock.now(),
+                )
+            )
+        for index, item in enumerate(self._history):
+            if item.token != token or item.status != "placed":
+                continue
+            answered = reason is None
+            self._history[index] = replace(
+                item,
+                status="done" if answered else "unanswered",
+                reason=None if answered else closed,
+                settled_at=self._clock.now(),
+            )
+        self._token = None
 
-    async def follow_up(self, text: str) -> QueuedInput:
-        return await self.push("follow_up", text)
+    def push(self, kind: InputKind, content: str) -> QueuedInput:
+        """Queue one message for the current run; refuses when idle."""
+        if self._token is None:
+            raise NotRunning("this session is not running")
+        queued = QueuedInput(
+            id=self._ids.new_id(),
+            kind=kind,
+            content=content,
+            enqueued_at=self._clock.now(),
+            token=self._token,
+        )
+        self._waiting.append(queued)
+        return queued
 
-    async def take_steering(self, *, epoch: int) -> list[Message]:
-        return await self._take("steering", epoch=epoch)
+    def take_steering(self) -> list[Message]:
+        """Hand out one steering message, keeping the rest for the next turn."""
+        return self._take("steering")
 
-    async def take_follow_up(self, *, epoch: int) -> list[Message]:
-        return await self._take("follow_up", epoch=epoch)
+    def take_follow_up(self) -> list[Message]:
+        """Hand out one follow-up message once the agent would stop."""
+        return self._take("follow_up")
 
-    async def pending(self, *, epoch: int | None = None) -> list[QueuedInput]:
-        return await self._inputs.pending(self._session_id, epoch=epoch)
-
-    async def get(self, input_id: str) -> QueuedInput | None:
-        """One message by the id `push` returned, whatever state it reached."""
-        return await self._inputs.get(self._session_id, input_id)
-
-    async def count(self, kind: InputKind, *, epoch: int) -> int:
+    def count(self, kind: InputKind) -> int:
         """How many messages of this kind are still waiting for this run."""
-        waiting = await self._inputs.pending(self._session_id, epoch=epoch)
-        return sum(1 for item in waiting if item.kind == kind)
+        return sum(
+            1
+            for item in self._waiting
+            if item.token == self._token and item.kind == kind
+        )
 
-    async def settle(self, *, epoch: int, reason: InputReason | None) -> int:
-        """Close this run's messages; `reason` is None when the run finished."""
-        return await self._inputs.settle(self._session_id, epoch=epoch, reason=reason)
+    def pending(self, kind: InputKind | None = None) -> list[QueuedInput]:
+        """The messages a later poll of this run would still take."""
+        return [item for item in self._waiting if kind is None or item.kind == kind]
 
-    async def abandon(self, *, epoch: int) -> int:
-        """Close what earlier epochs left open: this run cannot deliver it."""
-        return await self._inputs.abandon(self._session_id, epoch=epoch)
+    def get(self, input_id: str) -> QueuedInput | None:
+        """One message by the id `push` returned, whatever state it reached."""
+        for item in (*self._history, *self._waiting):
+            if item.id == input_id:
+                return item
+        return None
 
-    async def _take(self, kind: InputKind, *, epoch: int) -> list[Message]:
-        queued = await self._inputs.take(self._session_id, kind, epoch=epoch)
-        if queued is None:
-            return []
-        # The message keeps the time it was queued: it explains the order it
-        # arrived in, which is not the order the run read it.
-        return [UserMessage(content=queued.content, timestamp=queued.enqueued_at)]
+    def _take(self, kind: InputKind) -> list[Message]:
+        token = self._token
+        if token is None:
+            raise NotRunning("this session is not running")
+        for item in self._waiting:
+            if item.token != token or item.kind != kind:
+                continue
+            self._waiting.remove(item)
+            taken = replace(item, status="placed", taken_at=self._clock.now())
+            self._history.append(taken)
+            # The message keeps the time it was queued: that explains the order
+            # it arrived in, which is not the order the run read it.
+            return [UserMessage(content=taken.content, timestamp=taken.enqueued_at)]
+        return []
 
 
-__all__ = ["InputQueue"]
+__all__ = [
+    "InputKind",
+    "InputQueue",
+    "InputReason",
+    "InputStatus",
+    "NotRunning",
+    "QueuedInput",
+    "UnknownInput",
+]

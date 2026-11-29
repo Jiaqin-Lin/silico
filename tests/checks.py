@@ -20,7 +20,7 @@ async def assert_no_question_below_a_question(
     result is allowed: that is a run that stopped on its step limit, and the
     next question continues it.
     """
-    entries = {entry.id: entry for entry in await store.all_entries(session_id)}
+    entries = {entry.id: entry for entry in await store.path(session_id)}
     for entry in entries.values():
         if (
             not isinstance(entry, MessageEntry)

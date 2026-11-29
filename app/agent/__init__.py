@@ -6,35 +6,38 @@ from .compaction import (
     NothingToSummarize,
 )
 from .config import AgentConfig, load_agent_config
-from .queue import InputQueue
+from .queue import InputQueue, NotRunning, QueuedInput, UnknownInput
 from .reaper import ReapedRun, reap_dead_runs
+from .registry import SessionRegistry
 from .session import (
     AgentSession,
-    CannotFork,
-    ForkResult,
-    NotRunning,
+    NotABranchPoint,
     RunResult,
     RunStopReason,
     SessionBusy,
-    UnknownInput,
+    TreeResult,
 )
+from .transcript import Transcript
 
 __all__ = [
     "AgentConfig",
     "AgentSession",
     "Auditor",
-    "CannotFork",
     "CompactionError",
     "CompactionResult",
-    "ForkResult",
     "InputQueue",
+    "NotABranchPoint",
     "NotRunning",
     "NothingToCompact",
     "NothingToSummarize",
+    "QueuedInput",
     "ReapedRun",
     "RunResult",
     "RunStopReason",
     "SessionBusy",
+    "SessionRegistry",
+    "Transcript",
+    "TreeResult",
     "UnknownInput",
     "load_agent_config",
     "reap_dead_runs",

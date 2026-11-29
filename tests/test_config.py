@@ -13,17 +13,18 @@ from app.settings import Settings
 
 
 def test_from_env_reads_every_value(monkeypatch: Any) -> None:
-    monkeypatch.setenv("DATABASE_URL", "postgresql://db/example")
     monkeypatch.setenv("MODEL", "openai/test-model")
     monkeypatch.setenv("PROVIDERS_FILE", "config/providers.yaml")
     monkeypatch.setenv("SKILLS_DIR", "./skills")
+    monkeypatch.setenv("SESSIONS_DIR", "./sessions")
 
     settings = Settings.from_env()
 
-    assert settings.database_url == "postgresql://db/example"
     assert settings.model == "openai/test-model"
     assert settings.providers_file == "config/providers.yaml"
     assert settings.skills_dir == "./skills"
+    assert settings.sessions_dir == "./sessions"
+    assert settings.sessions_path() == Path("./sessions")
 
 
 def test_blank_values_are_treated_as_unset(monkeypatch: Any) -> None:
@@ -35,8 +36,6 @@ def test_blank_values_are_treated_as_unset(monkeypatch: Any) -> None:
 
 
 def test_required_values_raise_a_readable_error() -> None:
-    with pytest.raises(RuntimeError, match="DATABASE_URL"):
-        Settings().require_database_url()
     with pytest.raises(RuntimeError, match="MODEL"):
         Settings().require_model()
 
@@ -49,7 +48,8 @@ def test_a_config_is_read_from_yaml(tmp_path: Path) -> None:
         "model: openai/test-model\n"
         "tools: [read, bash]\n"
         "skills: [writing/SKILL.md]\n"
-        "max_steps: 3\n",
+        "max_steps: 3\n"
+        "thinking_level: high\n",
         encoding="utf-8",
     )
 
@@ -58,6 +58,7 @@ def test_a_config_is_read_from_yaml(tmp_path: Path) -> None:
     assert config.name == "tester"
     assert config.model == "openai/test-model"
     assert config.tools == ["read", "bash"]
+    assert config.thinking_level == "high"
     assert config.skills == ["writing/SKILL.md"]
     assert config.max_steps == 3
     assert config.context_window is None

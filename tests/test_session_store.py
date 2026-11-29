@@ -64,12 +64,11 @@ def answer(text: str) -> AssistantMessage:
 def test_ensure_creates_once(backend: str) -> None:
     async def scene(store: SessionStore) -> None:
         first = await store.ensure("s1", agent="tester", model="test-model")
-        assert first.current_entry_id is None
+        assert first.agent == "tester"
 
         # A second call returns what is there, and does not rewrite it.
         again = await store.ensure("s1", agent="someone-else", model="other")
         assert again.agent == "tester"
-        assert again.model == "test-model"
 
         assert (await store.get("s1")).agent == "tester"
         assert await store.get("nope") is None
@@ -100,11 +99,11 @@ def test_append_chains_and_moves_the_current_entry(backend: str) -> None:
         assert [(entry.id, entry.parent_id, entry.kind) for entry in first] == [
             ("u1", None, "user")
         ]
-        assert (await store.get("s1")).current_entry_id == "u1"
+        assert (await store.path("s1"))[-1].id == "u1"
 
         second = await store.append("s1", entries(answer("hello"), ids=["a1"]))
         assert second[0].parent_id == "u1"
-        assert (await store.get("s1")).current_entry_id == "a1"
+        assert (await store.path("s1"))[-1].id == "a1"
         assert (await store.get_entry("s1", "a1")).kind == "assistant"
 
         # Several messages in one call are chained in the order given.
@@ -115,7 +114,7 @@ def test_append_chains_and_moves_the_current_entry(backend: str) -> None:
             ("u2", "a1"),
             ("u3", "u2"),
         ]
-        assert (await store.get("s1")).current_entry_id == "u3"
+        assert (await store.path("s1"))[-1].id == "u3"
 
         assert [message.role for message in await store.messages("s1")] == [
             "user",
@@ -135,7 +134,7 @@ def test_branch_keeps_the_path_it_leaves(backend: str) -> None:
         await store.append("s1", entries(answer("first"), ids=["a1"]))
 
         await store.move_to("s1", "u1")
-        assert (await store.get("s1")).current_entry_id == "u1"
+        assert (await store.path("s1"))[-1].id == "u1"
 
         await store.append("s1", entries(answer("second"), ids=["a2"]))
         path = await store.messages("s1")
@@ -147,7 +146,7 @@ def test_branch_keeps_the_path_it_leaves(backend: str) -> None:
             "u1",
             "a1",
         ]
-        assert (await store.get("s1")).current_entry_id == "a2"
+        assert (await store.path("s1"))[-1].id == "a2"
 
     run(backend, scene)
 
@@ -178,7 +177,7 @@ def test_retrying_an_old_batch_does_not_move_the_current_entry(backend: str) -> 
         await store.append("s1", entries(user("two"), ids=["u2"]))
 
         assert await store.append("s1", entries(user("one"), ids=["u1"])) == []
-        assert (await store.get("s1")).current_entry_id == "u2"
+        assert (await store.path("s1"))[-1].id == "u2"
         assert [entry.id for entry in await store.path("s1")] == [
             "u1",
             "a1",
@@ -395,7 +394,6 @@ def test_an_explicit_root_starts_a_new_chain(backend: str) -> None:
         await store.append("s1", entries(user("second"), ids=["u2"]), parent_id=None)
 
         assert (await store.get_entry("s1", "u2")).parent_id is None
-        assert (await store.get("s1")).current_entry_id == "u2"
         assert [entry.id for entry in await store.path("s1")] == ["u2"]
 
     run(backend, scene)
@@ -410,7 +408,7 @@ def test_reusing_an_id_for_different_content_is_refused(backend: str) -> None:
         with pytest.raises(EntryConflict):
             await store.append("s1", entries(user("two"), ids=["u1"]))
 
-        assert (await store.get("s1")).current_entry_id == "u1"
+        assert (await store.path("s1"))[-1].id == "u1"
         assert [entry.message.content for entry in await store.path("s1")] == ["one"]
 
     run(backend, scene)
@@ -421,7 +419,7 @@ def test_an_empty_batch_writes_nothing(backend: str) -> None:
     async def scene(store: SessionStore) -> None:
         await store.ensure("s1", agent="tester")
         assert await store.append("s1", []) == []
-        assert (await store.get("s1")).current_entry_id is None
+        assert await store.path("s1") == []
 
     run(backend, scene)
 
@@ -453,25 +451,9 @@ def test_concurrent_appends_stay_on_one_chain() -> None:
             assert len(stored) == 2
             assert stored[0].parent_id is None
             assert stored[1].parent_id == stored[0].id
-            assert (await store.get(session_id)).current_entry_id == stored[1].id
+            assert (await store.path(session_id))[-1].id == stored[1].id
 
     run("postgres", scene)
-
-
-@pytest.mark.parametrize("backend", ["memory", "postgres"])
-def test_set_model_updates_only_the_model(backend: str) -> None:
-    async def scene(store: SessionStore) -> None:
-        await store.ensure("s1", agent="tester", model="old")
-        await store.set_model("s1", "new")
-
-        record = await store.get("s1")
-        assert record.agent == "tester"
-        assert record.model == "new"
-
-        with pytest.raises(UnknownSession):
-            await store.set_model("nope", "new")
-
-    run(backend, scene)
 
 
 @pytest.mark.parametrize("backend", ["memory", "postgres"])

@@ -28,6 +28,7 @@ from pydantic import TypeAdapter, ValidationError
 
 from app.core.clock import SYSTEM_CLOCK, Clock
 from app.core.ids import DEFAULT_IDS, IdSource
+from app.core.llm import THINKING_LEVELS
 from app.core.messages import Message
 
 from .session import (
@@ -50,7 +51,6 @@ from .session import (
 
 logger = logging.getLogger(__name__)
 
-THINKING_LEVELS = ("off", "minimal", "low", "medium", "high", "xhigh", "max")
 CWD_SLUG_LIMIT = 180
 CWD_SLUG_KEEP = 80
 
@@ -181,7 +181,6 @@ class FileSessionStore:
             if entry_id is not None and entry_id not in session.entries:
                 raise UnknownEntry(f"entry {entry_id} is not in session {session_id}")
             session.leaf_id = entry_id
-            session.record = replace(session.record, current_entry_id=entry_id)
 
     async def get_entry(self, session_id: str, entry_id: str) -> Entry:
         """One entry by id; unknown ids are an error, not None."""
@@ -378,7 +377,6 @@ class FileSessionStore:
         session.record = replace(
             session.record,
             name=name,
-            current_entry_id=session.leaf_id,
             updated_at=entries[-1].timestamp,
         )
 
@@ -729,7 +727,6 @@ def _record_from(
         name=name,
         created_at=header.timestamp,
         updated_at=updated_at,
-        current_entry_id=leaf_id,
     )
 
 

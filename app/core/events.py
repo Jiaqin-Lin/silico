@@ -2,7 +2,7 @@
 
 `AgentEvent` carries the full lifecycle of one run: agent, turn, streamed
 message, and tool execution. It is never persisted and never carries entry ids;
-`agent/audit.py` turns it into `store.events.RunEvent`.
+`AgentSession` forwards the same events to the transcript and to each window.
 """
 
 from __future__ import annotations

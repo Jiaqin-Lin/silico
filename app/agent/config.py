@@ -3,6 +3,8 @@ from pathlib import Path, PurePosixPath
 import yaml
 from pydantic import BaseModel, ConfigDict, Field, field_validator
 
+from app.core.llm import ThinkingLevel
+
 
 class AgentConfig(BaseModel):
     model_config = ConfigDict(extra="forbid", frozen=True)
@@ -18,6 +20,7 @@ class AgentConfig(BaseModel):
     context_window: int | None = Field(default=None, ge=1)
     reserve_tokens: int = Field(default=16384, ge=0)
     keep_recent_tokens: int = Field(default=20000, ge=1)
+    thinking_level: ThinkingLevel | None = None
 
     @field_validator("skills")
     @classmethod

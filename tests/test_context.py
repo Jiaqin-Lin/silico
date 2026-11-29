@@ -79,3 +79,29 @@ def test_the_stored_context_uses_the_same_rule_without_a_prompt() -> None:
         "assistant",
         "toolResult",
     ]
+
+
+def test_two_questions_in_a_row_are_merged_for_the_model() -> None:
+    messages = context_messages(
+        [UserMessage(content="first"), UserMessage(content="second")]
+    )
+
+    assert len(messages) == 1
+    assert messages[0].content == "first\n\nsecond"
+
+
+def test_the_transform_filters_and_merges_in_the_same_pass() -> None:
+    async def scenario() -> None:
+        transform = transform_context("the prompt")
+        aborted = AssistantMessage(
+            content=[TextContent(text="half")], stop_reason="aborted"
+        )
+
+        messages = await transform(
+            [UserMessage(content="first"), aborted, UserMessage(content="second")]
+        )
+
+        assert [message.role for message in messages] == ["system", "user"]
+        assert messages[1].content == "first\n\nsecond"
+
+    asyncio.run(scenario())

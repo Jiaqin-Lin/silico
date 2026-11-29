@@ -3,16 +3,18 @@
 from __future__ import annotations
 
 from app.agent.session import AgentSession
+from app.core.clock import SYSTEM_CLOCK, Clock
+from app.core.ids import DEFAULT_IDS, IdSource
 from app.core.messages import AssistantMessage, TextContent, Usage, UserMessage
-from app.store import RunEvent
+from app.core.tools import ToolRegistry
+from app.store import SessionRecord
+from app.store.session_file import FileSessionStore
 from tests.fakes import (
     FakeLLM,
-    InMemorySessionStore,
     assistant,
     entries,
-    make_bus,
     make_registry,
-    session_over,
+    session_for,
 )
 
 SUMMARY = "## Goal\nShip the thing."
@@ -23,29 +25,42 @@ def big(text: str) -> AssistantMessage:
     return assistant(TextContent(text=text), usage=Usage(total_tokens=100))
 
 
-async def seed(store: InMemorySessionStore, turns: int, chars: int = 350) -> None:
-    """Fill session s1 with `turns` question/answer pairs."""
-    await store.ensure("s1", agent="tester")
+async def seed(
+    store: object,
+    session_id: str = "s1",
+    turns: int = 0,
+    chars: int = 350,
+) -> None:
+    """Fill a session with `turns` question/answer pairs."""
+    ensure = getattr(store, "ensure", None)
+    if ensure is not None:
+        await ensure(session_id, agent="tester")
     for index in range(turns):
         await store.append(
-            "s1",
+            session_id,
             entries(UserMessage(content=f"question {index}"), big("a" * chars)),
         )
 
 
 def loop_for(
-    store: InMemorySessionStore,
+    store: FileSessionStore,
+    record: SessionRecord,
     replies: list[AssistantMessage],
-    events: list[RunEvent] | None = None,
+    *,
+    tools: ToolRegistry | None = None,
+    clock: Clock = SYSTEM_CLOCK,
+    ids: IdSource = DEFAULT_IDS,
 ) -> tuple[AgentSession, FakeLLM]:
     """A session over `store` that answers with `replies` in order."""
     llm = FakeLLM(replies)
     return (
-        session_over(
+        session_for(
             store,
-            stream_fn=llm,
-            tools=make_registry([]),
-            events=make_bus(events if events is not None else []),
+            record,
+            llm,
+            tools=tools or make_registry([]),
+            clock=clock,
+            ids=ids,
         ),
         llm,
     )

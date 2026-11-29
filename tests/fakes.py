@@ -7,6 +7,7 @@ import asyncio
 from collections.abc import Sequence
 from dataclasses import replace
 from datetime import UTC, datetime, timedelta
+from pathlib import Path
 from typing import Any
 
 from pydantic import BaseModel
@@ -52,6 +53,7 @@ from app.store import (
     same_entry,
 )
 from app.store.projection import entry_message
+from app.store.session_file import FileSessionStore
 
 
 class FixedClock:
@@ -251,6 +253,7 @@ class FakeLLM:
                 "model": request.options.model,
                 "temperature": request.options.temperature,
                 "max_tokens": request.options.max_tokens,
+                "thinking_level": request.options.thinking_level,
                 "on_delta": on_delta,
             }
         )
@@ -535,26 +538,61 @@ class InMemoryInputStore:
 # uses. It holds the same rules as the Postgres store, in the plainest form:
 # a pointer, a parent link, and the checks that keep a caller inside one
 # session. `test_session_store.py` runs one body of assertions against both.
-def session_over(
-    store: InMemorySessionStore,
-    stream_fn: Any,
+def file_store(
+    root: Path, *, clock: Clock = SYSTEM_CLOCK, ids: IdSource = DEFAULT_IDS
+) -> FileSessionStore:
+    """A file store rooted inside a test's temporary directory."""
+    return FileSessionStore(root, clock=clock, ids=ids)
+
+
+def session_for(
+    store: FileSessionStore,
+    record: SessionRecord,
+    llm: FakeLLM,
     *,
-    tools: Any,
-    events: Any,
-    **options: Any,
-) -> Any:
-    """A session on the in-memory backend, with its lease and queue wired in."""
+    tools: ToolRegistry | None = None,
+    skills_root: Path | None = None,
+    clock: Clock = SYSTEM_CLOCK,
+    ids: IdSource = DEFAULT_IDS,
+) -> object:
+    """A session bound to one already-created record and one scripted model."""
     from app.agent.session import AgentSession
 
     return AgentSession(
         store=store,
-        leases=store.leases,
-        inputs=store.inputs,
-        stream_fn=stream_fn,
-        tools=tools,
-        events=events,
-        **options,
+        record=record,
+        stream_fn=llm,
+        tools=tools or make_registry([]),
+        skills_root=skills_root,
+        clock=clock,
+        ids=ids,
     )
+
+
+async def new_session(
+    tmp_path: Path,
+    replies: list[AssistantMessage],
+    *,
+    tools: ToolRegistry | None = None,
+    clock: Clock = SYSTEM_CLOCK,
+    ids: IdSource = DEFAULT_IDS,
+    agent: str = "test",
+    cwd: str | None = None,
+) -> tuple[object, FakeLLM, FileSessionStore]:
+    """Create a session in a fresh file store under `tmp_path`."""
+    from app.agent.registry import SessionRegistry
+
+    store = file_store(tmp_path / "sessions", clock=clock, ids=ids)
+    llm = FakeLLM(replies)
+    registry = SessionRegistry(
+        store=store,
+        stream_fn=llm,
+        tools=tools or make_registry([]),
+        clock=clock,
+        ids=ids,
+    )
+    session = await registry.create(agent=agent, cwd=cwd or str(tmp_path))
+    return session, llm, store
 
 
 class InMemorySessionStore:
@@ -564,6 +602,7 @@ class InMemorySessionStore:
         self.leases = InMemoryLeaseStore(clock=clock)
         self.inputs = InMemoryInputStore(leases=self.leases, clock=clock, ids=ids)
         self._sessions: dict[str, SessionRecord] = {}
+        self._current: dict[str, str | None] = {}
         self._entries: dict[str, Entry] = {}
         self._owner: dict[str, str] = {}
         self._order: dict[str, int] = {}
@@ -578,8 +617,9 @@ class InMemorySessionStore:
         existing = self._sessions.get(session_id)
         if existing is not None:
             return existing
-        record = SessionRecord(id=session_id, agent=agent, model=model)
+        record = SessionRecord(id=session_id, agent=agent)
         self._sessions[session_id] = record
+        self._current[session_id] = None
         return record
 
     async def get(self, session_id: str) -> SessionRecord | None:
@@ -598,7 +638,7 @@ class InMemorySessionStore:
         if len({entry.id for entry in entries}) != len(entries):
             raise ValueError("entry ids must be unique within one append")
 
-        parent = record.current_entry_id if parent_id is CURRENT else parent_id
+        parent = self._current.get(session_id) if parent_id is CURRENT else parent_id
         if parent is not None:
             self._require_entry(session_id, parent)
 
@@ -641,15 +681,14 @@ class InMemorySessionStore:
             added.append(stored)
             parent = stored.id
 
-        if added and parent != record.current_entry_id:
-            self._sessions[session_id] = replace(
-                record, current_entry_id=parent, updated_at=datetime.now(UTC)
-            )
+        if added and parent != self._current.get(session_id):
+            self._current[session_id] = parent
+            self._sessions[session_id] = replace(record, updated_at=datetime.now(UTC))
         return added
 
     async def path(self, session_id: str, *, up_to: str | None = None) -> list[Entry]:
-        record = self._require(session_id)
-        cursor = record.current_entry_id if up_to is None else up_to
+        self._require(session_id)
+        cursor = self._current.get(session_id) if up_to is None else up_to
         path: list[Entry] = []
         seen: set[str] = set()
         while cursor is not None:
@@ -695,18 +734,15 @@ class InMemorySessionStore:
         record = self._require(session_id)
         if entry_id is not None:
             self._require_entry(session_id, entry_id)
-        self._sessions[session_id] = replace(
-            record, current_entry_id=entry_id, updated_at=datetime.now(UTC)
-        )
+        self._current[session_id] = entry_id
+        self._sessions[session_id] = replace(record, updated_at=datetime.now(UTC))
 
     async def set_model(
         self, session_id: str, model: str | None, *, lease: Lease | None = None
     ) -> None:
+        # The model now lives on `model_change` entries; nothing to store here.
         await self._check_lease(lease)
-        record = self._require(session_id)
-        self._sessions[session_id] = replace(
-            record, model=model, updated_at=datetime.now(UTC)
-        )
+        self._require(session_id)
 
     async def list(self, *, limit: int = 50) -> list[SessionRecord]:
         if limit <= 0:
@@ -720,6 +756,7 @@ class InMemorySessionStore:
         record = self._sessions.pop(session_id, None)
         if record is None:
             return
+        self._current.pop(session_id, None)
         removed = {
             entry_id
             for entry_id, entry in self._entries.items()
@@ -768,4 +805,4 @@ class InMemorySessionStore:
         )
 
 
-__all__ = ["InMemorySessionStore"]
+__all__ = ["InMemorySessionStore", "file_store", "new_session", "session_for"]

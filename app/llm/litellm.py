@@ -6,7 +6,7 @@ from typing import Any
 
 import litellm
 
-from app.core.llm import DeltaHandler, StreamRequest
+from app.core.llm import DeltaHandler, StreamRequest, ThinkingLevel
 from app.core.messages import AssistantMessage, Message
 
 from .config import LLMConfig
@@ -41,6 +41,7 @@ class LLMClient:
             model=request.options.model,
             temperature=request.options.temperature,
             max_tokens=request.options.max_tokens,
+            thinking_level=request.options.thinking_level,
             on_delta=on_delta,
         )
 
@@ -52,6 +53,7 @@ class LLMClient:
         model: str | None = None,
         temperature: float | None = None,
         max_tokens: int | None = None,
+        thinking_level: ThinkingLevel | None = None,
         tool_choice: str = "auto",
         on_delta: DeltaHandler | None = None,
     ) -> AssistantMessage:
@@ -74,6 +76,7 @@ class LLMClient:
             "num_retries": self._config.max_retries,
         }
         request.update(self._config.extra)
+        _apply_thinking_level(request, thinking_level)
 
         if request.get("reasoning_effort") is not None:
             request["temperature"] = None
@@ -140,6 +143,16 @@ class LLMClient:
             requested_model=requested_model,
             duration_ms=_elapsed_ms(started),
         )
+
+
+def _apply_thinking_level(request: dict[str, Any], level: ThinkingLevel | None) -> None:
+    """Translate a stored level into the provider argument litellm understands."""
+    if level is None:
+        return
+    if level == "off":
+        request.pop("reasoning_effort", None)
+        return
+    request["reasoning_effort"] = level
 
 
 def _elapsed_ms(started: float) -> float:

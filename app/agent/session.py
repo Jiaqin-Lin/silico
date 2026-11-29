@@ -1,24 +1,23 @@
 """The composition layer: one session, one run at a time, one transcript.
 
-`AgentSession` takes the session lease, turns a config into a concrete `Agent`,
-persists what the auditor sees through that lease, and decides the outside-world
-questions the kernel asks: context size, step limit, overflow recovery, and the
-two message queues.
+`AgentSession` binds one session object to one file. It decides the questions
+the kernel asks: context size, step limit, overflow recovery, model and
+thinking level, and the two message queues. It also repairs the one damage a
+crashed process leaves behind: a tool round whose results were not all written.
 """
 
 from __future__ import annotations
 
 import asyncio
-import contextlib
 import logging
-from collections.abc import AsyncIterator, Sequence
+from collections.abc import Callable, Sequence
 from contextlib import asynccontextmanager
 from dataclasses import dataclass, field
 from datetime import datetime
 from pathlib import Path
 from typing import Literal
 
-from app.core.agent import Agent, AgentOptions
+from app.core.agent import Agent, AgentEventListener, AgentOptions
 from app.core.agent_loop import (
     AgentContext,
     PrepareRequestContext,
@@ -27,37 +26,37 @@ from app.core.agent_loop import (
     TurnDecision,
 )
 from app.core.clock import SYSTEM_CLOCK, Clock
-from app.core.events import AgentEvent, MessageEnd, TurnEnd
+from app.core.events import (
+    AgentEnd,
+    AgentEvent,
+    MessageEnd,
+    TurnEnd,
+    TurnStart,
+)
 from app.core.ids import DEFAULT_IDS, IdSource
-from app.core.llm import StreamFn, StreamOptions
+from app.core.llm import THINKING_LEVELS, StreamFn, StreamOptions, ThinkingLevel
 from app.core.messages import (
     AssistantMessage,
     Message,
     SystemMessage,
+    ToolResultMessage,
     Usage,
 )
 from app.core.tools import Tool, ToolContext, ToolRegistry
 from app.llm.estimate import context_tokens, estimate_messages_tokens
-from app.store.bus import EventBus
-from app.store.events import CompactionReason
-from app.store.input import InputKind, InputReason, InputStore, QueuedInput
-from app.store.lease import (
-    Lease,
-    LeaseBusy,
-    LeasedSessionStore,
-    LeaseLost,
-    LeaseStore,
-)
 from app.store.projection import project
 from app.store.session import (
     BranchSummaryEntry,
     Entry,
     MessageEntry,
+    ModelChangeEntry,
     SessionError,
+    SessionInfoEntry,
+    SessionRecord,
     SessionStore,
+    ThinkingLevelChangeEntry,
 )
 
-from .audit import Auditor
 from .compaction import (
     CompactionError,
     CompactionResult,
@@ -79,37 +78,38 @@ from .context import (
     transform_context,
     visible_skills,
 )
-from .queue import InputQueue
+from .queue import InputQueue, InputReason, NotRunning, QueuedInput, UnknownInput
 from .skills import (
     LoadedSkills,
     find_skill,
     format_skill_block,
     load_skills,
 )
+from .transcript import Transcript
 
 logger = logging.getLogger(__name__)
 
 RunStopReason = Literal["completed", "max_steps", "error", "aborted"]
+CompactionReason = Literal["manual", "threshold", "overflow"]
+
+INTERRUPTED_TOOL_RESULT = (
+    "The tool call was interrupted before its result was recorded. It may have "
+    "run; check the workspace before repeating it."
+)
 
 
-class CannotFork(SessionError):
-    pass
-
-
-class NotRunning(SessionError):
-    pass
-
-
-class UnknownInput(SessionError):
-    pass
+class NotABranchPoint(SessionError):
+    """The entry a `tree` call named is not below a finished answer."""
 
 
 class SessionBusy(SessionError):
-    pass
+    """Another run holds this session's run lock."""
 
 
 @dataclass(slots=True)
 class RunResult:
+    """What one `say` produced, independent of how it was displayed."""
+
     agent: str
     session_id: str
     run_id: str
@@ -123,8 +123,8 @@ class RunResult:
 
 
 @dataclass(slots=True)
-class ForkResult:
-    """A fork's run, plus the branch summary it did or did not store."""
+class TreeResult:
+    """A tree's run, plus the branch summary it did or did not store."""
 
     run: RunResult
     summary_entry_id: str | None
@@ -132,75 +132,102 @@ class ForkResult:
 
 
 class AgentSession:
+    """One session file, one run at a time, and the events its window sees."""
+
     def __init__(
         self,
         *,
         store: SessionStore,
-        leases: LeaseStore,
-        inputs: InputStore,
+        record: SessionRecord,
         stream_fn: StreamFn,
         tools: ToolRegistry,
-        events: EventBus,
         skills_root: Path | None = None,
-        lease_ttl_s: float = 60.0,
         clock: Clock = SYSTEM_CLOCK,
         ids: IdSource = DEFAULT_IDS,
     ) -> None:
-        if lease_ttl_s <= 0:
-            raise ValueError("lease_ttl_s must be positive")
         self._store = store
-        self._leases = leases
-        self._inputs = inputs
+        self._record = record
         self._stream_fn = stream_fn
         self._tools = tools
-        self._events = events
         self._skills_root = skills_root
-        self._lease_ttl_s = lease_ttl_s
         self._clock = clock
         self._ids = ids
+        self._queue = InputQueue(clock=clock, ids=ids)
+        self._transcript = Transcript(
+            store=store, session_id=record.id, clock=clock, ids=ids
+        )
+        self._listeners: list[AgentEventListener] = []
+        self._run_lock = asyncio.Lock()
+        self._run_started_at: datetime | None = None
+        self._name = record.name
+
+    @property
+    def id(self) -> str:
+        """The session id, the same one the header and the file name carry."""
+        return self._record.id
+
+    @property
+    def agent(self) -> str:
+        """The agent config this session was created with."""
+        return self._record.agent
+
+    @property
+    def cwd(self) -> str:
+        """The workspace a tool resolves relative paths against."""
+        return self._record.cwd
+
+    @property
+    def name(self) -> str | None:
+        """The name from the newest `session_info` entry, if it was renamed."""
+        return self._name
+
+    def subscribe(self, listener: AgentEventListener) -> Callable[[], None]:
+        """Forward each run's events to `listener`; returns the unsubscribe."""
+        self._listeners.append(listener)
+
+        def unsubscribe() -> None:
+            if listener in self._listeners:
+                self._listeners.remove(listener)
+
+        return unsubscribe
 
     async def say(
         self,
-        *,
-        session_id: str,
         text: str,
+        *,
         config: AgentConfig,
         skill: str | None = None,
     ) -> RunResult:
-        """Answer one message on the session, extending the path it is on."""
-        await self._ensure_session(session_id, config)
-        async with self._leased(session_id) as store:
-            return await self._run(store, session_id, text, config, skill)
+        """Answer one message, extending the path the session is on."""
+        async with self._running():
+            return await self._run(text, config, skill)
 
-    async def fork(
+    async def tree(
         self,
         *,
-        session_id: str,
         from_entry_id: str,
         text: str,
         config: AgentConfig,
         skill: str | None = None,
         summarize: bool = False,
         summary_instructions: str | None = None,
-    ) -> ForkResult:
-        """Move the head to a finished answer and answer again on a new branch."""
-        # Read before taking the lease: asking for an unknown session must say
-        # so, and taking a lease on it would create the row first.
-        _require_forkable(await self._store.get_entry(session_id, from_entry_id))
-        await self._ensure_session(session_id, config)
-        async with self._leased(session_id) as store:
-            current_path = await store.path(session_id)
-            target_path = await store.path(session_id, up_to=from_entry_id)
+    ) -> TreeResult:
+        """Move the leaf to a finished answer and answer again from there."""
+        async with self._running():
+            target = await self._store.get_entry(self.id, from_entry_id)
+            _require_branch_point(target)
+            current_path = await self._store.path(self.id)
+            target_path = await self._store.path(self.id, up_to=from_entry_id)
             branch = collect_branch_entries(current_path, target_path)
             if summarize and not branch.entries:
-                # A fork at the head leaves nothing behind: the caller asked for a
-                # summary of an empty branch, which is a mistake worth reporting
-                # before the cursor moves or a model call is spent.
+                # A tree at the head leaves nothing behind: the caller asked for
+                # a summary of an empty branch, which is a mistake worth
+                # reporting before the leaf moves or a model call is spent.
                 raise NothingToSummarize(
                     f"entry {from_entry_id} ends the branch; there is nothing to "
-                    "summarize, so fork without summarize=True"
+                    "summarize, so call tree without summarize=True"
                 )
-            await store.move_to(session_id, from_entry_id)
+            await self._store.set_leaf(self.id, from_entry_id)
 
             summary_entry_id: str | None = None
             summary_error: str | None = None
@@ -210,13 +237,13 @@ class AgentSession:
                         self._stream_fn,
                         branch,
                         tools=self._tools.select(self._tools.names()),
-                        model=config.model or self._stream_fn.model,
+                        model=await self._current_model(config),
                         instructions=summary_instructions,
                         token_budget=_branch_token_budget(config),
                     )
                     summary_entry_id = self._ids.new_id()
-                    await store.append(
-                        session_id,
+                    await self._store.append(
+                        self.id,
                         [
                             _branch_summary_entry(
                                 summary,
@@ -227,16 +254,16 @@ class AgentSession:
                         ],
                     )
                 except Exception as exc:
-                    # A branch summary is context, not a precondition: the fork
+                    # A branch summary is context, not a precondition: the tree
                     # still happens and the caller decides what to do about it.
                     logger.warning(
-                        "branch summary failed for session %s: %s", session_id, exc
+                        "branch summary failed for session %s: %s", self.id, exc
                     )
                     summary_error = str(exc) or type(exc).__name__
 
-            run = await self._run(store, session_id, text, config, skill)
+            run = await self._run(text, config, skill)
 
-        return ForkResult(
+        return TreeResult(
             run=run,
             summary_entry_id=summary_entry_id,
             summary_error=summary_error,
@@ -245,159 +272,127 @@ class AgentSession:
     async def compact(
         self,
         *,
-        session_id: str,
         config: AgentConfig,
         instructions: str | None = None,
     ) -> CompactionResult:
         """Summarize the old turns now, without waiting for a threshold."""
-        async with self._leased(session_id) as store:
+        async with self._running():
             return await self._compact(
-                store,
-                session_id=session_id,
                 config=config,
-                instructions=instructions,
                 tools=self._tools.select(self._tools.names()),
+                instructions=instructions,
             )
 
-    async def steer(self, session_id: str, text: str) -> str:
+    async def steer(self, text: str) -> str:
         """Queue a message for the running turn and return the id that reports it."""
-        return await self._push(session_id, "steering", text)
+        return self._push("steering", text)
 
-    async def follow_up(self, session_id: str, text: str) -> str:
+    async def follow_up(self, text: str) -> str:
         """Queue a message for when the agent would stop; returns its id."""
-        return await self._push(session_id, "follow_up", text)
+        return self._push("follow_up", text)
 
-    async def input_state(self, session_id: str, input_id: str) -> QueuedInput:
+    async def input_state(self, input_id: str) -> QueuedInput:
         """What became of a message, by the id `steer` or `follow_up` returned."""
-        found = await InputQueue(self._inputs, session_id).get(input_id)
+        found = self._queue.get(input_id)
         if found is None:
-            raise UnknownInput(f"session {session_id} has no input {input_id}")
+            raise UnknownInput(f"session {self.id} has no input {input_id}")
         return found
 
-    async def _push(self, session_id: str, kind: InputKind, text: str) -> str:
-        try:
-            queued = await InputQueue(self._inputs, session_id).push(kind, text)
-        except LeaseLost as exc:
-            raise NotRunning(f"session {session_id} is not running") from exc
-        return queued.id
-
-    async def _ensure_session(self, session_id: str, config: AgentConfig) -> None:
-        await self._store.ensure(
-            session_id, agent=config.name, model=config.model or self._stream_fn.model
+    async def set_model(self, model: str) -> None:
+        """Use `model` from the next request on; writes a `model_change` entry."""
+        await self._append(
+            ModelChangeEntry(
+                id=self._ids.new_id(),
+                parent_id=None,
+                timestamp=self._clock.now(),
+                model=model,
+            )
         )
+
+    async def set_thinking_level(self, level: ThinkingLevel) -> None:
+        """Use `level` from the next request on; writes the change to the file."""
+        if level not in THINKING_LEVELS:
+            raise ValueError(f"unknown thinking level {level!r}")
+        await self._append(
+            ThinkingLevelChangeEntry(
+                id=self._ids.new_id(),
+                parent_id=None,
+                timestamp=self._clock.now(),
+                level=level,
+            )
+        )
+
+    async def rename(self, name: str) -> None:
+        """Show this session under `name` in listings and windows."""
+        await self._append(
+            SessionInfoEntry(
+                id=self._ids.new_id(),
+                parent_id=None,
+                timestamp=self._clock.now(),
+                name=name,
+            )
+        )
+        self._name = name
+
+    async def close(self) -> None:
+        """Stop forwarding events and give back anything this run never read."""
+        self._listeners.clear()
+        self._queue.finish_run("aborted")
+
+    async def _append(self, entry: Entry) -> None:
+        await self._store.append(self.id, [entry])
+
+    def _push(self, kind: Literal["steering", "follow_up"], text: str) -> str:
+        try:
+            return self._queue.push(kind, text).id
+        except NotRunning as exc:
+            raise NotRunning(f"session {self.id} is not running") from exc
 
     @asynccontextmanager
-    async def _leased(self, session_id: str) -> AsyncIterator[LeasedSessionStore]:
-        try:
-            lease = await self._leases.acquire(
-                session_id, holder=self._ids.new_id(), ttl_s=self._lease_ttl_s
+    async def _running(self):
+        if self._run_lock.locked():
+            since = (
+                self._run_started_at.isoformat()
+                if self._run_started_at is not None
+                else "an earlier turn"
             )
-        except LeaseBusy as exc:
             raise SessionBusy(
-                f"session {session_id} is already running; wait for it to finish"
-            ) from exc
-
-        # Whatever an earlier epoch left open can never be delivered to this
-        # one, so close it now: the sender sees an answer instead of `queued`.
-        queue = InputQueue(self._inputs, session_id)
-
-        run = asyncio.current_task()
-        lost = asyncio.Event()
-        keeper = (
-            asyncio.create_task(
-                self._keep(lease, run, lost), name=f"lease-{session_id}"
+                f"session {self.id} is already running since {since}; wait for it "
+                "to finish"
             )
-            if run is not None
-            else None
-        )
+        await self._run_lock.acquire()
+        self._run_started_at = self._clock.now()
         try:
-            await queue.abandon(epoch=lease.epoch)
-            yield LeasedSessionStore(self._store, lease)
-        except asyncio.CancelledError:
-            # The caller's own cancellation is not ours to translate; a run
-            # stopped because its lease was taken over says so.
-            if not lost.is_set():
-                raise
-            raise LeaseLost(
-                f"session {session_id} was taken over at epoch {lease.epoch}"
-            ) from None
+            yield
         finally:
-            if keeper is not None:
-                keeper.cancel()
-                with contextlib.suppress(asyncio.CancelledError):
-                    await keeper
-            # A run that never reached its own settle (the lease was taken over,
-            # the process died) still owes the sender an answer.
-            with contextlib.suppress(Exception):
-                await queue.settle(epoch=lease.epoch, reason="aborted")
-            await self._leases.release(lease)
-
-    async def _keep(
-        self, lease: Lease, run: asyncio.Task[object], lost: asyncio.Event
-    ) -> None:
-        """Renew the lease while the run lasts; a lost lease ends the run."""
-        while True:
-            await asyncio.sleep(self._lease_ttl_s / 3)
-            try:
-                lease = await self._leases.renew(lease, ttl_s=self._lease_ttl_s)
-            except LeaseLost:
-                logger.error(
-                    "session %s lost its lease at epoch %d; stopping the run",
-                    lease.session_id,
-                    lease.epoch,
-                )
-                lost.set()
-                run.cancel()
-                return
-            except Exception:
-                logger.exception(
-                    "could not renew the lease on session %s; retrying",
-                    lease.session_id,
-                )
+            self._run_started_at = None
+            self._run_lock.release()
 
     async def _run(
         self,
-        store: LeasedSessionStore,
-        session_id: str,
         user_input: str,
         config: AgentConfig,
         skill: str | None,
     ) -> RunResult:
         started = self._clock.monotonic_s()
-        loaded, system_prompt, selected_tools, model = await self._prepare(config)
+        loaded, system_prompt, selected_tools = await self._prepare(config)
         if skill is not None:
             user_input = format_skill_block(
                 find_skill(loaded.skills, skill), user_input
             )
-        tool_specs = [tool.spec() for tool in selected_tools]
 
-        record = await store.ensure(session_id, agent=config.name, model=model)
-        if record.model != model:
-            await store.set_model(session_id, model)
-        path = await store.path(session_id)
+        await self._repair_trailing_tool_round()
+        await self._sync_settings(config, system_prompt)
+        options = await self._request_options(config)
+        path = await self._store.path(self.id)
         initial = context_messages(project(path))
 
-        auditor = Auditor(store=store, bus=self._events, ids=self._ids)
-        await auditor.start_run(
-            session_id,
-            agent=config.name,
-            input=user_input,
-            request={
-                "model": model,
-                "temperature": config.temperature,
-                "max_tokens": config.max_tokens,
-                "tools": [spec["function"]["name"] for spec in tool_specs],
-                "system_prompt": system_prompt,
-            },
-            current_entry_id=path[-1].id if path else None,
-        )
-
-        state = _RunState()
-        queue = InputQueue(self._inputs, session_id)
-        epoch = store.lease.epoch
+        state = _RunState(run_id=self._ids.new_id())
+        self._queue.start_run()
+        tool_specs = [tool.spec() for tool in selected_tools]
 
         async def context() -> list[Message]:
-            return context_messages(project(await store.path(session_id)))
+            return context_messages(project(await self._store.path(self.id)))
 
         def over_threshold(messages: list[Message]) -> bool:
             if config.context_window is None:
@@ -412,12 +407,8 @@ class AgentSession:
                 return False
             try:
                 await self._compact(
-                    store,
-                    session_id=session_id,
                     config=config,
                     tools=selected_tools,
-                    auditor=auditor,
-                    step=auditor.step,
                     reason="threshold",
                 )
             except CompactionError:
@@ -436,17 +427,12 @@ class AgentSession:
 
             if not state.recovered and needs_recovery(turn.message, config.max_tokens):
                 state.recovered = True
-                auditor.discard_pending()
+                await self._hide_last_answer()
                 try:
                     await self._compact(
-                        store,
-                        session_id=session_id,
                         config=config,
                         tools=selected_tools,
-                        auditor=auditor,
-                        step=auditor.step,
                         reason="overflow",
-                        will_retry=True,
                     )
                 except CompactionError:
                     state.final_error = (
@@ -470,46 +456,30 @@ class AgentSession:
         ) -> RequestOverrides | None:
             # Threshold compaction runs before the request, because that is when
             # the prompt being asked about is already in the context.
-            if not await compact_threshold(request.context.messages):
-                return None
+            await compact_threshold(request.context.messages)
             return RequestOverrides(
-                context=AgentContext(messages=await context(), tools=selected_tools)
+                context=AgentContext(messages=await context(), tools=selected_tools),
+                options=await self._request_options(config),
             )
 
         async def record(event: AgentEvent) -> None:
-            if isinstance(event, TurnEnd):
+            if isinstance(event, TurnStart):
+                state.steps += 1
+            elif isinstance(event, TurnEnd):
                 if isinstance(event.message, AssistantMessage):
                     state.usage = state.usage + event.message.usage
             elif isinstance(event, MessageEnd) and isinstance(
                 event.message, AssistantMessage
             ):
                 state.last = event.message
-            elif event.type == "agent_end":
+            elif isinstance(event, AgentEnd):
                 state.messages = list(event.messages)
 
         async def take_steering() -> list[Message]:
-            messages = await queue.take_steering(epoch=epoch)
-            pending = await queue.count("steering", epoch=epoch)
-            if messages or pending:
-                await auditor.queue_update(
-                    kind="steering",
-                    taken=len(messages),
-                    pending=pending,
-                    epoch=epoch,
-                )
-            return messages
+            return self._queue.take_steering()
 
         async def take_follow_up() -> list[Message]:
-            messages = await queue.take_follow_up(epoch=epoch)
-            pending = await queue.count("follow_up", epoch=epoch)
-            if messages or pending:
-                await auditor.queue_update(
-                    kind="follow_up",
-                    taken=len(messages),
-                    pending=pending,
-                    epoch=epoch,
-                )
-            return messages
+            return self._queue.take_follow_up()
 
         agent = Agent(
             AgentOptions(
@@ -517,12 +487,11 @@ class AgentSession:
                 clock=self._clock,
                 messages=initial,
                 tools=selected_tools,
-                stream_options=StreamOptions(
-                    model=model,
-                    temperature=config.temperature,
-                    max_tokens=config.max_tokens,
+                stream_options=options,
+                tool_context=ToolContext(
+                    session_id=self.id,
+                    cwd=Path(self.cwd),
                 ),
-                tool_context=ToolContext(session_id=session_id),
                 transform_context=transform_context(system_prompt),
                 convert_to_llm=convert_to_llm,
                 prepare_request=prepare_request,
@@ -536,8 +505,11 @@ class AgentSession:
                 get_follow_up_messages=take_follow_up,
             )
         )
-        unsubscribe_audit = agent.subscribe(auditor.handle)
-        unsubscribe_record = agent.subscribe(record)
+        unsubscribers = [
+            agent.subscribe(self._transcript.handle),
+            agent.subscribe(record),
+        ]
+        unsubscribers.extend(agent.subscribe(listener) for listener in self._listeners)
 
         def elapsed_ms() -> float:
             return (self._clock.monotonic_s() - started) * 1000
@@ -545,31 +517,14 @@ class AgentSession:
         try:
             await agent.prompt(user_input)
         except asyncio.CancelledError:
-            # A cancelled run may have lost its lease; it may no longer write.
-            with contextlib.suppress(Exception):
-                await queue.settle(epoch=epoch, reason="aborted")
-            with contextlib.suppress(LeaseLost):
-                await auditor.cancel_run(
-                    output=state.last.text if state.last is not None else state.output,
-                    steps=auditor.step,
-                    usage=state.usage,
-                    duration_ms=elapsed_ms(),
-                )
+            self._queue.finish_run("aborted")
             raise
-        except Exception as exc:
-            with contextlib.suppress(Exception):
-                await queue.settle(epoch=epoch, reason="error")
-            with contextlib.suppress(Exception):
-                await auditor.fail_run(
-                    error_message=f"{type(exc).__name__}: {str(exc) or repr(exc)}",
-                    error=None,
-                    steps=auditor.step,
-                    duration_ms=elapsed_ms(),
-                )
+        except Exception:
+            self._queue.finish_run("error")
             raise
         finally:
-            unsubscribe_audit()
-            unsubscribe_record()
+            for unsubscribe in unsubscribers:
+                unsubscribe()
 
         error_message = state.final_error
         if (
@@ -581,46 +536,22 @@ class AgentSession:
 
         stop_reason: RunStopReason
         if error_message is not None:
-            await auditor.fail_run(
-                error_message=error_message,
-                error=(
-                    state.last.error.model_dump(mode="json")
-                    if state.last is not None and state.last.error is not None
-                    else None
-                ),
-                steps=auditor.step,
-                duration_ms=elapsed_ms(),
-            )
             stop_reason = "error"
         elif state.max_steps:
-            await auditor.finish_run(
-                stop_reason="max_steps",
-                output=state.output,
-                steps=auditor.step,
-                usage=state.usage,
-                duration_ms=elapsed_ms(),
-            )
             stop_reason = "max_steps"
         else:
-            await auditor.finish_run(
-                stop_reason="completed",
-                output=state.output,
-                steps=auditor.step,
-                usage=state.usage,
-                duration_ms=elapsed_ms(),
-            )
             stop_reason = "completed"
 
         # The queue reports the same ending the caller sees: a message the run
         # read is answered, one it never reached is closed and says why.
-        await queue.settle(epoch=epoch, reason=_input_reason(stop_reason))
+        self._queue.finish_run(_input_reason(stop_reason))
 
         return RunResult(
             agent=config.name,
-            session_id=session_id,
-            run_id=auditor.run_id,
+            session_id=self.id,
+            run_id=state.run_id,
             output=state.output,
-            steps=auditor.step,
+            steps=state.steps,
             usage=state.usage,
             stop_reason=stop_reason,
             duration_ms=elapsed_ms(),
@@ -630,7 +561,7 @@ class AgentSession:
 
     async def _prepare(
         self, config: AgentConfig
-    ) -> tuple[LoadedSkills, str, list[Tool], str]:
+    ) -> tuple[LoadedSkills, str, list[Tool]]:
         if config.skills and self._skills_root is None:
             raise ValueError("config declares skills but SKILLS_DIR is not set")
 
@@ -646,47 +577,115 @@ class AgentSession:
         tool_names = list(config.tools)
         if visible_skills(loaded.skills) and "read" not in tool_names:
             tool_names.append("read")
-        selected_tools = self._tools.select(tool_names)
-        model = config.model or self._stream_fn.model
-        return loaded, system_prompt, selected_tools, model
+        return loaded, system_prompt, self._tools.select(tool_names)
 
-    async def _context(
-        self, store: LeasedSessionStore, session_id: str
-    ) -> list[Message]:
-        return context_messages(project(await store.path(session_id)))
+    async def _repair_trailing_tool_round(self) -> None:
+        """Answer the tool calls a dead process left without results."""
+        path = await self._store.path(self.id)
+        last = _trailing_assistant_call(path)
+        if last is None:
+            return
+        entry, recorded = last
+        missing = [call for call in entry.message.tool_calls if call.id not in recorded]
+        if not missing:
+            return
+        await self._store.append(
+            self.id,
+            [
+                MessageEntry(
+                    id=self._ids.new_id(),
+                    parent_id=None,
+                    timestamp=self._clock.now(),
+                    message=ToolResultMessage(
+                        tool_call_id=call.id,
+                        tool_name=call.name,
+                        content=INTERRUPTED_TOOL_RESULT,
+                        is_error=True,
+                    ),
+                )
+                for call in missing
+            ],
+        )
+
+    async def _hide_last_answer(self) -> None:
+        entry_id = self._transcript.last_assistant_entry_id
+        if entry_id is not None:
+            await self._transcript.hide(entry_id)
+
+    async def _sync_settings(self, config: AgentConfig, system_prompt: str) -> None:
+        path = await self._store.path(self.id)
+        path_model = _model_on_path(path)
+        if config.model is not None and path_model != config.model:
+            await self._append(
+                ModelChangeEntry(
+                    id=self._ids.new_id(),
+                    parent_id=None,
+                    timestamp=self._clock.now(),
+                    model=config.model,
+                )
+            )
+
+        path_level = _level_on_path(path)
+        if config.thinking_level is not None and path_level != config.thinking_level:
+            await self._append(
+                ThinkingLevelChangeEntry(
+                    id=self._ids.new_id(),
+                    parent_id=None,
+                    timestamp=self._clock.now(),
+                    level=config.thinking_level,
+                )
+            )
+
+        if _latest_system_prompt(path) != system_prompt:
+            await self._append(
+                MessageEntry.of(
+                    SystemMessage(content=system_prompt),
+                    entry_id=self._ids.new_id(),
+                    timestamp=self._clock.now(),
+                )
+            )
+
+    async def _request_options(self, config: AgentConfig) -> StreamOptions:
+        path = await self._store.path(self.id)
+        model = _model_on_path(path) or config.model or self._stream_fn.model
+        level = _level_on_path(path)
+        if level is None:
+            level = config.thinking_level
+        return StreamOptions(
+            model=model,
+            temperature=config.temperature,
+            max_tokens=config.max_tokens,
+            thinking_level=level,
+        )
+
+    async def _current_model(self, config: AgentConfig) -> str:
+        path = await self._store.path(self.id)
+        return _model_on_path(path) or config.model or self._stream_fn.model
 
     async def _compact(
         self,
-        store: LeasedSessionStore,
         *,
-        session_id: str,
         config: AgentConfig,
         tools: Sequence[Tool] = (),
         instructions: str | None = None,
-        auditor: Auditor | None = None,
-        step: int = 0,
         reason: CompactionReason = "manual",
-        will_retry: bool = False,
     ) -> CompactionResult:
-        entries = await store.path(session_id)
+        entries = await self._store.path(self.id)
         preparation = prepare(entries, keep_recent_tokens=config.keep_recent_tokens)
         if preparation is None:
             raise NothingToCompact("nothing to compact in this session")
-
-        if auditor is not None:
-            await auditor.compaction_start(step=step, reason=reason)
 
         try:
             summary = await summarize(
                 self._stream_fn,
                 preparation,
                 tools=tools,
-                model=config.model,
+                model=await self._current_model(config),
                 instructions=instructions,
             )
             entry_id = self._ids.new_id()
-            await store.append(
-                session_id,
+            await self._store.append(
+                self.id,
                 [
                     compaction_entry(
                         preparation,
@@ -698,27 +697,14 @@ class AgentSession:
                     )
                 ],
             )
+        except CompactionError:
+            raise
         except Exception as exc:
-            error = CompactionError(str(exc))
-            if auditor is not None:
-                await auditor.compaction_end(
-                    step=step,
-                    reason=reason,
-                    tokens_before=preparation.tokens_before,
-                    will_retry=False,
-                    error_message=str(error),
-                )
-            raise error from exc
+            raise CompactionError(str(exc)) from exc
 
-        tokens_after = estimate_messages_tokens(project(await store.path(session_id)))
-        if auditor is not None:
-            await auditor.compaction_end(
-                step=step,
-                reason=reason,
-                tokens_before=preparation.tokens_before,
-                tokens_after=tokens_after,
-                will_retry=will_retry,
-            )
+        tokens_after = estimate_messages_tokens(
+            project(await self._store.path(self.id))
+        )
         return CompactionResult(
             entry_id=entry_id,
             summary=summary.text,
@@ -738,6 +724,69 @@ def _input_reason(stop_reason: RunStopReason) -> InputReason | None:
             return "aborted"
         case "error":
             return "error"
+
+
+def _model_on_path(path: Sequence[Entry]) -> str | None:
+    """The newest `model_change`, else the newest answer's model."""
+    for entry in reversed(path):
+        if isinstance(entry, ModelChangeEntry):
+            return entry.model
+    for entry in reversed(path):
+        if (
+            isinstance(entry, MessageEntry)
+            and isinstance(entry.message, AssistantMessage)
+            and entry.message.model
+        ):
+            return entry.message.model
+    return None
+
+
+def _level_on_path(path: Sequence[Entry]) -> ThinkingLevel | None:
+    """The newest `thinking_level_change`, else None (no session override)."""
+    for entry in reversed(path):
+        if isinstance(entry, ThinkingLevelChangeEntry):
+            return entry.level  # type: ignore[return-value]
+    return None
+
+
+def _latest_system_prompt(path: Sequence[Entry]) -> str | None:
+    """The newest stored system prompt, which the current one is compared to."""
+    for entry in reversed(path):
+        if isinstance(entry, MessageEntry) and isinstance(entry.message, SystemMessage):
+            return entry.message.content
+    return None
+
+
+def _trailing_assistant_call(
+    path: Sequence[Entry],
+) -> tuple[MessageEntry, set[str]] | None:
+    """The answer at the tail of a tool round, and the results already written.
+
+    The scan skips only tool results that follow it directly. If any other entry
+    is newest (`model_change`, a rename, a new question), the round is not the
+    tail and must not be touched.
+    """
+    index = len(path) - 1
+    recorded: set[str] = set()
+    while index >= 0:
+        entry = path[index]
+        if not (
+            isinstance(entry, MessageEntry)
+            and isinstance(entry.message, ToolResultMessage)
+        ):
+            break
+        recorded.add(entry.message.tool_call_id)
+        index -= 1
+    if index < 0:
+        return None
+    entry = path[index]
+    if not (
+        isinstance(entry, MessageEntry)
+        and isinstance(entry.message, AssistantMessage)
+        and entry.message.stop_reason == "tool_use"
+    ):
+        return None
+    return entry, recorded
 
 
 def _branch_token_budget(config: AgentConfig) -> int:
@@ -764,30 +813,32 @@ def _branch_summary_entry(
     )
 
 
-def _require_forkable(entry: Entry) -> None:
+def _require_branch_point(entry: Entry) -> None:
     if not isinstance(entry, MessageEntry) or not isinstance(
         entry.message, AssistantMessage
     ):
         kind = entry.message.role if isinstance(entry, MessageEntry) else entry.type
         what = "message" if isinstance(entry, MessageEntry) else "entry"
-        raise CannotFork(
-            f"entry {entry.id} is a {kind} {what}; a fork starts below "
+        raise NotABranchPoint(
+            f"entry {entry.id} is a {kind} {what}; a tree starts below "
             "an assistant answer"
         )
     if entry.message.tool_calls:
-        raise CannotFork(
+        raise NotABranchPoint(
             f"entry {entry.id} is a tool call, not a finished answer; wait for "
-            "the answer it leads to and fork there"
+            "the answer it leads to and call tree there"
         )
 
 
 @dataclass(slots=True)
 class _RunState:
+    run_id: str
     usage: Usage = field(default_factory=Usage)
     messages: list[Message] = field(default_factory=list)
     last: AssistantMessage | None = None
     max_steps: bool = False
     tool_rounds: int = 0
+    steps: int = 0
     recovered: bool = False
     final_error: str | None = None
 
@@ -798,11 +849,13 @@ class _RunState:
 
 __all__ = [
     "AgentSession",
-    "CannotFork",
-    "ForkResult",
+    "CompactionReason",
+    "INTERRUPTED_TOOL_RESULT",
+    "NotABranchPoint",
     "NotRunning",
     "RunResult",
     "RunStopReason",
     "SessionBusy",
+    "TreeResult",
     "UnknownInput",
 ]

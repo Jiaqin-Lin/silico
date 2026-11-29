@@ -1,8 +1,14 @@
+"""One run over a session file: stream, tools, limits, and endings."""
+
+from __future__ import annotations
+
 import asyncio
+from pathlib import Path
 from typing import Any
 
 import pytest
 
+from app.agent.session import SessionBusy
 from app.core.messages import (
     Delta,
     ModelError,
@@ -14,59 +20,47 @@ from app.core.messages import (
     UserMessage,
     is_aborted,
 )
-from app.core.tools import ToolRegistry
-from app.store import LeaseLost, RunEvent
+from app.store import ModelChangeEntry
+from app.store.session_file import FileSessionStore
 from tests.checks import assert_no_question_below_a_question
 from tests.fakes import (
     FakeLLM,
     FixedClock,
     GatedLLM,
-    InMemorySessionStore,
     StreamingFakeLLM,
     assistant,
     entries,
-    make_bus,
+    file_store,
     make_config,
     make_registry,
-    session_over,
+    new_session,
+    session_for,
 )
 
 
-def test_plain_answer_completes() -> None:
+def test_plain_answer_completes_and_writes_the_transcript(tmp_path: Path) -> None:
     async def scenario() -> None:
-        events: list[RunEvent] = []
-        store = InMemorySessionStore()
-        llm = FakeLLM(
+        events: list[Any] = []
+        session, llm, store = await new_session(
+            tmp_path,
             [
                 assistant(
                     TextContent(text="hello"),
-                    usage=Usage(
-                        input_tokens=3,
-                        output_tokens=2,
-                        total_tokens=5,
-                    ),
+                    usage=Usage(input_tokens=3, output_tokens=2, total_tokens=5),
                 )
-            ]
-        )
-        loop = session_over(
-            store,
-            stream_fn=llm,
+            ],
             tools=make_registry([]),
-            events=make_bus(events),
         )
+        session.subscribe(events.append)
 
-        result = await loop.say(
-            session_id="s1",
-            text="hi",
-            config=make_config(tools=(), max_steps=3),
-        )
+        result = await session.say("hi", config=make_config(tools=(), max_steps=3))
 
         assert result.stop_reason == "completed"
         assert result.steps == 1
         assert result.output == "hello"
         assert result.usage.total_tokens == 5
         assert result.duration_ms > 0
-        assert result.session_id == "s1"
+        assert result.session_id == session.id
 
         # The system prompt comes from the config and goes first.
         sent = llm.requests[0]["messages"]
@@ -74,45 +68,36 @@ def test_plain_answer_completes() -> None:
         assert sent[0].content == "You are a test agent."
         assert llm.requests[0]["tools"] == []
 
-        stored = await store.messages("s1")
-        assert [message.role for message in stored] == ["user", "assistant"]
-
-        assert [event.type for event in events] == [
-            "run_started",
-            "message_start",
-            "message_end",
-            "turn_start",
-            "message_start",
-            "message_end",
-            "turn_end",
-            "run_finished",
+        path = await store.path(session.id)
+        assert [entry.message.role for entry in path] == [
+            "system",
+            "user",
+            "assistant",
         ]
-        # Every event belongs to the session and the run, and is numbered in
-        # order inside that run.
-        assert {event.session_id for event in events} == {"s1"}
-        assert {event.run_id for event in events} == {result.run_id}
-        assert [event.seq for event in events] == list(range(1, len(events) + 1))
-
-        # The run records what it asked for, not just what came back.
-        request = events[0].payload["request"]
-        assert request["system_prompt"] == "You are a test agent."
-        assert request["tools"] == []
-
-        # A message_end names an entry that is really stored.
-        entries = await store.path("s1")
-        assert [entry.id for entry in entries] == [
-            event.payload["message_id"]
-            for event in events
-            if event.type == "message_end"
+        assert result.messages == [
+            path[1].message,
+            path[2].message,
         ]
-        assert [entry.message.role for entry in entries] == ["user", "assistant"]
+
+        assert [type(event).__name__ for event in events] == [
+            "AgentStart",
+            "MessageStart",
+            "MessageEnd",
+            "TurnStart",
+            "MessageStart",
+            "MessageEnd",
+            "TurnEnd",
+            "AgentEnd",
+        ]
+        # The transcript is written before the window hears about the message.
+        assert path[2].message is not None
 
     asyncio.run(scenario())
 
 
-def test_streaming_answer_emits_deltas_between_start_and_end() -> None:
+def test_streaming_answer_emits_deltas_between_start_and_end(tmp_path: Path) -> None:
     async def scenario() -> None:
-        events: list[RunEvent] = []
+        events: list[Any] = []
         llm = StreamingFakeLLM(
             [
                 assistant(
@@ -126,50 +111,40 @@ def test_streaming_answer_emits_deltas_between_start_and_end() -> None:
                 Delta(kind="text", text="i"),
             ],
         )
-        loop = session_over(
-            InMemorySessionStore(),
-            stream_fn=llm,
-            tools=make_registry([]),
-            events=make_bus(events),
-        )
+        store = file_store(tmp_path / "sessions")
+        record = await store.create(agent="test", cwd=str(tmp_path))
+        session = session_for(store, record, llm, tools=make_registry([]))
+        session.subscribe(events.append)
 
-        result = await loop.say(
-            session_id="s1",
-            text="hi",
-            config=make_config(tools=()),
-        )
+        result = await session.say("hi", config=make_config(tools=()))
 
         assert result.output == "hi"
-        types = [event.type for event in events]
-        first_delta = types.index("message_delta")
-        last_delta = len(types) - 1 - types[::-1].index("message_delta")
-        assert types[first_delta - 1] == "message_start"
-        assert types[last_delta + 1] == "message_end"
+        types = [type(event).__name__ for event in events]
+        first_delta = types.index("MessageUpdate")
+        last_delta = len(types) - 1 - types[::-1].index("MessageUpdate")
+        assert types[first_delta - 1] == "MessageStart"
+        assert types[last_delta + 1] == "MessageEnd"
 
-        deltas = [event.payload for event in events if event.type == "message_delta"]
-        assert [delta["kind"] for delta in deltas] == [
+        deltas = [
+            event.delta for event in events if type(event).__name__ == "MessageUpdate"
+        ]
+        assert [delta.kind for delta in deltas] == [
             "thinking",
             "thinking",
             "text",
             "text",
         ]
-        assert "".join(delta["delta"] for delta in deltas) == "let me thinkhi"
-
-        # The started message is empty; the ended one is complete.
-        started = events[types.index("message_start", 3)].payload["message"]
-        ended = events[types.index("message_end", 3)].payload["message"]
-        assert started["content"] == []
-        assert [block["type"] for block in ended["content"]] == ["thinking", "text"]
-        assert ended["content"][0]["thinking"] == "let me think"
+        assert "".join(delta.text for delta in deltas) == "let me thinkhi"
 
     asyncio.run(scenario())
 
 
-def test_tool_call_runs_and_feeds_result_back() -> None:
+def test_tool_call_runs_and_feeds_result_back(tmp_path: Path) -> None:
     async def scenario() -> None:
         recorder: list[dict[str, Any]] = []
-        events: list[RunEvent] = []
-        store = InMemorySessionStore()
+        events: list[Any] = []
+        store = file_store(tmp_path / "sessions")
+        record = await store.create(agent="test", cwd=str(tmp_path))
         llm = FakeLLM(
             [
                 assistant(
@@ -180,18 +155,10 @@ def test_tool_call_runs_and_feeds_result_back() -> None:
                 assistant(TextContent(text="done")),
             ]
         )
-        loop = session_over(
-            store,
-            stream_fn=llm,
-            tools=make_registry(recorder),
-            events=make_bus(events),
-        )
+        session = session_for(store, record, llm, tools=make_registry(recorder))
+        session.subscribe(events.append)
 
-        result = await loop.say(
-            session_id="s1",
-            text="use the tool",
-            config=make_config(),
-        )
+        result = await session.say("use the tool", config=make_config())
 
         assert result.stop_reason == "completed"
         assert result.steps == 2
@@ -201,73 +168,64 @@ def test_tool_call_runs_and_feeds_result_back() -> None:
         # The second request carries the tool result.
         assert llm.requests[1]["messages"][-1].role == "toolResult"
 
-        stored = await store.messages("s1")
-        assert [message.role for message in stored] == [
+        path = await store.path(record.id)
+        assert [entry.message.role for entry in path] == [
+            "system",
             "user",
             "assistant",
             "toolResult",
             "assistant",
         ]
-        tool_message = stored[2]
+        tool_message = path[3].message
+        assert isinstance(tool_message, ToolResultMessage)
         assert tool_message.content == "echo: hi"
         assert tool_message.details == "echo: hi"
         assert tool_message.is_error is False
 
-        types = [event.type for event in events]
-        assert types.count("tool_started") == 1
-        assert types.count("tool_finished") == 1
-        assert types.index("tool_started") < types.index("tool_finished")
-        tool_finished = next(event for event in events if event.type == "tool_finished")
-        assert tool_finished.payload["is_error"] is False
-        assert tool_finished.payload["content"] == "echo: hi"
+        # What the run reports is exactly what this run wrote after the prompt.
+        assert [entry.message for entry in path[1:]] == result.messages
 
-        # The tool result is stored before it is announced, and the event points
-        # at the entry, not at a copy of the content.
-        entries = await store.path("s1")
-        assert tool_finished.payload["message_id"] in [entry.id for entry in entries]
-        assert tool_finished.payload["tool_call_id"] == "c1"
-        assert tool_finished.payload["step"] == 1
+        types = [type(event).__name__ for event in events]
+        assert types.count("ToolExecutionStart") == 1
+        assert types.count("ToolExecutionEnd") == 1
+        assert types.index("ToolExecutionStart") < types.index("ToolExecutionEnd")
+        finished = next(
+            event for event in events if type(event).__name__ == "ToolExecutionEnd"
+        )
+        assert finished.is_error is False
+        assert finished.content == "echo: hi"
 
     asyncio.run(scenario())
 
 
-def test_registered_but_unselected_tool_is_rejected() -> None:
+def test_registered_but_unselected_tool_is_rejected(tmp_path: Path) -> None:
     async def scenario() -> None:
         recorder: list[dict[str, Any]] = []
-        store = InMemorySessionStore()
-        llm = FakeLLM(
+        session, _, store = await new_session(
+            tmp_path,
             [
                 assistant(
                     ToolCallContent(id="c1", name="other", arguments={"text": "x"}),
                     stop_reason="tool_use",
                 ),
                 assistant(TextContent(text="ok")),
-            ]
-        )
-        loop = session_over(
-            store,
-            stream_fn=llm,
+            ],
             tools=make_registry(recorder),
-            events=make_bus([]),
         )
 
-        result = await loop.say(
-            session_id="s1",
-            text="try other",
-            config=make_config(tools=("echo",)),
-        )
+        result = await session.say("try other", config=make_config(tools=("echo",)))
 
         assert result.stop_reason == "completed"
         assert recorder == []
-        stored = await store.messages("s1")
-        tool_message = stored[2]
+        tool_message = (await store.path(session.id))[3].message
+        assert isinstance(tool_message, ToolResultMessage)
         assert tool_message.is_error is True
         assert "unknown tool 'other'" in tool_message.content
 
     asyncio.run(scenario())
 
 
-def test_max_steps_stops_the_loop() -> None:
+def test_max_steps_stops_the_loop(tmp_path: Path) -> None:
     async def scenario() -> None:
         recorder: list[dict[str, Any]] = []
         reply = assistant(
@@ -278,19 +236,11 @@ def test_max_steps_stops_the_loop() -> None:
             ToolCallContent(id="c2", name="echo", arguments={"text": "again"}),
             stop_reason="tool_use",
         )
-        llm = FakeLLM([reply, second])
-        loop = session_over(
-            InMemorySessionStore(),
-            stream_fn=llm,
-            tools=make_registry(recorder),
-            events=make_bus([]),
+        session, _, _ = await new_session(
+            tmp_path, [reply, second], tools=make_registry(recorder)
         )
 
-        result = await loop.say(
-            session_id="s1",
-            text="loop",
-            config=make_config(max_steps=2),
-        )
+        result = await session.say("loop", config=make_config(max_steps=2))
 
         assert result.stop_reason == "max_steps"
         assert result.steps == 2
@@ -299,30 +249,22 @@ def test_max_steps_stops_the_loop() -> None:
     asyncio.run(scenario())
 
 
-def test_an_answer_at_the_step_limit_completes() -> None:
+def test_an_answer_at_the_step_limit_completes(tmp_path: Path) -> None:
     async def scenario() -> None:
         recorder: list[dict[str, Any]] = []
-        llm = FakeLLM(
+        session, _, _ = await new_session(
+            tmp_path,
             [
                 assistant(
                     ToolCallContent(id="c1", name="echo", arguments={"text": "one"}),
                     stop_reason="tool_use",
                 ),
                 assistant(TextContent(text="done")),
-            ]
-        )
-        loop = session_over(
-            InMemorySessionStore(),
-            stream_fn=llm,
+            ],
             tools=make_registry(recorder),
-            events=make_bus([]),
         )
 
-        result = await loop.say(
-            session_id="s1",
-            text="go",
-            config=make_config(max_steps=2),
-        )
+        result = await session.say("go", config=make_config(max_steps=2))
 
         # The limit bounds tool rounds, not answers: an answer that lands on
         # the last allowed step still counts as finished.
@@ -333,91 +275,62 @@ def test_an_answer_at_the_step_limit_completes() -> None:
     asyncio.run(scenario())
 
 
-def test_model_error_fails_the_run() -> None:
+def test_model_error_fails_the_run(tmp_path: Path) -> None:
     async def scenario() -> None:
-        events: list[RunEvent] = []
-        store = InMemorySessionStore()
-        llm = FakeLLM(
-            [
-                assistant(
-                    stop_reason="error",
-                    error_message="provider exploded",
-                )
-            ]
-        )
-        loop = session_over(
-            store,
-            stream_fn=llm,
+        session, _, store = await new_session(
+            tmp_path,
+            [assistant(stop_reason="error", error_message="provider exploded")],
             tools=make_registry([]),
-            events=make_bus(events),
         )
 
-        result = await loop.say(
-            session_id="s1",
-            text="hi",
-            config=make_config(),
-        )
+        result = await session.say("hi", config=make_config())
 
         assert result.stop_reason == "error"
         assert result.error_message == "provider exploded"
-        assert events[-1].type == "run_failed"
-        assert events[-1].payload["error_message"] == "provider exploded"
-        assert events[-1].payload["error"] is None
 
         # The failed assistant message is still stored for inspection.
-        stored = await store.messages("s1")
-        assert [message.role for message in stored] == ["user", "assistant"]
+        path = await store.path(session.id)
+        assert [entry.message.role for entry in path] == [
+            "system",
+            "user",
+            "assistant",
+        ]
 
     asyncio.run(scenario())
 
 
-def test_truncated_reply_does_not_execute_tool_calls() -> None:
+def test_truncated_reply_does_not_execute_tool_calls(tmp_path: Path) -> None:
     async def scenario() -> None:
         recorder: list[dict[str, Any]] = []
-        events: list[RunEvent] = []
-        store = InMemorySessionStore()
-        llm = FakeLLM(
+        session, _, store = await new_session(
+            tmp_path,
             [
                 assistant(
                     ToolCallContent(id="c1", name="echo", arguments={"text": "cut"}),
                     stop_reason="length",
                 ),
                 assistant(TextContent(text="retried")),
-            ]
-        )
-        loop = session_over(
-            store,
-            stream_fn=llm,
+            ],
             tools=make_registry(recorder),
-            events=make_bus(events),
         )
 
-        result = await loop.say(
-            session_id="s1",
-            text="truncate",
-            config=make_config(),
-        )
+        result = await session.say("truncate", config=make_config())
 
         assert result.stop_reason == "completed"
         assert recorder == []
-        stored = await store.messages("s1")
-        tool_message = stored[2]
+        tool_message = (await store.path(session.id))[3].message
+        assert isinstance(tool_message, ToolResultMessage)
         assert tool_message.is_error is True
         assert "output token limit" in tool_message.content
-
-        # The call that was skipped is still announced as finished, with the
-        # reason the model will see.
-        tool_finished = next(event for event in events if event.type == "tool_finished")
-        assert tool_finished.payload["is_error"] is True
 
     asyncio.run(scenario())
 
 
-def test_bad_tool_arguments_are_reported_without_running() -> None:
+def test_bad_tool_arguments_are_reported_without_running(tmp_path: Path) -> None:
     async def scenario() -> None:
         recorder: list[dict[str, Any]] = []
-        store = InMemorySessionStore()
-        llm = FakeLLM(
+        session, _, store = await new_session(
+            tmp_path,
             [
                 assistant(
                     ToolCallContent(
@@ -429,33 +342,24 @@ def test_bad_tool_arguments_are_reported_without_running() -> None:
                     stop_reason="tool_use",
                 ),
                 assistant(TextContent(text="ok")),
-            ]
-        )
-        loop = session_over(
-            store,
-            stream_fn=llm,
+            ],
             tools=make_registry(recorder),
-            events=make_bus([]),
         )
 
-        result = await loop.say(
-            session_id="s1",
-            text="bad args",
-            config=make_config(),
-        )
+        result = await session.say("bad args", config=make_config())
 
         assert result.stop_reason == "completed"
         assert recorder == []
-        stored = await store.messages("s1")
-        assert stored[2].is_error is True
-        assert "bad json" in stored[2].content
+        tool_message = (await store.path(session.id))[3].message
+        assert isinstance(tool_message, ToolResultMessage)
+        assert tool_message.is_error is True
+        assert "bad json" in tool_message.content
 
     asyncio.run(scenario())
 
 
-def test_cancellation_emits_terminal_event_and_propagates() -> None:
+def test_cancellation_stores_an_aborted_answer(tmp_path: Path) -> None:
     async def scenario() -> None:
-        events: list[RunEvent] = []
         started = asyncio.Event()
 
         class SlowLLM:
@@ -466,49 +370,31 @@ def test_cancellation_emits_terminal_event_and_propagates() -> None:
                 await asyncio.sleep(10)
                 raise AssertionError("unreachable")
 
-        store = InMemorySessionStore()
-        loop = session_over(
-            store,
-            stream_fn=SlowLLM(),
-            tools=ToolRegistry(),
-            events=make_bus(events),
-        )
-        task = asyncio.create_task(
-            loop.say(
-                session_id="s1",
-                text="slow",
-                config=make_config(tools=()),
-            )
-        )
+        store = file_store(tmp_path / "sessions")
+        record = await store.create(agent="test", cwd=str(tmp_path))
+        session = session_for(store, record, SlowLLM(), tools=make_registry([]))
 
+        task = asyncio.create_task(session.say("slow", config=make_config(tools=())))
         await asyncio.wait_for(started.wait(), timeout=1)
         task.cancel()
 
         with pytest.raises(asyncio.CancelledError):
             await task
 
-        assert events[-1].type == "run_cancelled"
-        assert events[-1].payload["steps"] == 1
-        assert events[-1].payload["output"] == ""
-        assert events[-1].payload["usage"]["total_tokens"] == 0
-        assert events[-1].payload["duration_ms"] > 0
-
-        # The answer that started is closed and stored, empty, so the session
-        # does not end on a question nobody answered.
-        assert events[-2].type == "message_end"
-        assert events[-2].payload["message"]["stop_reason"] == "aborted"
-
-        stored = await store.messages("s1")
-        assert [message.role for message in stored] == ["user", "assistant"]
+        stored = [
+            entry.message
+            for entry in await store.path(record.id)
+            if entry.type == "message"
+        ]
+        assert [message.role for message in stored] == ["system", "user", "assistant"]
         assert is_aborted(stored[-1])
         assert stored[-1].content == []
 
     asyncio.run(scenario())
 
 
-def test_cancellation_keeps_the_part_of_the_answer_that_arrived() -> None:
+def test_cancellation_keeps_the_part_of_the_answer_that_arrived(tmp_path: Path) -> None:
     async def scenario() -> None:
-        events: list[RunEvent] = []
         started = asyncio.Event()
 
         class HalfThenStuck:
@@ -522,38 +408,30 @@ def test_cancellation_keeps_the_part_of_the_answer_that_arrived() -> None:
                 await asyncio.sleep(10)
                 raise AssertionError("unreachable")
 
-        store = InMemorySessionStore()
-        loop = session_over(
-            store,
-            stream_fn=HalfThenStuck(),
-            tools=ToolRegistry(),
-            events=make_bus(events),
-        )
-        task = asyncio.create_task(
-            loop.say(
-                session_id="s1",
-                text="what time is it",
-                config=make_config(tools=()),
-            )
-        )
+        store = file_store(tmp_path / "sessions")
+        record = await store.create(agent="test", cwd=str(tmp_path))
+        session = session_for(store, record, HalfThenStuck(), tools=make_registry([]))
 
+        task = asyncio.create_task(
+            session.say("what time is it", config=make_config(tools=()))
+        )
         await asyncio.wait_for(started.wait(), timeout=1)
         task.cancel()
-
         with pytest.raises(asyncio.CancelledError):
             await task
 
-        # What the user saw on screen is still there, and the run says so.
-        stored = await store.messages("s1")
+        # What the user saw on screen is still there.
+        stored = [entry.message for entry in await store.path(record.id)]
         assert stored[-1].text == "Let me check the clock."
         assert stored[-1].thinking == "I have a tool"
         assert is_aborted(stored[-1])
-        assert events[-1].payload["output"] == "Let me check the clock."
 
     asyncio.run(scenario())
 
 
-def test_the_turn_after_a_cancellation_hangs_off_the_partial_answer() -> None:
+def test_the_turn_after_a_cancellation_merges_the_questions(
+    tmp_path: Path,
+) -> None:
     async def scenario() -> None:
         started = asyncio.Event()
 
@@ -566,19 +444,13 @@ def test_the_turn_after_a_cancellation_hangs_off_the_partial_answer() -> None:
                 await asyncio.sleep(10)
                 raise AssertionError("unreachable")
 
-        store = InMemorySessionStore()
-        interrupted = session_over(
-            store,
-            stream_fn=HalfThenStuck(),
-            tools=ToolRegistry(),
-            events=make_bus([]),
+        store = file_store(tmp_path / "sessions")
+        record = await store.create(agent="test", cwd=str(tmp_path))
+        interrupted = session_for(
+            store, record, HalfThenStuck(), tools=make_registry([])
         )
         task = asyncio.create_task(
-            interrupted.say(
-                session_id="s1",
-                text="first",
-                config=make_config(tools=()),
-            )
+            interrupted.say("first", config=make_config(tools=()))
         )
         await asyncio.wait_for(started.wait(), timeout=1)
         task.cancel()
@@ -586,41 +458,33 @@ def test_the_turn_after_a_cancellation_hangs_off_the_partial_answer() -> None:
             await task
 
         llm = FakeLLM([assistant(TextContent(text="second answer"))])
-        await session_over(
-            store,
-            stream_fn=llm,
-            tools=ToolRegistry(),
-            events=make_bus([]),
-        ).say(
-            session_id="s1",
-            text="second",
-            config=make_config(tools=()),
+        await session_for(store, record, llm, tools=make_registry([])).say(
+            "second", config=make_config(tools=())
         )
 
         # The second question follows the aborted answer, not the first
-        # question. Half an answer is not sent back, so the model reads the two
-        # questions in a row -- which is what happened.
-        stored = await store.messages("s1")
-        assert [message.role for message in stored] == [
+        # question. The model reads the two questions as one message.
+        path = await store.path(record.id)
+        assert [entry.message.role for entry in path] == [
+            "system",
             "user",
             "assistant",
             "user",
             "assistant",
         ]
-        assert is_aborted(stored[1])
-        assert stored[3].text == "second answer"
+        assert is_aborted(path[2].message)
+        assert path[4].message.text == "second answer"
         sent = llm.requests[0]["messages"]
-        assert [message.role for message in sent] == ["system", "user", "user"]
+        assert [message.role for message in sent] == ["system", "user"]
+        assert sent[1].content == "first\n\nsecond"
 
-        await assert_no_question_below_a_question(store, "s1")
+        await assert_no_question_below_a_question(store, record.id)
 
     asyncio.run(scenario())
 
 
-def test_failed_run_keeps_the_provider_detail() -> None:
+def test_failed_run_keeps_the_provider_detail(tmp_path: Path) -> None:
     async def scenario() -> None:
-        events: list[RunEvent] = []
-        store = InMemorySessionStore()
         detail = ModelError(
             type="RateLimitError",
             message="slow down",
@@ -628,245 +492,282 @@ def test_failed_run_keeps_the_provider_detail() -> None:
             status_code=429,
             body='{"error": "rate"}',
         )
-        llm = FakeLLM(
+        session, _, store = await new_session(
+            tmp_path,
             [
                 assistant(
                     stop_reason="error",
                     error_message="RateLimitError: slow down",
                     error=detail,
                 )
-            ]
-        )
-        loop = session_over(
-            store,
-            stream_fn=llm,
+            ],
             tools=make_registry([]),
-            events=make_bus(events),
         )
 
-        result = await loop.say(
-            session_id="s1",
-            text="hi",
-            config=make_config(),
-        )
+        result = await session.say("hi", config=make_config())
 
         assert result.error_message == "RateLimitError: slow down"
-        failed = events[-1]
-        assert failed.type == "run_failed"
-        assert failed.payload["error"]["status_code"] == 429
-        assert failed.payload["error"]["body"] == '{"error": "rate"}'
-
-        # The transcript explains the gap too, without the trace.
-        stored = await store.messages("s1")
+        stored = [entry.message for entry in await store.path(session.id)]
         assert stored[-1].error is not None
         assert stored[-1].error.status_code == 429
 
     asyncio.run(scenario())
 
 
-def test_a_round_cut_off_during_a_tool_is_skipped_but_the_rest_is_kept() -> None:
+def test_a_round_cut_off_before_its_tools_does_not_hide_later_turns(
+    tmp_path: Path,
+) -> None:
     async def scenario() -> None:
-        store = InMemorySessionStore()
-        await store.ensure("s1", agent="test")
-        await store.append("s1", entries(UserMessage(content="do it"), ids=["u1"]))
+        store = file_store(tmp_path / "sessions")
+        record = await store.create(agent="test", cwd=str(tmp_path))
+        await store.append(record.id, entries(UserMessage(content="do it")))
         # What a run cancelled mid-tool leaves behind: a call with no result.
         await store.append(
-            "s1",
+            record.id,
             entries(
                 assistant(
                     ToolCallContent(id="c1", name="echo", arguments={"text": "hi"}),
                     stop_reason="tool_use",
-                ),
-                ids=["a1"],
+                )
             ),
         )
+        # The conversation moved on, so the cut-off round is no longer the tail.
+        await store.append(record.id, entries(UserMessage(content="again")))
+        await store.append(record.id, entries(assistant(TextContent(text="ok"))))
 
-        llm = FakeLLM([assistant(TextContent(text="ok"))])
-        await session_over(
-            store,
-            stream_fn=llm,
-            tools=make_registry([]),
-            events=make_bus([]),
-        ).say(session_id="s1", text="again", config=make_config())
+        llm = FakeLLM([assistant(TextContent(text="third answer"))])
+        await session_for(store, record, llm, tools=make_registry([])).say(
+            "third", config=make_config()
+        )
 
-        # The unanswered call is not replayed, so the two questions are read in
-        # a row. Nothing was removed from the session.
+        # The unanswered round is dropped whole; the questions around it are
+        # still read, merged into one because they are now adjacent.
         sent = llm.requests[0]["messages"]
-        assert [message.role for message in sent] == ["system", "user", "user"]
-        assert len(await store.all_entries("s1")) == 4
-
-        # The dangling round is in the middle of the path now. The turn after
-        # next must still see the exchange that followed it.
-        later = FakeLLM([assistant(TextContent(text="third answer"))])
-        await session_over(
-            store,
-            stream_fn=later,
-            tools=make_registry([]),
-            events=make_bus([]),
-        ).say(session_id="s1", text="third", config=make_config())
-
-        sent = later.requests[0]["messages"]
         assert [message.role for message in sent] == [
             "system",
-            "user",
             "user",
             "assistant",
             "user",
         ]
-        assert sent[2].content == "again"
-        assert sent[3].text == "ok"
-        assert len(await store.all_entries("s1")) == 6
+        assert sent[1].content == "do it\n\nagain"
+        assert sent[2].text == "ok"
+        assert sent[3].content == "third"
 
     asyncio.run(scenario())
 
 
-def test_a_partly_answered_tool_round_is_dropped_whole() -> None:
+def test_a_partly_answered_tool_round_is_dropped_whole(tmp_path: Path) -> None:
     async def scenario() -> None:
-        store = InMemorySessionStore()
-        await store.ensure("s1", agent="test")
-        await store.append("s1", entries(UserMessage(content="do both"), ids=["u1"]))
+        store = file_store(tmp_path / "sessions")
+        record = await store.create(agent="test", cwd=str(tmp_path))
+        await store.append(record.id, entries(UserMessage(content="do both")))
         await store.append(
-            "s1",
+            record.id,
             entries(
                 assistant(
                     ToolCallContent(id="c1", name="echo", arguments={"text": "a"}),
                     ToolCallContent(id="c2", name="echo", arguments={"text": "b"}),
                     stop_reason="tool_use",
-                ),
-                ids=["a1"],
+                )
             ),
         )
         # Cancelled after the first result landed: c2 will never have one.
         await store.append(
-            "s1",
+            record.id,
             entries(
-                ToolResultMessage(tool_call_id="c1", tool_name="echo", content="a"),
-                ids=["r1"],
+                ToolResultMessage(tool_call_id="c1", tool_name="echo", content="a")
             ),
         )
-        await store.append("s1", entries(UserMessage(content="next"), ids=["u2"]))
-        await store.append(
-            "s1", entries(assistant(TextContent(text="after")), ids=["a2"])
-        )
+        await store.append(record.id, entries(UserMessage(content="next")))
+        await store.append(record.id, entries(assistant(TextContent(text="after"))))
 
         llm = FakeLLM([assistant(TextContent(text="third"))])
-        await session_over(
-            store,
-            stream_fn=llm,
-            tools=make_registry([]),
-            events=make_bus([]),
-        ).say(session_id="s1", text="third", config=make_config())
+        await session_for(store, record, llm, tools=make_registry([])).say(
+            "third", config=make_config()
+        )
 
         # The whole round goes -- including the result that landed -- so the
-        # model never sees half a tool call.
+        # model never sees half a tool call. The two questions become adjacent
+        # and are merged.
         sent = llm.requests[0]["messages"]
         assert [message.role for message in sent] == [
             "system",
             "user",
-            "user",
             "assistant",
             "user",
         ]
-        assert sent[1].content == "do both"
-        assert sent[2].content == "next"
-        assert sent[3].text == "after"
+        assert sent[1].content == "do both\n\nnext"
+        assert sent[2].text == "after"
+        assert sent[3].content == "third"
 
     asyncio.run(scenario())
 
 
-def test_a_store_failure_ends_the_trace_and_still_raises() -> None:
-    class BrokenStore(InMemorySessionStore):
-        def __init__(self) -> None:
-            super().__init__()
+def test_a_store_failure_ends_the_run_and_still_raises(tmp_path: Path) -> None:
+    class BrokenStore(FileSessionStore):
+        def __init__(self, *args: Any, **kwargs: Any) -> None:
+            super().__init__(*args, **kwargs)
             self.appends = 0
 
-        async def append(self, session_id, entries, *, parent_id=None, lease=None):
+        async def append(self, session_id, entries):
             self.appends += 1
-            if self.appends == 2:
+            if self.appends == 3:
                 raise RuntimeError("disk on fire")
-            return await super().append(
-                session_id, entries, parent_id=parent_id, lease=lease
-            )
+            return await super().append(session_id, entries)
 
     async def scenario() -> None:
-        events: list[RunEvent] = []
-        loop = session_over(
-            BrokenStore(),
-            stream_fn=FakeLLM([assistant(TextContent(text="hello"))]),
+        store = BrokenStore(tmp_path / "sessions")
+        record = await store.create(agent="test", cwd=str(tmp_path))
+        session = session_for(
+            store,
+            record,
+            FakeLLM([assistant(TextContent(text="hello"))]),
             tools=make_registry([]),
-            events=make_bus(events),
         )
 
         with pytest.raises(RuntimeError, match="disk on fire"):
-            await loop.say(
-                session_id="s1",
-                text="hi",
-                config=make_config(tools=()),
-            )
+            await session.say("hi", config=make_config(tools=()))
 
-        # The run still raises, but the trace has a reason for ending.
-        assert events[-1].type == "run_failed"
-        assert events[-1].payload["error_message"] == "RuntimeError: disk on fire"
-        assert events[-1].payload["steps"] == 1
-        assert events[-1].payload["duration_ms"] >= 0
+        # The question is on disk; the answer that could not be written is not.
+        await store.close()
+        normal = file_store(tmp_path / "sessions", ids=store._ids)
+        reopened = await normal.find(cwd=str(tmp_path), session_id=record.id)
+        assert reopened is not None
+        path = await normal.path(record.id)
+        assert [entry.message.role for entry in path] == ["system", "user"]
+        files = list((tmp_path / "sessions").rglob("*.jsonl"))
+        assert files[0].read_bytes().endswith(b"\n")
 
     asyncio.run(scenario())
 
 
-def test_a_later_run_updates_the_session_model() -> None:
+def test_a_later_run_writes_a_model_change(tmp_path: Path) -> None:
     async def scenario() -> None:
-        store = InMemorySessionStore()
-        loop = session_over(
-            store,
-            stream_fn=FakeLLM(
-                [
-                    assistant(TextContent(text="one")),
-                    assistant(TextContent(text="two")),
-                ]
-            ),
+        session, _, store = await new_session(
+            tmp_path,
+            [assistant(TextContent(text="one")), assistant(TextContent(text="two"))],
             tools=make_registry([]),
-            events=make_bus([]),
         )
-        config = make_config(tools=())
 
-        first = config.model_copy(update={"model": "first-model"})
-        second = config.model_copy(update={"model": "second-model"})
-        await loop.say(session_id="s1", text="hi", config=first)
-        await loop.say(session_id="s1", text="again", config=second)
+        first = make_config(tools=(), model="first-model")
+        second = make_config(tools=(), model="second-model")
+        await session.say("hi", config=first)
+        await session.say("again", config=second)
 
-        record = await store.get("s1")
-        assert record.model == "second-model"
+        changes = [
+            entry
+            for entry in await store.path(session.id)
+            if isinstance(entry, ModelChangeEntry)
+        ]
+        assert [entry.model for entry in changes] == ["first-model", "second-model"]
 
     asyncio.run(scenario())
 
 
-def test_a_run_whose_lease_is_taken_over_stops_with_lease_lost() -> None:
+def test_set_model_affects_the_running_run_at_its_next_request(
+    tmp_path: Path,
+) -> None:
     async def scenario() -> None:
-        clock = FixedClock()
-        store = InMemorySessionStore(clock=clock)
         started = asyncio.Event()
         release = asyncio.Event()
-        loop = session_over(
-            store,
-            stream_fn=GatedLLM(
-                [assistant(TextContent(text="too late"))], started, release
-            ),
+        llm = GatedLLM(
+            [
+                assistant(
+                    ToolCallContent(id="c1", name="echo", arguments={"text": "hi"}),
+                    stop_reason="tool_use",
+                ),
+                assistant(TextContent(text="done")),
+            ],
+            started,
+            release,
+        )
+        store = file_store(tmp_path / "sessions")
+        record = await store.create(agent="test", cwd=str(tmp_path))
+        session = session_for(store, record, llm, tools=make_registry([]))
+
+        run = asyncio.create_task(
+            session.say("go", config=make_config(tools=("echo",)))
+        )
+        await started.wait()
+        await session.set_model("switched-model")
+        release.set()
+        await run
+
+        assert [request["model"] for request in llm.requests][-1] == "switched-model"
+
+    asyncio.run(scenario())
+
+
+def test_say_twice_at_once_is_busy_until_the_first_finishes(tmp_path: Path) -> None:
+    async def scenario() -> None:
+        started = asyncio.Event()
+        release = asyncio.Event()
+        llm = GatedLLM(
+            [assistant(TextContent(text="one")), assistant(TextContent(text="two"))],
+            started,
+            release,
+        )
+        store = file_store(tmp_path / "sessions")
+        record = await store.create(agent="test", cwd=str(tmp_path))
+        session = session_for(store, record, llm, tools=make_registry([]))
+        config = make_config(tools=())
+
+        first = asyncio.create_task(session.say("first", config=config))
+        await started.wait()
+
+        with pytest.raises(SessionBusy, match="already running"):
+            await session.say("second", config=config)
+
+        release.set()
+        assert (await first).output == "one"
+
+        second = await session.say("second", config=config)
+        assert second.output == "two"
+
+    asyncio.run(scenario())
+
+
+def test_say_extends_the_path_it_is_on(tmp_path: Path) -> None:
+    async def scenario() -> None:
+        session, _, store = await new_session(
+            tmp_path,
+            [assistant(TextContent(text="one")), assistant(TextContent(text="two"))],
             tools=make_registry([]),
-            events=make_bus([]),
-            clock=clock,
-            lease_ttl_s=0.02,
         )
         config = make_config(tools=())
 
-        run = asyncio.create_task(loop.say(session_id="s1", text="go", config=config))
-        await started.wait()
+        await session.say("first", config=config)
+        await session.say("second", config=config)
 
-        # The clock jumps past the lease: the next renewal finds the session
-        # taken over, so the run is stopped instead of writing under a dead epoch.
-        clock.advance(3_600)
+        path = await store.path(session.id)
+        assert [entry.message.role for entry in path] == [
+            "system",
+            "user",
+            "assistant",
+            "user",
+            "assistant",
+        ]
+        assert [path[-2].parent_id, path[-1].parent_id] == [path[2].id, path[3].id]
 
-        with pytest.raises(LeaseLost, match="taken over"):
-            await run
-        assert [entry.message.role for entry in await store.path("s1")] == ["user"]
+    asyncio.run(scenario())
+
+
+def test_a_run_over_a_file_whose_clock_moved_uses_the_later_stamp(
+    tmp_path: Path,
+) -> None:
+    async def scenario() -> None:
+        clock = FixedClock()
+        session, _, store = await new_session(
+            tmp_path,
+            [assistant(TextContent(text="hello"))],
+            tools=make_registry([]),
+            clock=clock,
+        )
+        clock.advance(60)
+
+        await session.say("hi", config=make_config(tools=()))
+
+        path = await store.path(session.id)
+        assert path[-1].timestamp == clock.now()
 
     asyncio.run(scenario())

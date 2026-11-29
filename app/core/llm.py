@@ -2,11 +2,21 @@ from __future__ import annotations
 
 from collections.abc import Awaitable, Callable
 from dataclasses import dataclass, field
-from typing import Any, Protocol
+from typing import Any, Literal, Protocol
 
 from .messages import AssistantMessage, Delta, Message
 
 DeltaHandler = Callable[[Delta], Awaitable[None] | None]
+ThinkingLevel = Literal["off", "minimal", "low", "medium", "high", "xhigh", "max"]
+THINKING_LEVELS: tuple[ThinkingLevel, ...] = (
+    "off",
+    "minimal",
+    "low",
+    "medium",
+    "high",
+    "xhigh",
+    "max",
+)
 
 
 @dataclass(frozen=True, slots=True)
@@ -16,6 +26,7 @@ class StreamOptions:
     model: str | None = None
     temperature: float | None = None
     max_tokens: int | None = None
+    thinking_level: ThinkingLevel | None = None
 
 
 @dataclass(frozen=True, slots=True)
@@ -51,4 +62,6 @@ __all__ = [
     "StreamFn",
     "StreamOptions",
     "StreamRequest",
+    "THINKING_LEVELS",
+    "ThinkingLevel",
 ]

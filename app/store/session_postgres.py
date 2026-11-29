@@ -36,6 +36,7 @@ ENTRY_COLUMNS = "id, session_id, parent_id, kind, payload, created_at, ord"
 
 _SELECT_SESSION = f"select {SESSION_COLUMNS} from session where id = %s"
 _SELECT_SESSION_FOR_UPDATE = _SELECT_SESSION + " for update"
+_SELECT_CURRENT_ENTRY = "select current_entry_id from session where id = %s"
 
 _SELECT_RECENT = f"""
 select {SESSION_COLUMNS} from session
@@ -104,6 +105,13 @@ async def select_session(
     cursor = await conn.execute(sql, (session_id,))
     row = await cursor.fetchone()
     return to_session(row) if row is not None else None
+
+
+async def select_current_entry(conn: AsyncConnection, session_id: str) -> str | None:
+    """The stored leaf, read without rebuilding the whole session record."""
+    cursor = await conn.execute(_SELECT_CURRENT_ENTRY, (session_id,))
+    row = await cursor.fetchone()
+    return None if row is None else row["current_entry_id"]
 
 
 async def insert_session(
@@ -228,8 +236,6 @@ def to_session(row: dict[str, Any]) -> SessionRecord:
     return SessionRecord(
         id=row["id"],
         agent=row["agent"],
-        model=row["model"],
-        current_entry_id=row["current_entry_id"],
         created_at=row["created_at"],
         updated_at=row["updated_at"],
     )
@@ -268,9 +274,13 @@ class PostgresSessionStore:
             raise ValueError("entry ids must be unique within one append")
 
         async with self._db.transaction() as tx:
-            record = await _require_session(tx, session_id, for_update=True)
+            await _require_session(tx, session_id, for_update=True)
             await _check_lease(tx, lease)
-            parent = record.current_entry_id if parent_id is CURRENT else parent_id
+            parent = (
+                await select_current_entry(tx, session_id)
+                if parent_id is CURRENT
+                else parent_id
+            )
             if parent is not None:
                 await _require_entry(tx, session_id, parent)
 
@@ -334,8 +344,10 @@ class PostgresSessionStore:
 
     async def path(self, session_id: str, *, up_to: str | None = None) -> list[Entry]:
         async with self._db.transaction(readonly=True) as tx:
-            record = await _require_session(tx, session_id)
-            cursor_id = record.current_entry_id if up_to is None else up_to
+            await _require_session(tx, session_id)
+            cursor_id = (
+                await select_current_entry(tx, session_id) if up_to is None else up_to
+            )
             if cursor_id is None:
                 return []
             entries = await select_path(tx, session_id, cursor_id)

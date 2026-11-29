@@ -1,8 +1,6 @@
 """The durable input queue: fenced pushes, one claim per poll, per-epoch reads.
 
-The Postgres scenes skip without a reachable database. The cross-process case
-opens two connections on purpose: it is the property that matters, not the
-function call.
+The Postgres scenes skip when no database is reachable.
 """
 
 from __future__ import annotations
@@ -11,23 +9,12 @@ import asyncio
 
 import pytest
 
-from app.agent.session import AgentSession
-from app.core.messages import TextContent
 from app.store import LeaseLost
-from app.store.db import Database
 from app.store.input_postgres import PostgresInputStore
 from app.store.lease_postgres import PostgresLeaseStore
 from app.store.session_postgres import PostgresSessionStore
-from tests.fakes import (
-    FixedClock,
-    GatedLLM,
-    InMemorySessionStore,
-    assistant,
-    make_bus,
-    make_config,
-    make_registry,
-)
-from tests.pg import TEST_DSN, postgres, postgres_session
+from tests.fakes import FixedClock, InMemorySessionStore
+from tests.pg import postgres
 
 
 def run(backend: str, scene) -> None:  # type: ignore[no-untyped-def]
@@ -224,54 +211,3 @@ def test_the_next_run_closes_what_the_previous_epoch_left_open(backend: str) -> 
             assert (settled.status, settled.reason) == ("unanswered", "aborted")
 
     run(backend, scene)
-
-
-def test_a_steer_from_another_process_arrives_at_the_next_poll() -> None:
-    async def scenario() -> None:
-        async with postgres() as database:
-            store = PostgresSessionStore(database)
-            started = asyncio.Event()
-            release = asyncio.Event()
-            llm = GatedLLM(
-                [
-                    assistant(TextContent(text="first")),
-                    assistant(TextContent(text="second")),
-                ],
-                started,
-                release,
-            )
-            runner = postgres_session(
-                database, store, llm, tools=make_registry([]), events=make_bus([])
-            )
-            run = asyncio.create_task(
-                runner.say(session_id="s1", text="go", config=make_config(tools=()))
-            )
-            await started.wait()
-
-            # A second pool is what another process sees: no shared memory,
-            # only the rows.
-            other = await Database.open(TEST_DSN)
-            try:
-                steerer = AgentSession(
-                    store=PostgresSessionStore(other),
-                    leases=PostgresLeaseStore(other),
-                    inputs=PostgresInputStore(other),
-                    stream_fn=llm,
-                    tools=make_registry([]),
-                    events=make_bus([]),
-                )
-                await steerer.steer("s1", "change of plan")
-            finally:
-                await other.close()
-            release.set()
-
-            result = await run
-
-            assert result.output == "second"
-            assert result.steps == 2
-            assert llm.requests[1]["messages"][-1].content == "change of plan"
-            entries = await store.path("s1")
-            asked = [entry.message.content for entry in entries if entry.kind == "user"]
-            assert asked == ["go", "change of plan"]
-
-    asyncio.run(scenario())

@@ -1,65 +1,88 @@
-"""The composition root builds something that really runs.
-
-The model is scripted and the tools are the test doubles, but the database is
-real: the point is that `build_runtime` wires the same store, bus, and sink the
-rest of the suite checks one at a time.
-"""
+"""The composition root builds something that really runs, without a database."""
 
 from __future__ import annotations
 
 import asyncio
+from pathlib import Path
 
 from app.bootstrap import Runtime, build_runtime
 from app.core.messages import Delta, TextContent
-from app.store import events_postgres as mapper
 from tests.fakes import (
     StreamingFakeLLM,
     assistant,
     make_config,
     make_registry,
 )
-from tests.pg import TEST_DSN, empty_database
 
 
-async def event_types(runtime: Runtime, run_id: str) -> list[str]:
-    async with runtime.database.transaction(readonly=True) as connection:
-        return [event.type for event in await mapper.select_run(connection, run_id)]
-
-
-def test_a_runtime_answers_and_writes_both_records() -> None:
+def test_a_runtime_answers_and_writes_a_session_file(tmp_path: Path) -> None:
     async def scenario() -> None:
-        # Skips when Postgres is absent and starts from empty tables.
-        await empty_database()
-
         runtime = await build_runtime(
-            database_url=TEST_DSN,
+            sessions_dir=tmp_path / "sessions",
             llm=StreamingFakeLLM(
                 [assistant(TextContent(text="hello back"))],
                 [Delta(kind="text", text="hello "), Delta(kind="text", text="back")],
             ),
             tools=make_registry([]),
         )
-        # Nothing was left running before this process started.
-        assert runtime.recovered == []
 
         try:
-            result = await runtime.session.say(
-                session_id="boot1",
-                text="hello",
-                config=make_config(),
-            )
-            await runtime.sink.flush()
+            session = await runtime.registry.create(agent="test", cwd=str(tmp_path))
+            result = await session.say("hello", config=make_config())
 
             assert result.output == "hello back"
-            assert [entry.kind for entry in await runtime.store.path("boot1")] == [
-                "user",
-                "assistant",
-            ]
-            types = await event_types(runtime, result.run_id)
-            assert types[0] == "run_started"
-            assert types[-1] == "run_finished"
-            assert "message_delta" not in types
-            assert types.count("message_end") == 2
+            assert [
+                entry.message.role for entry in await runtime.store.path(session.id)
+            ] == ["system", "user", "assistant"]
+            assert len(list((tmp_path / "sessions").rglob("*.jsonl"))) == 1
+        finally:
+            await runtime.close()
+
+    asyncio.run(scenario())
+
+
+def test_a_second_runtime_reopens_the_session_and_continues(tmp_path: Path) -> None:
+    async def scenario() -> None:
+        sessions = tmp_path / "sessions"
+        first = await build_runtime(
+            sessions_dir=sessions,
+            llm=StreamingFakeLLM([assistant(TextContent(text="first answer"))], []),
+            tools=make_registry([]),
+        )
+        session = await first.registry.create(agent="test", cwd=str(tmp_path))
+        await session.say("first question", config=make_config(tools=()))
+        session_id = session.id
+        await first.close()
+
+        second = await build_runtime(
+            sessions_dir=sessions,
+            llm=StreamingFakeLLM([assistant(TextContent(text="second answer"))], []),
+            tools=make_registry([]),
+        )
+        try:
+            reopened = await second.registry.open(
+                cwd=str(tmp_path), session_id=session_id
+            )
+            result = await reopened.say("second question", config=make_config(tools=()))
+
+            assert result.output == "second answer"
+            assert result.session_id == session_id
+        finally:
+            await second.close()
+
+    asyncio.run(scenario())
+
+
+def test_the_runtime_only_exposes_files_and_the_registry(tmp_path: Path) -> None:
+    async def scenario() -> None:
+        runtime = await build_runtime(
+            sessions_dir=tmp_path / "sessions",
+            llm=StreamingFakeLLM([], []),
+            tools=make_registry([]),
+        )
+        try:
+            assert isinstance(runtime, Runtime)
+            assert runtime.registry._store is runtime.store
         finally:
             await runtime.close()
 

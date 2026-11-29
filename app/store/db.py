@@ -3,6 +3,7 @@ from __future__ import annotations
 import contextlib
 import hashlib
 import logging
+import os
 from collections.abc import AsyncIterator
 from contextlib import asynccontextmanager
 from importlib import resources
@@ -10,8 +11,6 @@ from importlib import resources
 from psycopg import AsyncConnection
 from psycopg.rows import dict_row
 from psycopg_pool import AsyncConnectionPool
-
-from app.settings import Settings
 
 logger = logging.getLogger(__name__)
 
@@ -54,7 +53,12 @@ class Database:
         migrate: bool = True,
     ) -> Database:
         if dsn is None:
-            dsn = Settings.from_env().require_database_url()
+            dsn = os.getenv("DATABASE_URL")
+            if not dsn:
+                raise RuntimeError(
+                    "DATABASE_URL is not set; the Postgres store is going away, "
+                    "but tests still need it to reach a database"
+                )
         pool = AsyncConnectionPool(
             dsn,
             min_size=min_size,

@@ -389,3 +389,45 @@ def test_an_unroutable_model_is_refused_before_the_request(monkeypatch: Any) -> 
 
     with pytest.raises(ConfigError, match="openai"):
         asyncio.run(scenario())
+
+
+def test_a_thinking_level_overrides_the_global_reasoning_effort(
+    monkeypatch: Any,
+) -> None:
+    captured: dict[str, Any] = {}
+
+    async def fake_acompletion(**kwargs: Any) -> Any:
+        captured.update(kwargs)
+        return fake_response()
+
+    monkeypatch.setattr(litellm, "acompletion", fake_acompletion)
+    client = LLMClient(fake_config(temperature=0.7, extra={"reasoning_effort": "low"}))
+
+    async def scenario() -> None:
+        await client.complete([UserMessage(content="hi")], thinking_level="max")
+
+    asyncio.run(scenario())
+
+    assert captured["reasoning_effort"] == "max"
+    assert captured["temperature"] is None
+
+
+def test_thinking_level_off_sends_no_reasoning_parameters(
+    monkeypatch: Any,
+) -> None:
+    captured: dict[str, Any] = {}
+
+    async def fake_acompletion(**kwargs: Any) -> Any:
+        captured.update(kwargs)
+        return fake_response()
+
+    monkeypatch.setattr(litellm, "acompletion", fake_acompletion)
+    client = LLMClient(fake_config(temperature=0.7, extra={"reasoning_effort": "high"}))
+
+    async def scenario() -> None:
+        await client.complete([UserMessage(content="hi")], thinking_level="off")
+
+    asyncio.run(scenario())
+
+    assert "reasoning_effort" not in captured
+    assert captured["temperature"] == 0.7

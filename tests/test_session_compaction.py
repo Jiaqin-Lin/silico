@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import asyncio
+from pathlib import Path
 
 import pytest
 
@@ -16,36 +17,39 @@ from app.core.messages import (
     Usage,
     UserMessage,
 )
-from app.store import CompactionEntry, RunEvent, project
+from app.store import CompactionEntry, ContextEditEntry, project
 from tests.fakes import (
     FakeLLM,
     GatedLLM,
-    InMemorySessionStore,
     assistant,
     declared_registry,
     entries,
-    make_bus,
+    file_store,
     make_config,
     make_registry,
-    session_over,
+    session_for,
 )
 from tests.helpers import SUMMARY, loop_for, seed
 
 
-def test_manual_compaction_writes_a_summary_entry() -> None:
+async def seeded(tmp_path: Path, turns: int, *, keep: int = 250):  # type: ignore[no-untyped-def]
+    store = file_store(tmp_path / "sessions")
+    record = await store.create(agent="tester", cwd=str(tmp_path))
+    await seed(store, record.id, turns=turns)
+    return store, record
+
+
+def test_manual_compaction_writes_a_summary_entry(tmp_path: Path) -> None:
     async def scenario() -> None:
-        store = InMemorySessionStore()
-        await seed(store, turns=4)
-        loop, llm = loop_for(store, [assistant(TextContent(text=SUMMARY))])
+        store, record = await seeded(tmp_path, 4)
+        loop, llm = loop_for(store, record, [assistant(TextContent(text=SUMMARY))])
         config = make_config(tools=(), keep_recent_tokens=250)
 
-        result = await loop.compact(
-            session_id="s1", config=config, instructions="the open questions"
-        )
+        result = await loop.compact(config=config, instructions="the open questions")
 
         prompt = llm.requests[0]["messages"][1].content
         assert prompt.endswith("Additional focus: the open questions")
-        path = await store.path("s1")
+        path = await store.path(record.id)
         entry = path[-1]
         assert isinstance(entry, CompactionEntry)
         assert entry.id == result.entry_id
@@ -57,13 +61,15 @@ def test_manual_compaction_writes_a_summary_entry() -> None:
     asyncio.run(scenario())
 
 
-def test_manual_compaction_writes_the_files_the_tools_declared() -> None:
+def test_manual_compaction_writes_the_files_the_tools_declared(
+    tmp_path: Path,
+) -> None:
     async def scenario() -> None:
-        store = InMemorySessionStore()
-        await store.ensure("s1", agent="tester")
-        await store.append("s1", entries(UserMessage(content="work on files")))
+        store = file_store(tmp_path / "sessions")
+        record = await store.create(agent="tester", cwd=str(tmp_path))
+        await store.append(record.id, entries(UserMessage(content="work on files")))
         await store.append(
-            "s1",
+            record.id,
             entries(
                 assistant(
                     ToolCallContent(id="c1", name="look", arguments={"path": "a.txt"}),
@@ -75,7 +81,7 @@ def test_manual_compaction_writes_the_files_the_tools_declared() -> None:
             ),
         )
         await store.append(
-            "s1",
+            record.id,
             entries(
                 ToolResultMessage(tool_call_id="c1", tool_name="look", content="seen"),
                 ToolResultMessage(
@@ -83,24 +89,22 @@ def test_manual_compaction_writes_the_files_the_tools_declared() -> None:
                 ),
             ),
         )
-        await store.append("s1", entries(UserMessage(content="keep this turn")))
+        await store.append(record.id, entries(UserMessage(content="keep this turn")))
 
-        llm = FakeLLM([assistant(TextContent(text=SUMMARY))])
-        loop = session_over(
+        loop, _ = loop_for(
             store,
-            stream_fn=llm,
+            record,
+            [assistant(TextContent(text=SUMMARY))],
             tools=declared_registry(),
-            events=make_bus([]),
         )
 
         await loop.compact(
-            session_id="s1",
-            config=make_config(tools=("look", "change"), keep_recent_tokens=1),
+            config=make_config(tools=("look", "change"), keep_recent_tokens=1)
         )
 
         summary = next(
             entry.to_message()
-            for entry in await store.path("s1")
+            for entry in await store.path(record.id)
             if isinstance(entry, CompactionEntry)
         )
         assert summary.read_files == ["a.txt"]
@@ -111,10 +115,11 @@ def test_manual_compaction_writes_the_files_the_tools_declared() -> None:
     asyncio.run(scenario())
 
 
-def test_compaction_waits_for_the_running_turn() -> None:
+def test_compaction_waits_for_the_running_turn(tmp_path: Path) -> None:
     async def scenario() -> None:
-        store = InMemorySessionStore()
-        await seed(store, turns=4)
+        store = file_store(tmp_path / "sessions")
+        record = await store.create(agent="tester", cwd=str(tmp_path))
+        await seed(store, record.id, turns=4)
         started = asyncio.Event()
         release = asyncio.Event()
         llm = GatedLLM(
@@ -125,21 +130,14 @@ def test_compaction_waits_for_the_running_turn() -> None:
             started,
             release,
         )
-        conversation = session_over(
-            store,
-            stream_fn=llm,
-            tools=make_registry([]),
-            events=make_bus([]),
-        )
+        conversation = session_for(store, record, llm, tools=make_registry([]))
         config = make_config(tools=(), keep_recent_tokens=250)
 
-        run = asyncio.create_task(
-            conversation.say(session_id="s1", text="go", config=config)
-        )
+        run = asyncio.create_task(conversation.say("go", config=config))
         await started.wait()
 
         with pytest.raises(SessionBusy):
-            await conversation.compact(session_id="s1", config=config)
+            await conversation.compact(config=config)
 
         release.set()
         await run
@@ -147,62 +145,51 @@ def test_compaction_waits_for_the_running_turn() -> None:
     asyncio.run(scenario())
 
 
-def test_manual_compaction_refuses_a_session_that_fits() -> None:
+def test_manual_compaction_refuses_a_session_that_fits(tmp_path: Path) -> None:
     async def scenario() -> None:
-        store = InMemorySessionStore()
-        await seed(store, turns=1)
-        loop, _ = loop_for(store, [])
+        store, record = await seeded(tmp_path, 1)
+        loop, _ = loop_for(store, record, [])
 
         with pytest.raises(NothingToCompact):
-            await loop.compact(
-                session_id="s1",
-                config=make_config(tools=(), keep_recent_tokens=20_000),
-            )
+            await loop.compact(config=make_config(tools=(), keep_recent_tokens=20_000))
 
     asyncio.run(scenario())
 
 
-def test_a_failed_summary_writes_nothing() -> None:
+def test_a_failed_summary_writes_nothing(tmp_path: Path) -> None:
     async def scenario() -> None:
-        store = InMemorySessionStore()
-        await seed(store, turns=4)
+        store, record = await seeded(tmp_path, 4)
         loop, _ = loop_for(
             store,
+            record,
             [assistant(TextContent(text="half a summ"), stop_reason="length")],
         )
-        before = await store.messages("s1")
+        before = await store.path(record.id)
 
         with pytest.raises(CompactionError, match="output token limit"):
-            await loop.compact(
-                session_id="s1",
-                config=make_config(tools=(), keep_recent_tokens=250),
-            )
+            await loop.compact(config=make_config(tools=(), keep_recent_tokens=250))
 
-        assert await store.messages("s1") == before
+        assert await store.path(record.id) == before
 
     asyncio.run(scenario())
 
 
-def test_the_next_run_sends_the_summary_instead_of_the_old_turns() -> None:
+def test_the_next_run_sends_the_summary_instead_of_the_old_turns(
+    tmp_path: Path,
+) -> None:
     async def scenario() -> None:
-        store = InMemorySessionStore()
-        await seed(store, turns=4)
+        store, record = await seeded(tmp_path, 4)
         llm = FakeLLM(
             [
                 assistant(TextContent(text=SUMMARY)),
                 assistant(TextContent(text="answered from the summary")),
             ]
         )
-        conversation = session_over(
-            store,
-            stream_fn=llm,
-            tools=make_registry([]),
-            events=make_bus([]),
-        )
+        conversation = session_for(store, record, llm, tools=make_registry([]))
         config = make_config(tools=(), keep_recent_tokens=250)
 
-        await conversation.compact(session_id="s1", config=config)
-        result = await conversation.say(session_id="s1", text="carry on", config=config)
+        await conversation.compact(config=config)
+        result = await conversation.say("carry on", config=config)
 
         assert result.output == "answered from the summary"
         sent = llm.requests[-1]["messages"]
@@ -219,23 +206,16 @@ def test_the_next_run_sends_the_summary_instead_of_the_old_turns() -> None:
     asyncio.run(scenario())
 
 
-def test_going_over_the_threshold_compacts_before_the_request() -> None:
+def test_going_over_the_threshold_compacts_before_the_request(tmp_path: Path) -> None:
     async def scenario() -> None:
-        store = InMemorySessionStore()
-        await seed(store, turns=2)
-        events: list[RunEvent] = []
+        store, record = await seeded(tmp_path, 2)
         llm = FakeLLM(
             [
                 assistant(TextContent(text=SUMMARY)),
                 assistant(TextContent(text="done")),
             ]
         )
-        loop = session_over(
-            store,
-            stream_fn=llm,
-            tools=make_registry([]),
-            events=make_bus(events),
-        )
+        loop = session_for(store, record, llm, tools=make_registry([]))
         config = make_config(
             tools=(),
             context_window=20,
@@ -243,7 +223,7 @@ def test_going_over_the_threshold_compacts_before_the_request() -> None:
             keep_recent_tokens=1,
         )
 
-        result = await loop.say(session_id="s1", text="third question", config=config)
+        result = await loop.say("third question", config=config)
 
         assert result.stop_reason == "completed"
         assert result.output == "done"
@@ -252,12 +232,7 @@ def test_going_over_the_threshold_compacts_before_the_request() -> None:
         assert isinstance(sent[1], CompactionSummaryMessage)
         assert sent[2].content == "third question"
 
-        starts = [event for event in events if event.type == "compaction_start"]
-        ends = [event for event in events if event.type == "compaction_end"]
-        assert [event.payload["reason"] for event in starts] == ["threshold"]
-        assert ends[0].payload["tokens_after"] is not None
-        assert ends[0].payload["will_retry"] is False
-        assert [message.role for message in project(await store.path("s1"))] == [
+        assert [message.role for message in project(await store.path(record.id))] == [
             "compactionSummary",
             "user",
             "assistant",
@@ -266,24 +241,20 @@ def test_going_over_the_threshold_compacts_before_the_request() -> None:
     asyncio.run(scenario())
 
 
-def test_the_reserve_moves_the_threshold() -> None:
+def test_the_reserve_moves_the_threshold(tmp_path: Path) -> None:
     async def scenario() -> None:
         compacted: list[bool] = []
         for reserve in (9_900, 0):
-            store = InMemorySessionStore()
-            await seed(store, turns=2)
+            store = file_store(tmp_path / f"reserve-{reserve}")
+            record = await store.create(agent="tester", cwd=str(tmp_path))
+            await seed(store, record.id, turns=2)
             llm = FakeLLM(
                 [
                     assistant(TextContent(text=SUMMARY)),
                     assistant(TextContent(text="done")),
                 ]
             )
-            loop = session_over(
-                store,
-                stream_fn=llm,
-                tools=make_registry([]),
-                events=make_bus([]),
-            )
+            loop = session_for(store, record, llm, tools=make_registry([]))
             config = make_config(
                 tools=(),
                 context_window=10_000,
@@ -291,7 +262,7 @@ def test_the_reserve_moves_the_threshold() -> None:
                 keep_recent_tokens=1,
             )
 
-            await loop.say(session_id="s1", text="third question", config=config)
+            await loop.say("third question", config=config)
 
             first = llm.requests[0]["messages"][0].content
             compacted.append("summarization assistant" in first)
@@ -301,11 +272,9 @@ def test_the_reserve_moves_the_threshold() -> None:
     asyncio.run(scenario())
 
 
-def test_an_overflow_error_is_compacted_and_retried_once() -> None:
+def test_an_overflow_error_is_compacted_and_retried_once(tmp_path: Path) -> None:
     async def scenario() -> None:
-        store = InMemorySessionStore()
-        await seed(store, turns=2)
-        events: list[RunEvent] = []
+        store, record = await seeded(tmp_path, 2)
         overflow = assistant(
             stop_reason="error",
             error_message="prompt is too long: 90000 tokens > 80000 maximum",
@@ -317,50 +286,43 @@ def test_an_overflow_error_is_compacted_and_retried_once() -> None:
                 assistant(TextContent(text="recovered")),
             ]
         )
-        loop = session_over(
-            store,
-            stream_fn=llm,
-            tools=make_registry([]),
-            events=make_bus(events),
-        )
+        loop = session_for(store, record, llm, tools=make_registry([]))
         config = make_config(tools=(), keep_recent_tokens=1)
 
-        result = await loop.say(session_id="s1", text="third question", config=config)
+        result = await loop.say("third question", config=config)
 
         assert result.stop_reason == "completed"
         assert result.output == "recovered"
         assert result.steps == 2
-        reasons = [
-            event.payload["reason"]
-            for event in events
-            if event.type == "compaction_start"
-        ]
-        assert reasons == ["overflow"]
-        ends = [event for event in events if event.type == "compaction_end"]
-        assert ends[0].payload["will_retry"] is True
-        stored = await store.messages("s1")
-        assert [message.role for message in stored] == [
-            "user",
-            "assistant",
-            "user",
-            "assistant",
-            "user",
-            "compactionSummary",
-            "assistant",
-        ]
+
+        path = await store.path(record.id)
+        assert isinstance(path[-2], CompactionEntry)
+        assert isinstance(path[-3], ContextEditEntry)
+        # The failed answer is still in the file, but no longer in context.
+        assert any(
+            entry.type == "message"
+            and entry.message.role == "assistant"
+            and entry.message.stop_reason == "error"
+            for entry in path
+        )
         assert not any(
             message.role == "assistant" and message.stop_reason == "error"
-            for message in stored
+            for message in project(path)
         )
+        retried = llm.requests[2]["messages"]
+        assert [message.role for message in retried] == [
+            "system",
+            "compactionSummary",
+            "user",
+        ]
+        assert retried[-1].content == "third question"
 
     asyncio.run(scenario())
 
 
-def test_a_second_overflow_is_reported() -> None:
+def test_a_second_overflow_is_reported(tmp_path: Path) -> None:
     async def scenario() -> None:
-        store = InMemorySessionStore()
-        await seed(store, turns=2)
-        events: list[RunEvent] = []
+        store, record = await seeded(tmp_path, 2)
         llm = FakeLLM(
             [
                 assistant(
@@ -374,28 +336,28 @@ def test_a_second_overflow_is_reported() -> None:
                 ),
             ]
         )
-        loop = session_over(
-            store,
-            stream_fn=llm,
-            tools=make_registry([]),
-            events=make_bus(events),
-        )
+        loop = session_for(store, record, llm, tools=make_registry([]))
         config = make_config(tools=(), keep_recent_tokens=1)
 
-        result = await loop.say(session_id="s1", text="third question", config=config)
+        result = await loop.say("third question", config=config)
 
         assert result.stop_reason == "error"
         assert "91000 tokens" in result.error_message
-        assert [event.type for event in events].count("compaction_start") == 1
-        assert [event.type for event in events].count("run_failed") == 1
+        assert (
+            sum(
+                1
+                for entry in await store.path(record.id)
+                if isinstance(entry, CompactionEntry)
+            )
+            == 1
+        )
 
     asyncio.run(scenario())
 
 
-def test_a_truncated_answer_is_compacted_and_retried_once() -> None:
+def test_a_truncated_answer_is_compacted_and_retried_once(tmp_path: Path) -> None:
     async def scenario() -> None:
-        store = InMemorySessionStore()
-        await seed(store, turns=2)
+        store, record = await seeded(tmp_path, 2)
         llm = FakeLLM(
             [
                 assistant(stop_reason="length", usage=Usage(output_tokens=5)),
@@ -403,15 +365,10 @@ def test_a_truncated_answer_is_compacted_and_retried_once() -> None:
                 assistant(TextContent(text="recovered")),
             ]
         )
-        loop = session_over(
-            store,
-            stream_fn=llm,
-            tools=make_registry([]),
-            events=make_bus([]),
-        )
+        loop = session_for(store, record, llm, tools=make_registry([]))
         config = make_config(tools=(), max_tokens=1000, keep_recent_tokens=1)
 
-        result = await loop.say(session_id="s1", text="third question", config=config)
+        result = await loop.say("third question", config=config)
 
         assert result.stop_reason == "completed"
         assert result.output == "recovered"
@@ -420,14 +377,14 @@ def test_a_truncated_answer_is_compacted_and_retried_once() -> None:
     asyncio.run(scenario())
 
 
-def test_a_tool_turn_over_the_threshold_compacts_before_the_next_request() -> None:
+def test_a_tool_turn_over_the_threshold_compacts_before_the_next_request(
+    tmp_path: Path,
+) -> None:
     """The check lives in `prepare_request`, so a turn with no request between
     its tool result and the next call still gets compacted in time."""
 
     async def scenario() -> None:
-        store = InMemorySessionStore()
-        await seed(store, turns=1)
-        events: list[RunEvent] = []
+        store, record = await seeded(tmp_path, 1)
         llm = FakeLLM(
             [
                 assistant(
@@ -440,12 +397,7 @@ def test_a_tool_turn_over_the_threshold_compacts_before_the_next_request() -> No
                 assistant(TextContent(text="done")),
             ]
         )
-        loop = session_over(
-            store,
-            stream_fn=llm,
-            tools=make_registry([]),
-            events=make_bus(events),
-        )
+        loop = session_for(store, record, llm, tools=make_registry([]))
         config = make_config(
             tools=("echo",),
             context_window=150,
@@ -453,15 +405,9 @@ def test_a_tool_turn_over_the_threshold_compacts_before_the_next_request() -> No
             keep_recent_tokens=1,
         )
 
-        result = await loop.say(session_id="s1", text="go", config=config)
+        result = await loop.say("go", config=config)
 
         assert result.output == "done"
-        reasons = [
-            event.payload["reason"]
-            for event in events
-            if event.type == "compaction_start"
-        ]
-        assert reasons == ["threshold"]
         sent = llm.requests[2]["messages"]
         assert isinstance(sent[1], CompactionSummaryMessage)
 
