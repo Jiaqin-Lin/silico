@@ -297,7 +297,7 @@ bootstrap.py                    唯一组装点：把上面全部接起来
 
 | 文件 | 里面有什么 | 职责 |
 | --- | --- | --- |
-| `session.py` | `SessionStore` 协议、`Entry` 联合、`SessionHeader`、`SessionRecord` | 会话文件的形状和读写接口。 |
+| `session.py` | `SessionReader` / `SessionStore` 协议、`Entry` 联合、`SessionHeader`、`SessionRecord` | 会话文件的形状和读写接口；`SessionStore` 是 `SessionReader` 加上全部写操作。 |
 | `session_file.py` | `FileSessionStore`、`encode_cwd`、加载与追加的私有函数 | 具体文件操作：一个会话一个 JSONL、`flock`、目录布局、`find` / `list` / `delete`、写失败截断。 |
 | `projection.py` | `project_entries`、`project`、`entry_message` | 纯函数：把条目列表折叠成模型实际看到的条目。压缩和 `context_edit` 在这里生效。 |
 
@@ -326,7 +326,7 @@ bootstrap.py                    唯一组装点：把上面全部接起来
 | 文件 | 职责 |
 | --- | --- |
 | `app/settings.py` | `Settings`：从 `.env` 和环境变量读配置，`sessions_path()` 给出会话目录。 |
-| `app/bootstrap.py` | `build_runtime`：打开会话目录，加载内置智能体，组装 `FileSessionStore`、`SessionRegistry`、模型客户端和工具。 |
+| `app/bootstrap.py` | `build_runtime`：打开会话目录，加载内置智能体，组装 `FileSessionStore`、`SessionRegistry`、模型客户端和工具。`Runtime.store` 只以 `SessionReader` 的形式对外，写操作必须经过 `registry`。 |
 | `app/resources/agents/` | 随版本发布的智能体定义。 |
 | `app/resources/skills/` | 随版本发布的技能文件。 |
 | `providers.yaml` | provider 表：每个模型前缀对应哪个环境变量里的密钥、走哪个地址。 |

@@ -232,16 +232,14 @@ class SessionRecord:
     updated_at: datetime = field(default_factory=lambda: datetime.now(UTC))
 
 
-class SessionStore(Protocol):
-    """One append-only transcript per session, addressed by the session record."""
+class SessionReader(Protocol):
+    """A transcript as a caller outside the agent layer may see it.
 
-    async def create(self, *, agent: str, cwd: str) -> SessionRecord: ...
+    Only reads: appending, moving a leaf and deleting a file all have to happen
+    under the run lock and through the one session object that owns the file.
+    """
 
     async def find(self, *, cwd: str, session_id: str) -> SessionRecord | None: ...
-
-    async def append(
-        self, session_id: str, entries: Sequence[Entry]
-    ) -> list[Entry]: ...
 
     async def path(
         self, session_id: str, *, up_to: str | None = None
@@ -249,11 +247,21 @@ class SessionStore(Protocol):
 
     async def leaf(self, session_id: str) -> str | None: ...
 
-    async def set_leaf(self, session_id: str, entry_id: str | None) -> None: ...
-
     async def get_entry(self, session_id: str, entry_id: str) -> Entry: ...
 
     async def list(self, *, cwd: str, limit: int = 50) -> list[SessionRecord]: ...
+
+
+class SessionStore(SessionReader, Protocol):
+    """One append-only transcript per session, with every way it can change."""
+
+    async def create(self, *, agent: str, cwd: str) -> SessionRecord: ...
+
+    async def append(
+        self, session_id: str, entries: Sequence[Entry]
+    ) -> list[Entry]: ...
+
+    async def set_leaf(self, session_id: str, entry_id: str | None) -> None: ...
 
     async def delete(self, *, cwd: str, session_id: str) -> None: ...
 

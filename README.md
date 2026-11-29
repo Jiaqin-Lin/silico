@@ -226,7 +226,8 @@ finally:
     unsubscribe()
 ```
 
-**读出记录**：
+**读出记录**：`runtime.store` 是只读视图（`SessionReader`），能查条目和会话列表，
+改不了任何东西。写只经过 `session` 或 `registry`，它们持有 run 锁。
 
 ```python
 entries = await runtime.store.path(session.id)  # 当前分支的条目，按顺序

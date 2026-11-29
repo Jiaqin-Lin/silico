@@ -15,6 +15,7 @@ from app.core.tools import (
 from app.llm import LLMClient, LLMConfig
 from app.resources import resources_root
 from app.settings import Settings
+from app.store.session import SessionReader
 from app.store.session_file import FileSessionStore
 
 __all__ = ["Runtime", "build_runtime"]
@@ -22,9 +23,13 @@ __all__ = ["Runtime", "build_runtime"]
 
 @dataclass(slots=True)
 class Runtime:
-    """The local runtime: session files plus the objects that serve them."""
+    """The local runtime: session files plus the objects that serve them.
 
-    store: FileSessionStore
+    `store` is the read-only view a caller gets; writes go through `registry`,
+    which owns the run lock and the one session object per file.
+    """
+
+    store: SessionReader
     registry: SessionRegistry
     agents: AgentCatalog
 

@@ -23,6 +23,7 @@ from app.store import (
     EntryConflict,
     MessageEntry,
     SessionInfoEntry,
+    SessionReader,
     UnknownEntry,
     UnknownSession,
 )
@@ -36,6 +37,14 @@ from tests.fakes import (
 )
 
 CWD = "/Users/reuben/科研"
+
+
+def test_a_reader_cannot_change_a_transcript() -> None:
+    reads = {"find", "path", "leaf", "get_entry", "list"}
+    writes = {"create", "append", "set_leaf", "delete", "close"}
+
+    assert reads <= set(dir(SessionReader))
+    assert writes & set(dir(SessionReader)) == set()
 
 
 def test_create_gives_a_record_before_any_entry_exists(tmp_path: Path) -> None:

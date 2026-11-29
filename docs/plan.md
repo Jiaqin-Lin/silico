@@ -98,7 +98,7 @@ app/
 
   store/                    # 唯一的持久化层
     db.py
-    session.py              # SessionStore 协议 + Entry/会话记录类型
+    session.py              # SessionReader / SessionStore 协议 + Entry/会话记录类型
     session_postgres.py
     lease.py                # 会话租约 + fencing epoch（多实例互斥）
     lease_postgres.py

@@ -4,16 +4,22 @@ from __future__ import annotations
 
 import asyncio
 from pathlib import Path
+from typing import get_type_hints
 
 from app.agent import AgentCatalog
 from app.bootstrap import Runtime, build_runtime
 from app.core.messages import Delta, TextContent
+from app.store import SessionReader
 from tests.fakes import (
     StreamingFakeLLM,
     assistant,
     make_config,
     make_registry,
 )
+
+
+def test_the_runtime_publishes_a_read_only_view_of_the_store() -> None:
+    assert get_type_hints(Runtime)["store"] is SessionReader
 
 
 def test_a_runtime_answers_and_writes_a_session_file(tmp_path: Path) -> None:
