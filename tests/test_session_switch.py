@@ -29,11 +29,11 @@ def test_say_extends_the_path_it_is_on(tmp_path: Path) -> None:
             tmp_path,
             [assistant(TextContent(text="one")), assistant(TextContent(text="two"))],
             tools=make_registry([]),
+            config=make_config(tools=()),
         )
-        config = make_config(tools=())
 
-        await session.say("first", config=config)
-        await session.say("second", config=config)
+        await session.say("first")
+        await session.say("second")
 
         path = await store.path(session.id)
         assert [entry.message.role for entry in path] == [
@@ -58,18 +58,17 @@ def test_tree_puts_the_new_question_beside_the_path_it_leaves(tmp_path: Path) ->
                 assistant(TextContent(text="the other question")),
             ],
             tools=make_registry([]),
+            config=make_config(tools=()),
         )
-        config = make_config(tools=())
 
-        await session.say("the question", config=config)
+        await session.say("the question")
         answer = (await store.path(session.id))[-1].id
-        await session.say("a follow-up", config=config)
+        await session.say("a follow-up")
         left_behind = (await store.path(session.id))[-1].id
 
         await session.tree(
             from_entry_id=answer,
             text="the other question",
-            config=config,
         )
 
         # Two questions now hang off the same answer: that is the tree.
@@ -100,10 +99,10 @@ def test_tree_refuses_to_start_below_a_question(tmp_path: Path) -> None:
             tmp_path,
             [assistant(TextContent(text="an answer"))],
             tools=make_registry([]),
+            config=make_config(tools=()),
         )
-        config = make_config(tools=())
 
-        await session.say("the question", config=config)
+        await session.say("the question")
         question = (await store.path(session.id))[1].id
         leaf = await store.leaf(session.id)
 
@@ -111,7 +110,6 @@ def test_tree_refuses_to_start_below_a_question(tmp_path: Path) -> None:
             await session.tree(
                 from_entry_id=question,
                 text="a second question",
-                config=config,
             )
 
         # Refusing changed nothing: the leaf is where it was.
@@ -134,10 +132,10 @@ def test_tree_refuses_an_answer_that_is_still_calling_tools(tmp_path: Path) -> N
                 assistant(TextContent(text="done")),
             ],
             tools=make_registry([]),
+            config=make_config(tools=("echo",)),
         )
-        config = make_config(tools=("echo",))
 
-        await session.say("do it", config=config)
+        await session.say("do it")
         tool_call = next(
             entry
             for entry in await store.path(session.id)
@@ -150,7 +148,6 @@ def test_tree_refuses_an_answer_that_is_still_calling_tools(tmp_path: Path) -> N
             await session.tree(
                 from_entry_id=tool_call,
                 text="something else",
-                config=config,
             )
 
     asyncio.run(scenario())
@@ -167,9 +164,9 @@ def test_tree_refuses_an_entry_from_another_session(tmp_path: Path) -> None:
             first,
             FakeLLM([assistant(TextContent(text="one"))]),
             tools=make_registry([]),
+            config=make_config(tools=()),
         )
-        config = make_config(tools=())
-        await session.say("first", config=config)
+        await session.say("first")
         foreign = (await store.path(first.id))[-1].id
 
         other = session_for(
@@ -177,12 +174,12 @@ def test_tree_refuses_an_entry_from_another_session(tmp_path: Path) -> None:
             second,
             FakeLLM([assistant(TextContent(text="two"))]),
             tools=make_registry([]),
+            config=make_config(tools=()),
         )
         with pytest.raises(UnknownEntry, match="not in session"):
             await other.tree(
                 from_entry_id=foreign,
                 text="elsewhere",
-                config=config,
             )
 
     asyncio.run(scenario())
@@ -195,16 +192,15 @@ def test_treeing_from_an_aborted_answer_is_allowed(tmp_path: Path) -> None:
             tmp_path,
             [aborted, assistant(TextContent(text="a full answer"))],
             tools=make_registry([]),
+            config=make_config(tools=()),
         )
-        config = make_config(tools=())
 
-        await session.say("first", config=config)
+        await session.say("first")
         aborted_id = (await store.path(session.id))[-1].id
 
         await session.tree(
             from_entry_id=aborted_id,
             text="ask it differently",
-            config=config,
         )
 
         sent = llm.requests[-1]["messages"]
@@ -243,19 +239,24 @@ def test_a_second_turn_in_one_session_is_refused_while_it_runs(
         )
         store = file_store(tmp_path / "sessions")
         record = await store.create(agent="test", cwd=str(tmp_path))
-        session = session_for(store, record, llm, tools=make_registry([]))
-        config = make_config(tools=())
+        session = session_for(
+            store,
+            record,
+            llm,
+            tools=make_registry([]),
+            config=make_config(tools=()),
+        )
 
-        first = asyncio.create_task(session.say("first", config=config))
+        first = asyncio.create_task(session.say("first"))
         await started.wait()
 
         with pytest.raises(SessionBusy, match="already running"):
-            await session.say("second", config=config)
+            await session.say("second")
 
         release.set()
         assert (await first).output == "one"
 
-        second = await session.say("second", config=config)
+        second = await session.say("second")
         assert second.output == "two"
 
     asyncio.run(scenario())

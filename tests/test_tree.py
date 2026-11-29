@@ -34,12 +34,19 @@ async def open_session(
     tmp_path: Path,
     replies: list[AssistantMessage],
     tools: ToolRegistry | None = None,
+    config=None,
 ) -> tuple[object, FakeLLM, FileSessionStore, SessionRecord]:
     """A session over a temporary file store; the caller seeds it if it wants."""
     store = file_store(tmp_path / "sessions")
-    record = await store.create(agent="tester", cwd=str(tmp_path))
+    record = await store.create(agent="test", cwd=str(tmp_path))
     llm = FakeLLM(replies)
-    session = session_for(store, record, llm, tools=tools or make_registry([]))
+    session = session_for(
+        store,
+        record,
+        llm,
+        tools=tools or make_registry([]),
+        config=config,
+    )
     return session, llm, store, record
 
 
@@ -86,7 +93,7 @@ async def seed_branch(store: FileSessionStore, record: SessionRecord) -> str:
 def test_tree_without_a_summary_makes_no_extra_model_call(tmp_path: Path) -> None:
     async def scenario() -> None:
         store = file_store(tmp_path / "sessions")
-        record = await store.create(agent="tester", cwd=str(tmp_path))
+        record = await store.create(agent="test", cwd=str(tmp_path))
         llm = FakeLLM(
             [
                 assistant(TextContent(text="the first answer")),
@@ -94,17 +101,21 @@ def test_tree_without_a_summary_makes_no_extra_model_call(tmp_path: Path) -> Non
                 assistant(TextContent(text="the new answer")),
             ]
         )
-        loop = session_for(store, record, llm, tools=make_registry([]))
-        config = make_config(tools=())
+        loop = session_for(
+            store,
+            record,
+            llm,
+            tools=make_registry([]),
+            config=make_config(tools=()),
+        )
 
-        await loop.say("the question", config=config)
+        await loop.say("the question")
         target = (await store.path(record.id))[-1].id
-        await loop.say("a follow-up", config=config)
+        await loop.say("a follow-up")
 
         result = await loop.tree(
             from_entry_id=target,
             text="another question",
-            config=config,
         )
 
         assert len(llm.requests) == 3
@@ -123,11 +134,12 @@ def test_treeing_at_the_leaf_with_summarize_is_a_caller_mistake(
 ) -> None:
     async def scenario() -> None:
         loop, llm, store, record = await open_session(
-            tmp_path, [assistant(TextContent(text="the first answer"))]
+            tmp_path,
+            [assistant(TextContent(text="the first answer"))],
+            config=make_config(tools=()),
         )
-        config = make_config(tools=())
 
-        await loop.say("the question", config=config)
+        await loop.say("the question")
         leaf = await store.leaf(record.id)
 
         # At the head there is no branch to leave, so the flag asked for a
@@ -137,7 +149,6 @@ def test_treeing_at_the_leaf_with_summarize_is_a_caller_mistake(
             await loop.tree(
                 from_entry_id=leaf,
                 text="same place",
-                config=config,
                 summarize=True,
             )
 
@@ -167,16 +178,15 @@ def test_treeing_at_the_leaf_without_summarize_just_continues(
                 assistant(TextContent(text="the first answer")),
                 assistant(TextContent(text="the new answer")),
             ],
+            config=make_config(tools=()),
         )
-        config = make_config(tools=())
 
-        await loop.say("the question", config=config)
+        await loop.say("the question")
         leaf = await store.leaf(record.id)
 
         result = await loop.tree(
             from_entry_id=leaf,
             text="same place",
-            config=config,
         )
 
         assert result.run.output == "the new answer"
@@ -202,14 +212,13 @@ def test_the_summary_lands_under_the_target_and_before_the_new_question(
                 assistant(TextContent(text="the new answer")),
             ],
             declared_registry(),
+            config=make_config(tools=("look", "change")),
         )
-        config = make_config(tools=("look", "change"))
         target = await seed_branch(store, record)
 
         result = await loop.tree(
             from_entry_id=target,
             text="go back",
-            config=config,
             summarize=True,
         )
 
@@ -263,14 +272,13 @@ def test_a_failed_summary_does_not_block_the_tree(tmp_path: Path) -> None:
                 assistant(TextContent(text="still answered")),
             ],
             declared_registry(),
+            config=make_config(tools=("look", "change")),
         )
-        config = make_config(tools=("look", "change"))
         target = await seed_branch(store, record)
 
         result = await loop.tree(
             from_entry_id=target,
             text="go back",
-            config=config,
             summarize=True,
         )
 
@@ -297,14 +305,13 @@ def test_branch_files_come_from_the_declaration_not_the_tool_name(
                 assistant(TextContent(text="the new answer")),
             ],
             declared_registry(),
+            config=make_config(tools=("look", "change")),
         )
-        config = make_config(tools=("look", "change"))
         target = await seed_branch(store, record)
 
         result = await loop.tree(
             from_entry_id=target,
             text="go back",
-            config=config,
             summarize=True,
         )
 

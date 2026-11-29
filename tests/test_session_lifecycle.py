@@ -8,6 +8,7 @@ from pathlib import Path
 
 import pytest
 
+from app.agent import AgentCatalog
 from app.agent.registry import SessionRegistry
 from app.agent.session import INTERRUPTED_TOOL_RESULT
 from app.core.messages import (
@@ -41,10 +42,13 @@ def session_files(tmp_path: Path, cwd: str) -> list[Path]:
 def test_the_id_in_memory_the_header_and_the_file_name_agree(tmp_path: Path) -> None:
     async def scenario() -> None:
         session, _, _ = await new_session(
-            tmp_path, [assistant(TextContent(text="hello"))], tools=make_registry([])
+            tmp_path,
+            [assistant(TextContent(text="hello"))],
+            tools=make_registry([]),
+            config=make_config(tools=()),
         )
 
-        await session.say("hi", config=make_config(tools=()))
+        await session.say("hi")
 
         files = session_files(tmp_path, str(tmp_path))
         assert len(files) == 1
@@ -65,9 +69,9 @@ def test_a_restart_reopens_the_session_and_continues_it(tmp_path: Path) -> None:
             tmp_path,
             [assistant(TextContent(text="first answer"))],
             tools=make_registry([]),
+            config=make_config(tools=()),
         )
-        config = make_config(tools=())
-        await session.say("first question", config=config)
+        await session.say("first question")
         session_id = session.id
         await store.close()
 
@@ -75,12 +79,13 @@ def test_a_restart_reopens_the_session_and_continues_it(tmp_path: Path) -> None:
         llm = FakeLLM([assistant(TextContent(text="second answer"))])
         registry = SessionRegistry(
             store=reopened_store,
+            agents=AgentCatalog([make_config(tools=())]),
             stream_fn=llm,
             tools=make_registry([]),
         )
         reopened = await registry.open(cwd=str(tmp_path), session_id=session_id)
 
-        result = await reopened.say("second question", config=config)
+        result = await reopened.say("second question")
 
         assert result.output == "second answer"
         sent = llm.requests[0]["messages"]
@@ -108,11 +113,15 @@ def test_a_restart_reopens_the_session_and_continues_it(tmp_path: Path) -> None:
 def test_opening_the_same_session_twice_returns_one_object(tmp_path: Path) -> None:
     async def scenario() -> None:
         session, _, store = await new_session(
-            tmp_path, [assistant(TextContent(text="hello"))], tools=make_registry([])
+            tmp_path,
+            [assistant(TextContent(text="hello"))],
+            tools=make_registry([]),
+            config=make_config(tools=()),
         )
-        await session.say("hi", config=make_config(tools=()))
+        await session.say("hi")
         registry = SessionRegistry(
             store=store,
+            agents=AgentCatalog([make_config(tools=())]),
             stream_fn=FakeLLM([]),
             tools=make_registry([]),
         )
@@ -132,13 +141,17 @@ def test_a_session_only_opens_in_the_workspace_it_belongs_to(
 ) -> None:
     async def scenario() -> None:
         session, _, store = await new_session(
-            tmp_path, [assistant(TextContent(text="hello"))], tools=make_registry([])
+            tmp_path,
+            [assistant(TextContent(text="hello"))],
+            tools=make_registry([]),
+            config=make_config(tools=()),
         )
-        await session.say("hi", config=make_config(tools=()))
+        await session.say("hi")
         other = tmp_path / "elsewhere"
         other.mkdir()
         registry = SessionRegistry(
             store=store,
+            agents=AgentCatalog([make_config(tools=())]),
             stream_fn=FakeLLM([]),
             tools=make_registry([]),
         )
@@ -152,9 +165,12 @@ def test_a_session_only_opens_in_the_workspace_it_belongs_to(
 def test_a_second_store_cannot_open_the_same_file(tmp_path: Path) -> None:
     async def scenario() -> None:
         session, _, _ = await new_session(
-            tmp_path, [assistant(TextContent(text="hello"))], tools=make_registry([])
+            tmp_path,
+            [assistant(TextContent(text="hello"))],
+            tools=make_registry([]),
+            config=make_config(tools=()),
         )
-        await session.say("hi", config=make_config(tools=()))
+        await session.say("hi")
 
         second = file_store(tmp_path / "sessions")
 
@@ -192,8 +208,9 @@ def test_a_crashed_tool_round_is_completed_on_the_next_say(tmp_path: Path) -> No
             record,
             FakeLLM([assistant(TextContent(text="carried on"))]),
             tools=make_registry([]),
+            config=make_config(),
         )
-        await session.say("carry on", config=make_config())
+        await session.say("carry on")
 
         repaired = [
             entry.message
@@ -249,9 +266,10 @@ def test_a_half_written_last_line_is_dropped_and_its_round_repaired(
             reopened,
             FakeLLM([assistant(TextContent(text="carried on"))]),
             tools=make_registry([]),
+            config=make_config(),
         )
 
-        await session.say("carry on", config=make_config())
+        await session.say("carry on")
 
         repaired = [
             entry.message
@@ -291,18 +309,18 @@ def test_set_thinking_level_changes_the_next_request(tmp_path: Path) -> None:
                 assistant(TextContent(text="three")),
             ],
             tools=make_registry([]),
+            config=make_config(tools=()),
         )
-        config = make_config(tools=())
 
-        await session.say("first", config=config)
+        await session.say("first")
         assert llm.requests[0]["thinking_level"] is None
 
         await session.set_thinking_level("high")
-        await session.say("second", config=config)
+        await session.say("second")
         assert llm.requests[1]["thinking_level"] == "high"
 
         await session.set_thinking_level("off")
-        await session.say("third", config=config)
+        await session.say("third")
         assert llm.requests[2]["thinking_level"] == "off"
 
     asyncio.run(scenario())
@@ -314,9 +332,10 @@ def test_the_config_thinking_level_is_the_initial_value(tmp_path: Path) -> None:
             tmp_path,
             [assistant(TextContent(text="hello"))],
             tools=make_registry([]),
+            config=make_config(tools=(), thinking_level="minimal"),
         )
 
-        await session.say("hi", config=make_config(tools=(), thinking_level="minimal"))
+        await session.say("hi")
 
         assert llm.requests[0]["thinking_level"] == "minimal"
 
@@ -347,9 +366,10 @@ def test_a_tool_resolves_paths_against_the_header_cwd(
             ],
             tools=ToolRegistry([read_tool]),
             cwd=str(workspace),
+            config=make_config(tools=("read",)),
         )
 
-        await session.say("read note.txt", config=make_config(tools=("read",)))
+        await session.say("read note.txt")
 
         tool_result = next(
             message

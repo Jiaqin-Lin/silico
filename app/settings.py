@@ -11,7 +11,6 @@ from dotenv import load_dotenv
 class Settings:
     model: str | None = None
     providers_file: str | None = None
-    skills_dir: str | None = None
     sessions_dir: str | None = None
 
     @classmethod
@@ -21,7 +20,6 @@ class Settings:
         return cls(
             model=os.getenv("MODEL") or None,
             providers_file=os.getenv("PROVIDERS_FILE") or None,
-            skills_dir=os.getenv("SKILLS_DIR") or None,
             sessions_dir=os.getenv("SESSIONS_DIR") or None,
         )
 

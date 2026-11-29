@@ -15,14 +15,12 @@ from app.settings import Settings
 def test_from_env_reads_every_value(monkeypatch: Any) -> None:
     monkeypatch.setenv("MODEL", "openai/test-model")
     monkeypatch.setenv("PROVIDERS_FILE", "config/providers.yaml")
-    monkeypatch.setenv("SKILLS_DIR", "./skills")
     monkeypatch.setenv("SESSIONS_DIR", "./sessions")
 
     settings = Settings.from_env()
 
     assert settings.model == "openai/test-model"
     assert settings.providers_file == "config/providers.yaml"
-    assert settings.skills_dir == "./skills"
     assert settings.sessions_dir == "./sessions"
     assert settings.sessions_path() == Path("./sessions")
 
@@ -53,7 +51,9 @@ def test_required_values_raise_a_readable_error() -> None:
 def test_a_config_is_read_from_yaml(tmp_path: Path) -> None:
     path = tmp_path / "tester.yaml"
     path.write_text(
-        "name: tester\n"
+        "id: tester\n"
+        "name: Tester\n"
+        "description: A test agent.\n"
         "system_prompt: You are a test agent.\n"
         "model: openai/test-model\n"
         "tools: [read, bash]\n"
@@ -65,7 +65,10 @@ def test_a_config_is_read_from_yaml(tmp_path: Path) -> None:
 
     config = load_agent_config(path)
 
-    assert config.name == "tester"
+    assert config.id == "tester"
+    assert config.name == "Tester"
+    assert config.description == "A test agent."
+    assert config.hidden is False
     assert config.model == "openai/test-model"
     assert config.tools == ["read", "bash"]
     assert config.thinking_level == "high"
@@ -78,7 +81,8 @@ def test_a_config_is_read_from_yaml(tmp_path: Path) -> None:
 def test_an_unknown_key_is_rejected(tmp_path: Path) -> None:
     path = tmp_path / "tester.yaml"
     path.write_text(
-        "name: tester\nsystem_prompt: prompt\nmax_step: 3\n", encoding="utf-8"
+        "id: tester\nname: Tester\nsystem_prompt: prompt\nmax_step: 3\n",
+        encoding="utf-8",
     )
 
     with pytest.raises(ValidationError, match="max_step"):
@@ -93,10 +97,12 @@ def test_a_config_file_must_be_a_mapping(tmp_path: Path) -> None:
         load_agent_config(path)
 
 
-def test_the_example_agent_file_in_the_repo_loads() -> None:
-    path = Path(__file__).resolve().parents[1] / "agents" / "example.yaml"
+def test_the_example_agent_file_in_the_package_loads() -> None:
+    path = Path(__file__).resolve().parents[1] / "app" / "resources" / "agents"
+    path = path / "example.yaml"
 
     config = load_agent_config(path)
 
+    assert config.id == "example"
     assert config.name == "example"
     assert config.tools == ["read", "bash"]

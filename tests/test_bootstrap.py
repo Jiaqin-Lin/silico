@@ -5,6 +5,7 @@ from __future__ import annotations
 import asyncio
 from pathlib import Path
 
+from app.agent import AgentCatalog
 from app.bootstrap import Runtime, build_runtime
 from app.core.messages import Delta, TextContent
 from tests.fakes import (
@@ -24,11 +25,12 @@ def test_a_runtime_answers_and_writes_a_session_file(tmp_path: Path) -> None:
                 [Delta(kind="text", text="hello "), Delta(kind="text", text="back")],
             ),
             tools=make_registry([]),
+            agents=AgentCatalog([make_config()]),
         )
 
         try:
-            session = await runtime.registry.create(agent="test", cwd=str(tmp_path))
-            result = await session.say("hello", config=make_config())
+            session = await runtime.registry.create(agent_id="test", cwd=str(tmp_path))
+            result = await session.say("hello")
 
             assert result.output == "hello back"
             assert [
@@ -48,9 +50,10 @@ def test_a_second_runtime_reopens_the_session_and_continues(tmp_path: Path) -> N
             sessions_dir=sessions,
             llm=StreamingFakeLLM([assistant(TextContent(text="first answer"))], []),
             tools=make_registry([]),
+            agents=AgentCatalog([make_config(tools=())]),
         )
-        session = await first.registry.create(agent="test", cwd=str(tmp_path))
-        await session.say("first question", config=make_config(tools=()))
+        session = await first.registry.create(agent_id="test", cwd=str(tmp_path))
+        await session.say("first question")
         session_id = session.id
         await first.close()
 
@@ -58,12 +61,13 @@ def test_a_second_runtime_reopens_the_session_and_continues(tmp_path: Path) -> N
             sessions_dir=sessions,
             llm=StreamingFakeLLM([assistant(TextContent(text="second answer"))], []),
             tools=make_registry([]),
+            agents=AgentCatalog([make_config(tools=())]),
         )
         try:
             reopened = await second.registry.open(
                 cwd=str(tmp_path), session_id=session_id
             )
-            result = await reopened.say("second question", config=make_config(tools=()))
+            result = await reopened.say("second question")
 
             assert result.output == "second answer"
             assert result.session_id == session_id
@@ -79,10 +83,12 @@ def test_the_runtime_only_exposes_files_and_the_registry(tmp_path: Path) -> None
             sessions_dir=tmp_path / "sessions",
             llm=StreamingFakeLLM([], []),
             tools=make_registry([]),
+            agents=AgentCatalog([make_config()]),
         )
         try:
             assert isinstance(runtime, Runtime)
             assert runtime.registry._store is runtime.store
+            assert runtime.agents.list()[0].id == "test"
         finally:
             await runtime.close()
 

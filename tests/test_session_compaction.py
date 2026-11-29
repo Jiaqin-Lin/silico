@@ -39,7 +39,7 @@ from tests.helpers import SUMMARY, loop_for, seed
 
 async def seeded(tmp_path: Path, turns: int, *, keep: int = 250):  # type: ignore[no-untyped-def]
     store = file_store(tmp_path / "sessions")
-    record = await store.create(agent="tester", cwd=str(tmp_path))
+    record = await store.create(agent="test", cwd=str(tmp_path))
     await seed(store, record.id, turns=turns)
     return store, record
 
@@ -47,10 +47,14 @@ async def seeded(tmp_path: Path, turns: int, *, keep: int = 250):  # type: ignor
 def test_manual_compaction_writes_a_summary_entry(tmp_path: Path) -> None:
     async def scenario() -> None:
         store, record = await seeded(tmp_path, 4)
-        loop, llm = loop_for(store, record, [assistant(TextContent(text=SUMMARY))])
-        config = make_config(tools=(), keep_recent_tokens=250)
+        loop, llm = loop_for(
+            store,
+            record,
+            [assistant(TextContent(text=SUMMARY))],
+            config=make_config(tools=(), keep_recent_tokens=250),
+        )
 
-        result = await loop.compact(config=config, instructions="the open questions")
+        result = await loop.compact(instructions="the open questions")
 
         prompt = llm.requests[0]["messages"][1].content
         assert prompt.endswith("Additional focus: the open questions")
@@ -71,7 +75,7 @@ def test_manual_compaction_writes_the_files_the_tools_declared(
 ) -> None:
     async def scenario() -> None:
         store = file_store(tmp_path / "sessions")
-        record = await store.create(agent="tester", cwd=str(tmp_path))
+        record = await store.create(agent="test", cwd=str(tmp_path))
         await store.append(record.id, entries(UserMessage(content="work on files")))
         await store.append(
             record.id,
@@ -101,11 +105,10 @@ def test_manual_compaction_writes_the_files_the_tools_declared(
             record,
             [assistant(TextContent(text=SUMMARY))],
             tools=declared_registry(),
+            config=make_config(tools=("look", "change"), keep_recent_tokens=1),
         )
 
-        await loop.compact(
-            config=make_config(tools=("look", "change"), keep_recent_tokens=1)
-        )
+        await loop.compact()
 
         summary = next(
             entry.to_message()
@@ -123,7 +126,7 @@ def test_manual_compaction_writes_the_files_the_tools_declared(
 def test_compaction_waits_for_the_running_turn(tmp_path: Path) -> None:
     async def scenario() -> None:
         store = file_store(tmp_path / "sessions")
-        record = await store.create(agent="tester", cwd=str(tmp_path))
+        record = await store.create(agent="test", cwd=str(tmp_path))
         await seed(store, record.id, turns=4)
         started = asyncio.Event()
         release = asyncio.Event()
@@ -135,14 +138,19 @@ def test_compaction_waits_for_the_running_turn(tmp_path: Path) -> None:
             started,
             release,
         )
-        conversation = session_for(store, record, llm, tools=make_registry([]))
-        config = make_config(tools=(), keep_recent_tokens=250)
+        conversation = session_for(
+            store,
+            record,
+            llm,
+            tools=make_registry([]),
+            config=make_config(tools=(), keep_recent_tokens=250),
+        )
 
-        run = asyncio.create_task(conversation.say("go", config=config))
+        run = asyncio.create_task(conversation.say("go"))
         await started.wait()
 
         with pytest.raises(SessionBusy):
-            await conversation.compact(config=config)
+            await conversation.compact()
 
         release.set()
         await run
@@ -153,10 +161,15 @@ def test_compaction_waits_for_the_running_turn(tmp_path: Path) -> None:
 def test_manual_compaction_refuses_a_session_that_fits(tmp_path: Path) -> None:
     async def scenario() -> None:
         store, record = await seeded(tmp_path, 1)
-        loop, _ = loop_for(store, record, [])
+        loop, _ = loop_for(
+            store,
+            record,
+            [],
+            config=make_config(tools=(), keep_recent_tokens=20_000),
+        )
 
         with pytest.raises(NothingToCompact):
-            await loop.compact(config=make_config(tools=(), keep_recent_tokens=20_000))
+            await loop.compact()
 
     asyncio.run(scenario())
 
@@ -168,11 +181,12 @@ def test_a_failed_summary_writes_nothing(tmp_path: Path) -> None:
             store,
             record,
             [assistant(TextContent(text="half a summ"), stop_reason="length")],
+            config=make_config(tools=(), keep_recent_tokens=250),
         )
         before = await store.path(record.id)
 
         with pytest.raises(CompactionError, match="output token limit"):
-            await loop.compact(config=make_config(tools=(), keep_recent_tokens=250))
+            await loop.compact()
 
         assert await store.path(record.id) == before
 
@@ -184,7 +198,12 @@ def test_a_store_failure_while_writing_the_summary_is_not_swallowed(
 ) -> None:
     async def scenario() -> None:
         store, record = await seeded(tmp_path, 4)
-        loop, _ = loop_for(store, record, [assistant(TextContent(text=SUMMARY))])
+        loop, _ = loop_for(
+            store,
+            record,
+            [assistant(TextContent(text=SUMMARY))],
+            config=make_config(tools=(), keep_recent_tokens=250),
+        )
         original = store.append
 
         async def fail_on_summary(session_id, entries):  # type: ignore[no-untyped-def]
@@ -195,7 +214,7 @@ def test_a_store_failure_while_writing_the_summary_is_not_swallowed(
         store.append = fail_on_summary  # type: ignore[method-assign]
 
         with pytest.raises(SessionWriteError, match="disk full"):
-            await loop.compact(config=make_config(tools=(), keep_recent_tokens=250))
+            await loop.compact()
 
     asyncio.run(scenario())
 
@@ -211,11 +230,16 @@ def test_the_next_run_sends_the_summary_instead_of_the_old_turns(
                 assistant(TextContent(text="answered from the summary")),
             ]
         )
-        conversation = session_for(store, record, llm, tools=make_registry([]))
-        config = make_config(tools=(), keep_recent_tokens=250)
+        conversation = session_for(
+            store,
+            record,
+            llm,
+            tools=make_registry([]),
+            config=make_config(tools=(), keep_recent_tokens=250),
+        )
 
-        await conversation.compact(config=config)
-        result = await conversation.say("carry on", config=config)
+        await conversation.compact()
+        result = await conversation.say("carry on")
 
         assert result.output == "answered from the summary"
         sent = llm.requests[-1]["messages"]
@@ -241,15 +265,20 @@ def test_going_over_the_threshold_compacts_before_the_request(tmp_path: Path) ->
                 assistant(TextContent(text="done")),
             ]
         )
-        loop = session_for(store, record, llm, tools=make_registry([]))
-        config = make_config(
-            tools=(),
-            context_window=20,
-            reserve_tokens=0,
-            keep_recent_tokens=1,
+        loop = session_for(
+            store,
+            record,
+            llm,
+            tools=make_registry([]),
+            config=make_config(
+                tools=(),
+                context_window=20,
+                reserve_tokens=0,
+                keep_recent_tokens=1,
+            ),
         )
 
-        result = await loop.say("third question", config=config)
+        result = await loop.say("third question")
 
         assert result.stop_reason == "completed"
         assert result.output == "done"
@@ -272,7 +301,7 @@ def test_the_reserve_moves_the_threshold(tmp_path: Path) -> None:
         compacted: list[bool] = []
         for reserve in (9_900, 0):
             store = file_store(tmp_path / f"reserve-{reserve}")
-            record = await store.create(agent="tester", cwd=str(tmp_path))
+            record = await store.create(agent="test", cwd=str(tmp_path))
             await seed(store, record.id, turns=2)
             llm = FakeLLM(
                 [
@@ -280,15 +309,20 @@ def test_the_reserve_moves_the_threshold(tmp_path: Path) -> None:
                     assistant(TextContent(text="done")),
                 ]
             )
-            loop = session_for(store, record, llm, tools=make_registry([]))
-            config = make_config(
-                tools=(),
-                context_window=10_000,
-                reserve_tokens=reserve,
-                keep_recent_tokens=1,
+            loop = session_for(
+                store,
+                record,
+                llm,
+                tools=make_registry([]),
+                config=make_config(
+                    tools=(),
+                    context_window=10_000,
+                    reserve_tokens=reserve,
+                    keep_recent_tokens=1,
+                ),
             )
 
-            await loop.say("third question", config=config)
+            await loop.say("third question")
 
             first = llm.requests[0]["messages"][0].content
             compacted.append("summarization assistant" in first)
@@ -312,10 +346,15 @@ def test_an_overflow_error_is_compacted_and_retried_once(tmp_path: Path) -> None
                 assistant(TextContent(text="recovered")),
             ]
         )
-        loop = session_for(store, record, llm, tools=make_registry([]))
-        config = make_config(tools=(), keep_recent_tokens=1)
+        loop = session_for(
+            store,
+            record,
+            llm,
+            tools=make_registry([]),
+            config=make_config(tools=(), keep_recent_tokens=1),
+        )
 
-        result = await loop.say("third question", config=config)
+        result = await loop.say("third question")
 
         assert result.stop_reason == "completed"
         assert result.output == "recovered"
@@ -362,10 +401,15 @@ def test_a_second_overflow_is_reported(tmp_path: Path) -> None:
                 ),
             ]
         )
-        loop = session_for(store, record, llm, tools=make_registry([]))
-        config = make_config(tools=(), keep_recent_tokens=1)
+        loop = session_for(
+            store,
+            record,
+            llm,
+            tools=make_registry([]),
+            config=make_config(tools=(), keep_recent_tokens=1),
+        )
 
-        result = await loop.say("third question", config=config)
+        result = await loop.say("third question")
 
         assert result.stop_reason == "error"
         assert "91000 tokens" in result.error_message
@@ -391,10 +435,15 @@ def test_a_truncated_answer_is_compacted_and_retried_once(tmp_path: Path) -> Non
                 assistant(TextContent(text="recovered")),
             ]
         )
-        loop = session_for(store, record, llm, tools=make_registry([]))
-        config = make_config(tools=(), max_tokens=1000, keep_recent_tokens=1)
+        loop = session_for(
+            store,
+            record,
+            llm,
+            tools=make_registry([]),
+            config=make_config(tools=(), max_tokens=1000, keep_recent_tokens=1),
+        )
 
-        result = await loop.say("third question", config=config)
+        result = await loop.say("third question")
 
         assert result.stop_reason == "completed"
         assert result.output == "recovered"
@@ -423,15 +472,20 @@ def test_a_tool_turn_over_the_threshold_compacts_before_the_next_request(
                 assistant(TextContent(text="done")),
             ]
         )
-        loop = session_for(store, record, llm, tools=make_registry([]))
-        config = make_config(
-            tools=("echo",),
-            context_window=150,
-            reserve_tokens=0,
-            keep_recent_tokens=1,
+        loop = session_for(
+            store,
+            record,
+            llm,
+            tools=make_registry([]),
+            config=make_config(
+                tools=("echo",),
+                context_window=150,
+                reserve_tokens=0,
+                keep_recent_tokens=1,
+            ),
         )
 
-        result = await loop.say("go", config=config)
+        result = await loop.say("go")
 
         assert result.output == "done"
         sent = llm.requests[2]["messages"]

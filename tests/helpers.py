@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+from app.agent.config import AgentConfig
 from app.agent.session import AgentSession
 from app.core.clock import SYSTEM_CLOCK, Clock
 from app.core.ids import DEFAULT_IDS, IdSource
@@ -35,7 +36,7 @@ async def seed(
 ) -> str:
     """Seed `turns` question/answer pairs, creating the session when unnamed."""
     if session_id is None:
-        session_id = (await store.create(agent="tester", cwd=cwd)).id
+        session_id = (await store.create(agent="test", cwd=cwd)).id
     for index in range(turns):
         await store.append(
             session_id,
@@ -49,6 +50,7 @@ def loop_for(
     record: SessionRecord,
     replies: list[AssistantMessage],
     *,
+    config: AgentConfig | None = None,
     tools: ToolRegistry | None = None,
     clock: Clock = SYSTEM_CLOCK,
     ids: IdSource = DEFAULT_IDS,
@@ -60,6 +62,7 @@ def loop_for(
             store,
             record,
             llm,
+            config=config,
             tools=tools or make_registry([]),
             clock=clock,
             ids=ids,

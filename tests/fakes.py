@@ -120,10 +120,16 @@ def declared_registry() -> ToolRegistry:
 
 
 def make_config(
-    *, tools: tuple[str, ...] = ("echo",), max_steps: int = 4, **overrides: Any
+    *,
+    tools: tuple[str, ...] = ("echo",),
+    max_steps: int = 4,
+    agent_id: str = "test",
+    name: str = "test",
+    **overrides: Any,
 ) -> AgentConfig:
     return AgentConfig(
-        name="test",
+        id=agent_id,
+        name=name,
         system_prompt="You are a test agent.",
         tools=list(tools),
         max_steps=max_steps,
@@ -262,6 +268,7 @@ def session_for(
     record: SessionRecord,
     llm: FakeLLM,
     *,
+    config: AgentConfig | None = None,
     tools: ToolRegistry | None = None,
     skills_root: Path | None = None,
     clock: Clock = SYSTEM_CLOCK,
@@ -273,6 +280,7 @@ def session_for(
     return AgentSession(
         store=store,
         record=record,
+        agent=config or make_config(agent_id=record.agent),
         stream_fn=llm,
         tools=tools or make_registry([]),
         skills_root=skills_root,
@@ -285,25 +293,28 @@ async def new_session(
     tmp_path: Path,
     replies: list[AssistantMessage],
     *,
+    config: AgentConfig | None = None,
     tools: ToolRegistry | None = None,
     clock: Clock = SYSTEM_CLOCK,
     ids: IdSource = DEFAULT_IDS,
-    agent: str = "test",
     cwd: str | None = None,
 ) -> tuple[object, FakeLLM, FileSessionStore]:
     """Create a session in a fresh file store under `tmp_path`."""
+    from app.agent.catalog import AgentCatalog
     from app.agent.registry import SessionRegistry
 
+    selected = config or make_config()
     store = file_store(tmp_path / "sessions", clock=clock, ids=ids)
     llm = FakeLLM(replies)
     registry = SessionRegistry(
         store=store,
+        agents=AgentCatalog([selected]),
         stream_fn=llm,
         tools=tools or make_registry([]),
         clock=clock,
         ids=ids,
     )
-    session = await registry.create(agent=agent, cwd=cwd or str(tmp_path))
+    session = await registry.create(agent_id=selected.id, cwd=cwd or str(tmp_path))
     return session, llm, store
 
 

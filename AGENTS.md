@@ -37,6 +37,7 @@ core/          只依赖 core/ 自己
 llm/           依赖 core/
 store/         依赖 core/
 agent/         依赖 core/、llm/、store/
+resources/     随版本发布的智能体 YAML 和技能，只由 bootstrap 定位
 bootstrap.py   依赖全部，是唯一的组装点
 ```
 
@@ -146,6 +147,8 @@ def word_count(args: WordCountArgs, ctx: ToolContext) -> str:
 - 不要加并行工具调用：工具一次只跑一个，也不加“是否并行”这种开关参数。
 - 不要用“这个会话正在跑”的内存标志代替 run 锁；跨进程由文件锁挡住，不留快速路径。
 - 不要在队列里放不属于当前 run token 的消息：上一场 run 没读走的消息不能喂给下一场。
+- 不要给智能体或技能加用户可写目录或环境变量入口：它们是发布内容，改内容等于发新版。
+- 不要让 `app/agent` 自己猜资源路径；内置智能体和技能由 `bootstrap` 从 `app/resources/` 传入。
 - 不要把 `AgentEvent` 或运行过程写进会话文件：文件里只有 entry，界面上看到的和文件里的一致。
 - 不要删掉或弱化现有测试，除非同时说明行为为什么变了。
 

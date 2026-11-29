@@ -57,6 +57,7 @@ from app.store.session import (
     ThinkingLevelChangeEntry,
 )
 
+from .catalog import UnknownAgent
 from .compaction import (
     CompactionError,
     CompactionResult,
@@ -141,12 +142,19 @@ class AgentSession:
         record: SessionRecord,
         stream_fn: StreamFn,
         tools: ToolRegistry,
+        agent: AgentConfig | None = None,
         skills_root: Path | None = None,
         clock: Clock = SYSTEM_CLOCK,
         ids: IdSource = DEFAULT_IDS,
     ) -> None:
+        if agent is not None and agent.id != record.agent:
+            raise ValueError(
+                f"agent {agent.id!r} does not match session {record.id}'s "
+                f"agent {record.agent!r}"
+            )
         self._store = store
         self._record = record
+        self._agent = agent
         self._stream_fn = stream_fn
         self._tools = tools
         self._skills_root = skills_root
@@ -170,6 +178,11 @@ class AgentSession:
         """The workspace a tool resolves relative paths against."""
         return self._record.cwd
 
+    @property
+    def agent_id(self) -> str:
+        """The permanent agent id this session's file records."""
+        return self._record.agent
+
     def subscribe(self, listener: AgentEventListener) -> Callable[[], None]:
         """Forward each run's events to `listener`; returns the unsubscribe."""
         self._listeners.append(listener)
@@ -184,10 +197,10 @@ class AgentSession:
         self,
         text: str,
         *,
-        config: AgentConfig,
         skill: str | None = None,
     ) -> RunResult:
-        """Answer one message, extending the path the session is on."""
+        """Answer one message with the agent this session was created for."""
+        config = self._agent_config()
         async with self._running():
             return await self._run(text, config, skill)
 
@@ -196,12 +209,12 @@ class AgentSession:
         *,
         from_entry_id: str,
         text: str,
-        config: AgentConfig,
         skill: str | None = None,
         summarize: bool = False,
         summary_instructions: str | None = None,
     ) -> TreeResult:
         """Move the leaf to a finished answer and answer again from there."""
+        config = self._agent_config()
         async with self._running():
             target = await self._store.get_entry(self.id, from_entry_id)
             _require_branch_point(target)
@@ -262,10 +275,10 @@ class AgentSession:
     async def compact(
         self,
         *,
-        config: AgentConfig,
         instructions: str | None = None,
     ) -> CompactionResult:
         """Summarize the old turns now, without waiting for a threshold."""
+        config = self._agent_config()
         async with self._running():
             return await self._compact(
                 config=config,
@@ -330,6 +343,15 @@ class AgentSession:
 
     async def _append(self, entry: Entry) -> None:
         await self._store.append(self.id, [entry])
+
+    def _agent_config(self) -> AgentConfig:
+        """The config this session runs, or an error saying why it cannot."""
+        if self._agent is None:
+            raise UnknownAgent(
+                f"agent {self.agent_id!r} is not in this build; this session's "
+                "history can be read, but it cannot be continued"
+            )
+        return self._agent
 
     def _push(self, kind: Literal["steering", "follow_up"], text: str) -> str:
         try:
@@ -536,7 +558,7 @@ class AgentSession:
         self._queue.finish_run(_input_reason(stop_reason))
 
         return RunResult(
-            agent=config.name,
+            agent=config.id,
             session_id=self.id,
             run_id=state.run_id,
             output=state.output,
@@ -552,7 +574,7 @@ class AgentSession:
         self, config: AgentConfig
     ) -> tuple[LoadedSkills, str, list[Tool]]:
         if config.skills and self._skills_root is None:
-            raise ValueError("config declares skills but SKILLS_DIR is not set")
+            raise ValueError("config declares skills but this build has no skills dir")
 
         loaded = (
             await asyncio.to_thread(load_skills, config.skills, cwd=self._skills_root)

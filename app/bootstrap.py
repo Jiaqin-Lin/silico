@@ -3,7 +3,7 @@ from __future__ import annotations
 from dataclasses import dataclass
 from pathlib import Path
 
-from app.agent import SessionRegistry
+from app.agent import AgentCatalog, SessionRegistry
 from app.core.llm import StreamFn
 from app.core.tools import (
     ToolRegistry,
@@ -13,6 +13,7 @@ from app.core.tools import (
     write_tool,
 )
 from app.llm import LLMClient, LLMConfig
+from app.resources import resources_root
 from app.settings import Settings
 from app.store.session_file import FileSessionStore
 
@@ -25,6 +26,7 @@ class Runtime:
 
     store: FileSessionStore
     registry: SessionRegistry
+    agents: AgentCatalog
 
     async def close(self) -> None:
         """Close every open session file and the registry that owns them."""
@@ -36,9 +38,11 @@ async def build_runtime(
     sessions_dir: str | Path | None = None,
     llm: StreamFn | None = None,
     tools: ToolRegistry | None = None,
+    agents: AgentCatalog | None = None,
 ) -> Runtime:
     """Assemble the local runtime; nothing outside this process is required."""
     settings = Settings.from_env()
+    catalog = agents or AgentCatalog.from_directory(resources_root() / "agents")
 
     selected_tools = tools or ToolRegistry()
     for builtin in (read_tool, write_tool, edit_tool, bash_tool):
@@ -51,10 +55,9 @@ async def build_runtime(
     )
     registry = SessionRegistry(
         store=store,
+        agents=catalog,
         stream_fn=selected_llm,
         tools=selected_tools,
-        skills_root=(
-            Path(settings.skills_dir) if settings.skills_dir is not None else None
-        ),
+        skills_root=resources_root() / "skills",
     )
-    return Runtime(store=store, registry=registry)
+    return Runtime(store=store, registry=registry, agents=catalog)

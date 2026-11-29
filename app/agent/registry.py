@@ -18,6 +18,8 @@ from app.core.llm import StreamFn
 from app.core.tools import ToolRegistry
 from app.store.session import SessionRecord, SessionStore, UnknownSession
 
+from .catalog import AgentCatalog
+from .config import AgentConfig
 from .session import AgentSession
 
 
@@ -28,6 +30,7 @@ class SessionRegistry:
         self,
         *,
         store: SessionStore,
+        agents: AgentCatalog,
         stream_fn: StreamFn,
         tools: ToolRegistry,
         skills_root: Path | None = None,
@@ -35,6 +38,7 @@ class SessionRegistry:
         ids: IdSource = DEFAULT_IDS,
     ) -> None:
         self._store = store
+        self._agents = agents
         self._stream_fn = stream_fn
         self._tools = tools
         self._skills_root = skills_root
@@ -43,10 +47,11 @@ class SessionRegistry:
         self._sessions: dict[tuple[str, str], AgentSession] = {}
         self._opening = asyncio.Lock()
 
-    async def create(self, *, agent: str, cwd: str) -> AgentSession:
-        """Start a session in `cwd`; its file appears on the first write."""
-        record = await self._store.create(agent=agent, cwd=cwd)
-        return self._build(record)
+    async def create(self, *, agent_id: str, cwd: str) -> AgentSession:
+        """Start a session for a known agent; its file appears on first write."""
+        agent = self._agents.get(agent_id)
+        record = await self._store.create(agent=agent.id, cwd=cwd)
+        return self._build(record, agent)
 
     async def open(self, *, cwd: str, session_id: str) -> AgentSession:
         """The session with this id in `cwd`, loaded from its file if needed."""
@@ -61,7 +66,7 @@ class SessionRegistry:
                     f"no session {session_id} in {cwd}; a session belongs to the "
                     "workspace it was created in"
                 )
-            return self._build(record)
+            return self._build(record, self._agents.find(record.agent))
 
     async def close(self) -> None:
         """Close every session and the files they hold open."""
@@ -70,10 +75,11 @@ class SessionRegistry:
         self._sessions.clear()
         await self._store.close()
 
-    def _build(self, record: SessionRecord) -> AgentSession:
+    def _build(self, record: SessionRecord, agent: AgentConfig | None) -> AgentSession:
         session = AgentSession(
             store=self._store,
             record=record,
+            agent=agent,
             stream_fn=self._stream_fn,
             tools=self._tools,
             skills_root=self._skills_root,

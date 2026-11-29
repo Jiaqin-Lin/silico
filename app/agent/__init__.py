@@ -1,3 +1,4 @@
+from .catalog import AgentCatalog, AgentSummary, UnknownAgent
 from .compaction import (
     CompactionError,
     CompactionResult,
@@ -18,8 +19,10 @@ from .session import (
 from .transcript import Transcript
 
 __all__ = [
+    "AgentCatalog",
     "AgentConfig",
     "AgentSession",
+    "AgentSummary",
     "CompactionError",
     "CompactionResult",
     "InputQueue",
@@ -34,6 +37,7 @@ __all__ = [
     "SessionRegistry",
     "Transcript",
     "TreeResult",
+    "UnknownAgent",
     "UnknownInput",
     "load_agent_config",
 ]

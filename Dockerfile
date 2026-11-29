@@ -33,14 +33,9 @@ WORKDIR /app
 COPY --from=builder /app/.venv /app/.venv
 COPY --from=builder /app/app ./app
 COPY providers.yaml ./providers.yaml
-COPY docker/skills-entrypoint.sh /usr/local/bin/skills-entrypoint
-RUN chmod +x /usr/local/bin/skills-entrypoint
 
 ENV PATH="/app/.venv/bin:$PATH" \
     PYTHONUNBUFFERED=1 \
-    SKILLS_REPO=https://github.com/Jiaqin-Lin/agents-skills.git \
-    SKILLS_REF=v0.1.0 \
-    SKILLS_DIR=./skills \
     SESSIONS_DIR=/sessions
 
-ENTRYPOINT ["skills-entrypoint"]
+CMD ["python"]

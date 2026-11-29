@@ -45,6 +45,7 @@ app/agent/transcript.py    内存事件怎么变成文件里的 entry
 | 中文 | 代码里的名字 | 意思 |
 | --- | --- | --- |
 | 会话 | `session` / `AgentSession` | 一段持续的对话，一个文件，一个对象。 |
+| 智能体 | `AgentConfig` / `AgentCatalog` | 一个 YAML 定义的提示词、工具、模型和步数上限；随版本发布，用户只能选。 |
 | 条目 | `Entry` | 文件里的一行，就是一条消息或一次会话变更，加上“它的上一条是谁”。 |
 | 叶子 | `leaf` | 当前分支的末尾，存在内存里；新条目都接在它后面。 |
 | 运行 | `run` | 从收到一句话，到给出最终回答的全过程。一次会话可以有很多次运行。 |
@@ -68,7 +69,9 @@ app/agent/transcript.py    内存事件怎么变成文件里的 entry
 ### 3.1 进入会话层
 
 1. **`AgentSession.say`**（`app/agent/session.py`）
-   - 先拿 run 锁（`asyncio.Lock`）。已经有一场运行就抛 `SessionBusy`，错误里带
+   - 先按会话文件里的 agent id 取这一版的配置。取不到就抛 `UnknownAgent`，
+     这时历史仍能读，但不能继续跑。
+   - 再拿 run 锁（`asyncio.Lock`）。已经有一场运行就抛 `SessionBusy`，错误里带
      上一场的开始时间。
    - 锁在 `finally` 里释放，没有 TTL：卡住时由调用方 `abort()`。
 
@@ -234,6 +237,7 @@ llm/            store/          模型访问 / 存储
 （调模型）      （存会话文件）
 
 agent/                          组合层：会话、注册表、压缩、队列、转录、技能
+resources/                      随版本发布的智能体和技能
 
 bootstrap.py                    唯一组装点：把上面全部接起来
 ```
@@ -302,11 +306,12 @@ bootstrap.py                    唯一组装点：把上面全部接起来
 | 文件 | 里面有什么 | 职责 |
 | --- | --- | --- |
 | `session.py` | `AgentSession`、`RunResult`、`TreeResult`、`SessionBusy`、`NotABranchPoint`、`CompactionReason` | 对外的主入口：`say`、`tree`、`compact`、`steer`、`follow_up`、`set_model`、`set_thinking_level`、`rename`、`subscribe`。负责修复、初始上下文、各个钩子、收尾。 |
-| `registry.py` | `SessionRegistry` | 一个会话一个对象，按 `(cwd, session_id)` 复用；`create` / `open` / `close`。 |
+| `registry.py` | `SessionRegistry` | 一个会话一个对象，按 `(cwd, session_id)` 复用；`create(agent_id, cwd)` 先查清单，`open` 按文件里的 id 找回配置。 |
 | `transcript.py` | `Transcript` | 订阅 `message_end` 写 `message` entry；`hide(entry_id)` 写 `context_edit`；记住最后一条 assistant 的 entry id。 |
 | `queue.py` | `InputQueue`、`QueuedInput` | 内存队列：每次只取一条，按 run token 隔离，收尾时标下每一条的下场。 |
 | `context.py` | `transform_context`、`convert_to_llm`、`compose_system_prompt`、`context_messages` | 决定模型看到什么：system prompt、技能目录、去掉半轮和中断的回答、合并相邻 user 消息。 |
-| `config.py` | `AgentConfig`、`load_agent_config` | 读 YAML。未知字段直接报错。 |
+| `config.py` | `AgentConfig`、`load_agent_config` | 读 YAML。`id` 是永久身份，`name` / `description` 给选择界面，`hidden` 只从列表下架；未知字段直接报错。 |
+| `catalog.py` | `AgentCatalog`、`AgentSummary`、`UnknownAgent` | 启动时加载随版本发布的 YAML，按 id 查配置；重复或写坏直接启动失败。 |
 | `skills.py` | `Skill`、`load_skills`、`find_skill`、`format_skill_block` | 扫描目录里的 Markdown，解析开头的 frontmatter，生成提示词里的技能清单。 |
 | `compaction/prepare.py` | `prepare`、`Preparation` | 找切点：从哪条用户消息开始摘要，哪些最近的消息整段保留。 |
 | `compaction/summarize.py` | `summarize`、`complete_summary`、`needs_recovery` | 发摘要请求、校验回复、判断一次失败要不要压缩重试。 |
@@ -321,9 +326,10 @@ bootstrap.py                    唯一组装点：把上面全部接起来
 | 文件 | 职责 |
 | --- | --- |
 | `app/settings.py` | `Settings`：从 `.env` 和环境变量读配置，`sessions_path()` 给出会话目录。 |
-| `app/bootstrap.py` | `build_runtime`：打开会话目录，组装 `FileSessionStore`、`SessionRegistry`、模型客户端和工具。 |
+| `app/bootstrap.py` | `build_runtime`：打开会话目录，加载内置智能体，组装 `FileSessionStore`、`SessionRegistry`、模型客户端和工具。 |
+| `app/resources/agents/` | 随版本发布的智能体定义。 |
+| `app/resources/skills/` | 随版本发布的技能文件。 |
 | `providers.yaml` | provider 表：每个模型前缀对应哪个环境变量里的密钥、走哪个地址。 |
-| `agents/example.yaml` | 一个代理配置的样例。 |
 
 ## 6. 类和它们的关系
 
@@ -532,13 +538,15 @@ user: 问题 A
 
 ### 7.10 技能
 
-技能是带 frontmatter 的 Markdown 文件（`SKILL.md` 或普通 `.md`）。加载后：
+技能是带 frontmatter 的 Markdown 文件（`SKILL.md` 或普通 `.md`），放在
+`app/resources/skills/` 里，随版本发布。加载后：
 
 - 技能的名字和描述进入 system prompt 的技能清单，模型知道有哪些技能可用。
 - 模型可以用 `read` 工具自己打开技能文件。
 - 调用方也可以在 `say(..., skill="名字")` 里指定，把技能正文直接拼进这条消息。
 
 `disable-model-invocation: true` 的技能不会出现在清单里，只能由调用方指定。
+技能目录不是用户目录：用户不能加、不能改；要换内容就发新版。
 
 ### 7.11 上下文组装
 
@@ -577,7 +585,7 @@ user: 问题 A
 | `id` | 会话 id，查找会话时以它为准 |
 | `timestamp` | 创建时间，UTC |
 | `cwd` | 工具解析相对路径、界面显示、按目录列会话都用它 |
-| `agent` | 创建这个会话的 agent 名字 |
+| `agent` | 创建这个会话的智能体 id；重开时靠它找回配置 |
 
 之后一行一条 entry。公共字段是 `type`、`id`、`parent_id`、`timestamp`。
 
@@ -644,7 +652,7 @@ assistant   最终回答
 
 | 想改的事 | 打开 |
 | --- | --- |
-| 提示词、步数上限、温度、保留多少原文 | `agents/*.yaml` 和 `app/agent/config.py` |
+| 提示词、步数上限、温度、保留多少原文 | `app/resources/agents/*.yaml` 和 `app/agent/config.py` |
 | 循环什么时候停、什么时候问钩子 | `app/core/agent_loop.py` |
 | 什么时候压缩上下文 | `app/agent/session.py` 里的 `prepare_request`（阈值）和 `finish_turn`（溢出重试） |
 | 加一个模型能用的工具 | `app/core/tools/` 新文件 + `app/bootstrap.py` 注册 |

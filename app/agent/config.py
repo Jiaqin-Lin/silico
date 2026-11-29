@@ -9,7 +9,10 @@ from app.core.llm import ThinkingLevel
 class AgentConfig(BaseModel):
     model_config = ConfigDict(extra="forbid", frozen=True)
 
+    id: str = Field(min_length=1, pattern=r"^[a-z0-9][a-z0-9-]*$")
     name: str = Field(min_length=1)
+    description: str = ""
+    hidden: bool = False
     model: str | None = None
     system_prompt: str = Field(min_length=1)
     tools: list[str] = Field(default_factory=list)
@@ -34,7 +37,7 @@ class AgentConfig(BaseModel):
                 or ".." in path.parts
             ):
                 raise ValueError(
-                    f"skill path must be relative to SKILLS_DIR: {value!r}"
+                    f"skill path must be relative to the skills directory: {value!r}"
                 )
         return values
 

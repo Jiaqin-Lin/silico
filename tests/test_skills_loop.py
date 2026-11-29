@@ -29,6 +29,7 @@ async def build(
     replies: list[AssistantMessage],
     tools=(read_tool,),
     skills_root: Path | None = None,
+    config=None,
 ):  # type: ignore[no-untyped-def]
     store = file_store(tmp_path / "sessions")
     record = await store.create(agent="test", cwd=str(tmp_path))
@@ -39,6 +40,7 @@ async def build(
         llm,
         tools=ToolRegistry(list(tools)),
         skills_root=skills_root,
+        config=config,
     )
     return loop, llm, store, record
 
@@ -51,10 +53,13 @@ def test_a_visible_skill_adds_read_and_the_catalog(tmp_path: Path) -> None:
             description="Extract text from PDFs.",
         )
         loop, llm, _, _ = await build(
-            tmp_path, [assistant(TextContent(text="ok"))], skills_root=tmp_path
+            tmp_path,
+            [assistant(TextContent(text="ok"))],
+            skills_root=tmp_path,
+            config=make_config(tools=(), skills=["pdf-tools"]),
         )
 
-        await loop.say("hi", config=make_config(tools=(), skills=["pdf-tools"]))
+        await loop.say("hi")
 
         request = llm.requests[0]
         system = request["messages"][0]
@@ -77,12 +82,13 @@ def test_config_skill_paths_resolve_against_the_skills_root(
             body="# Code review\n\nFind blockers.",
         )
         loop, llm, _, _ = await build(
-            tmp_path, [assistant(TextContent(text="ok"))], skills_root=tmp_path
+            tmp_path,
+            [assistant(TextContent(text="ok"))],
+            skills_root=tmp_path,
+            config=make_config(tools=(), skills=["coding/code-review"]),
         )
 
-        await loop.say(
-            "review this", config=make_config(tools=(), skills=["coding/code-review"])
-        )
+        await loop.say("review this")
 
         system = llm.requests[0]["messages"][0]
         assert isinstance(system, SystemMessage)
@@ -113,11 +119,10 @@ def test_the_model_can_load_a_skill_with_read(tmp_path: Path) -> None:
                 assistant(TextContent(text="done")),
             ],
             skills_root=tmp_path,
+            config=make_config(tools=(), skills=["pdf-tools"]),
         )
 
-        result = await loop.say(
-            "extract the pdf", config=make_config(tools=(), skills=["pdf-tools"])
-        )
+        result = await loop.say("extract the pdf")
 
         assert result.stop_reason == "completed"
         second_request = llm.requests[1]["messages"]
@@ -142,14 +147,13 @@ def test_a_disabled_skill_is_hidden_but_can_be_invoked(tmp_path: Path) -> None:
             body="# Hidden\n\nPrivate instructions.",
         )
         loop, llm, store, record = await build(
-            tmp_path, [assistant(TextContent(text="ok"))], skills_root=tmp_path
+            tmp_path,
+            [assistant(TextContent(text="ok"))],
+            skills_root=tmp_path,
+            config=make_config(tools=(), skills=["hidden"]),
         )
 
-        await loop.say(
-            "do the thing",
-            config=make_config(tools=(), skills=["hidden"]),
-            skill="hidden",
-        )
+        await loop.say("do the thing", skill="hidden")
 
         system = llm.requests[0]["messages"][0]
         assert isinstance(system, SystemMessage)
@@ -173,15 +177,14 @@ def test_an_unknown_explicit_skill_is_refused(tmp_path: Path) -> None:
     async def scenario() -> None:
         write_skill(tmp_path / "known", name="known", description="Known.")
         loop, llm, _, _ = await build(
-            tmp_path, [assistant(TextContent(text="never"))], skills_root=tmp_path
+            tmp_path,
+            [assistant(TextContent(text="never"))],
+            skills_root=tmp_path,
+            config=make_config(tools=(), skills=["known"]),
         )
 
         with pytest.raises(UnknownSkill, match="unknown skill 'missing'"):
-            await loop.say(
-                "hi",
-                config=make_config(tools=(), skills=["known"]),
-                skill="missing",
-            )
+            await loop.say("hi", skill="missing")
 
         assert llm.requests == []
 
@@ -197,12 +200,13 @@ def test_conversation_passes_an_explicit_skill_through(tmp_path: Path) -> None:
             body="# Known\n\nInstructions.",
         )
         loop, llm, _, _ = await build(
-            tmp_path, [assistant(TextContent(text="ok"))], skills_root=tmp_path
+            tmp_path,
+            [assistant(TextContent(text="ok"))],
+            skills_root=tmp_path,
+            config=make_config(tools=(), skills=["known"]),
         )
 
-        await loop.say(
-            "go", config=make_config(tools=(), skills=["known"]), skill="known"
-        )
+        await loop.say("go", skill="known")
 
         user = llm.requests[0]["messages"][1]
         assert isinstance(user, UserMessage)
@@ -214,17 +218,21 @@ def test_conversation_passes_an_explicit_skill_through(tmp_path: Path) -> None:
 
 @pytest.mark.parametrize("path", ["/tmp/skill", "../skill", "~/skill", "@skill"])
 def test_config_skill_paths_must_be_relative(path: str) -> None:
-    with pytest.raises(ValidationError, match="relative to SKILLS_DIR"):
+    with pytest.raises(ValidationError, match="relative to the skills directory"):
         make_config(tools=(), skills=[path])
 
 
 def test_skills_without_a_root_are_refused(tmp_path: Path) -> None:
     async def scenario() -> None:
         write_skill(tmp_path / "known", name="known", description="Known.")
-        loop, llm, _, _ = await build(tmp_path, [assistant(TextContent(text="never"))])
+        loop, llm, _, _ = await build(
+            tmp_path,
+            [assistant(TextContent(text="never"))],
+            config=make_config(tools=(), skills=["known"]),
+        )
 
-        with pytest.raises(ValueError, match="SKILLS_DIR"):
-            await loop.say("hi", config=make_config(tools=(), skills=["known"]))
+        with pytest.raises(ValueError, match="skills dir"):
+            await loop.say("hi")
 
         assert llm.requests == []
 
@@ -233,9 +241,13 @@ def test_skills_without_a_root_are_refused(tmp_path: Path) -> None:
 
 def test_a_config_without_skills_keeps_the_plain_prompt(tmp_path: Path) -> None:
     async def scenario() -> None:
-        loop, llm, _, _ = await build(tmp_path, [assistant(TextContent(text="ok"))])
+        loop, llm, _, _ = await build(
+            tmp_path,
+            [assistant(TextContent(text="ok"))],
+            config=make_config(tools=()),
+        )
 
-        await loop.say("hi", config=make_config(tools=()))
+        await loop.say("hi")
 
         system = llm.requests[0]["messages"][0]
         assert isinstance(system, SystemMessage)

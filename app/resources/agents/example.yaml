@@ -1,16 +1,14 @@
 # One agent, as `app.agent.config.load_agent_config` reads it.
 #
-#   from app.agent import load_agent_config
-#   from app.bootstrap import build_runtime
-#
-#   runtime = await build_runtime()
-#   session = await runtime.registry.create(agent="example", cwd=os.getcwd())
-#   config = load_agent_config("agents/example.yaml")
-#   result = await session.say("...", config=config)
+# This file ships with the app; users cannot add or edit agents. The runtime
+# loads every YAML in this directory at startup, so a new session picks its
+# agent by `id`, not by path.
 #
 # Every key here is a field of `AgentConfig`; an unknown key is an error, not
 # something to ignore.
+id: example  # permanent: old sessions point at it, so never rename or reuse it
 name: example
+description: A small assistant that reads files and runs shell commands.
 system_prompt: |
   You answer in one short sentence.
   Use a tool when the answer depends on something you cannot see.

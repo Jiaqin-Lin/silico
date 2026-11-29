@@ -20,10 +20,20 @@ from tests.fakes import (
 )
 
 
-async def build(tmp_path: Path, llm: FakeLLM):  # type: ignore[no-untyped-def]
+async def build(tmp_path: Path, llm: FakeLLM, *, config=None):  # type: ignore[no-untyped-def]
     store = file_store(tmp_path / "sessions")
     record = await store.create(agent="test", cwd=str(tmp_path))
-    return session_for(store, record, llm, tools=make_registry([])), store, record
+    return (
+        session_for(
+            store,
+            record,
+            llm,
+            tools=make_registry([]),
+            config=config,
+        ),
+        store,
+        record,
+    )
 
 
 def test_a_steer_message_is_delivered_after_the_current_turn(
@@ -40,10 +50,11 @@ def test_a_steer_message_is_delivered_after_the_current_turn(
             started,
             release,
         )
-        conversation, store, record = await build(tmp_path, llm)
-        config = make_config(tools=())
+        conversation, store, record = await build(
+            tmp_path, llm, config=make_config(tools=())
+        )
 
-        run = asyncio.create_task(conversation.say("go", config=config))
+        run = asyncio.create_task(conversation.say("go"))
         await started.wait()
         await conversation.steer("change of plan")
         release.set()
@@ -86,10 +97,9 @@ def test_only_one_queued_steer_message_enters_per_turn(tmp_path: Path) -> None:
             started,
             release,
         )
-        conversation, _, _ = await build(tmp_path, llm)
-        config = make_config(tools=())
+        conversation, _, _ = await build(tmp_path, llm, config=make_config(tools=()))
 
-        run = asyncio.create_task(conversation.say("go", config=config))
+        run = asyncio.create_task(conversation.say("go"))
         await started.wait()
         first = await conversation.steer("first hint")
         second = await conversation.steer("second hint")
@@ -122,10 +132,11 @@ def test_a_follow_up_waits_until_the_agent_would_stop(tmp_path: Path) -> None:
             started,
             release,
         )
-        conversation, store, record = await build(tmp_path, llm)
-        config = make_config(tools=("echo",))
+        conversation, store, record = await build(
+            tmp_path, llm, config=make_config(tools=("echo",))
+        )
 
-        run = asyncio.create_task(conversation.say("go", config=config))
+        run = asyncio.create_task(conversation.say("go"))
         await started.wait()
         await conversation.follow_up("and then say goodbye")
         release.set()
@@ -176,10 +187,9 @@ def test_a_cancelled_run_gives_its_queue_back(tmp_path: Path) -> None:
         started = asyncio.Event()
         release = asyncio.Event()
         llm = GatedLLM([assistant(TextContent(text="next time"))], started, release)
-        conversation, _, _ = await build(tmp_path, llm)
-        config = make_config(tools=())
+        conversation, _, _ = await build(tmp_path, llm, config=make_config(tools=()))
 
-        run = asyncio.create_task(conversation.say("go", config=config))
+        run = asyncio.create_task(conversation.say("go"))
         await started.wait()
         cancelled_input = await conversation.steer("queued but never delivered")
         run.cancel()
@@ -195,7 +205,7 @@ def test_a_cancelled_run_gives_its_queue_back(tmp_path: Path) -> None:
 
         # The reply the cancelled request never received is still there for the
         # next run; the two questions are read as one message.
-        result = await conversation.say("again", config=config)
+        result = await conversation.say("again")
 
         assert result.output == "next time"
         assert [
@@ -221,9 +231,10 @@ def test_a_follow_up_that_was_answered_reports_done(tmp_path: Path) -> None:
                 started,
                 release,
             ),
+            config=make_config(tools=()),
         )
 
-        run = asyncio.create_task(conversation.say("go", config=make_config(tools=())))
+        run = asyncio.create_task(conversation.say("go"))
         await started.wait()
         input_id = await conversation.follow_up("and then?")
         release.set()
@@ -257,10 +268,10 @@ def test_a_follow_up_the_step_limit_cut_off_says_so(tmp_path: Path) -> None:
                 started,
                 release,
             ),
+            config=make_config(max_steps=2),
         )
-        config = make_config(max_steps=2)
 
-        run = asyncio.create_task(conversation.say("go", config=config))
+        run = asyncio.create_task(conversation.say("go"))
         await started.wait()
         input_id = await conversation.follow_up("one more thing")
         release.set()
@@ -291,9 +302,10 @@ def test_an_input_is_readable_by_the_id_it_was_queued_with(
                 started,
                 release,
             ),
+            config=make_config(tools=()),
         )
 
-        run = asyncio.create_task(conversation.say("go", config=make_config(tools=())))
+        run = asyncio.create_task(conversation.say("go"))
         await started.wait()
         steer_id = await conversation.steer("this way")
         waiting = await conversation.input_state(steer_id)

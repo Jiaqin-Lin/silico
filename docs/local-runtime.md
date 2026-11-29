@@ -6,10 +6,10 @@
 
 ## 1. 目标
 
-产品形态：以本地 Agent Runtime 为核心的科研桌面助手。云端只负责模型、账号、技能分发、
-数据同步和协作。
+产品形态：以本地 Agent Runtime 为核心的科研桌面助手。云端只负责模型和账号；
+智能体和技能随客户端版本发布。
 
-本地这一层不连数据库。存储从 PostgreSQL 换成会话文件，删掉 run 表、事件表、租约表、
+本地这一层不连数据库。存储从 PostgreSQL 换成会话文件,删掉 run 表、事件表、租约表、
 队列表和它们的代码。改完以后，启动这个程序不需要任何外部服务。
 
 不做已有数据库的迁移：旧库直接删掉，会话从文件重新开始。
@@ -20,9 +20,9 @@
   有意的差异。讨论"应该怎么做"之前先看 pi 的 `session-manager.ts`。
 - **本地单进程。** 桌面端只跑一个进程，多窗口共用它；同一个会话在同一时刻只允许一场 run。
   跨进程由文件锁挡住，不做分布式协调。
-- **一场 run 就是一次 `say()`。** `say(text, config=...)` 发一条用户消息并跑完整个模型循环；
-  `tree()` 结尾也走它。本文件说"下一次 run"时，等同"下一次 `say()`"；打开、列会话、
-  `compact()` 都不算 run。
+- **一场 run 就是一次 `say()`。** `say(text)` 发一条用户消息并跑完整个模型循环；
+  会话创建时已经选好智能体，之后不再由调用方传配置。`tree()` 结尾也走它。本文件说
+  “下一次 run”时，等同“下一次 `say()`”；打开、列会话、`compact()` 都不算 run。
 - **只追加。** 文件里的历史不改写。删除、替换、改名都表示成新的 entry
   （`context_edit`、`compaction`、`session_info`），这样同步和崩溃恢复都只需要按行处理。
 - **事件不落盘。** 运行过程只发进程内的 `AgentEvent`，界面订阅它；没有第二套持久事件。
@@ -81,7 +81,7 @@ pi 里 `/fork` 是新建一个会话文件，`/tree` 是在同一个文件里换
 `AgentSession` 是"一个会话一个对象"，所以方法里不带 `session_id`：
 
 ```text
-AgentSession.tree(*, from_entry_id, text, config, skill=None,
+AgentSession.tree(*, from_entry_id, text, skill=None,
                   summarize=False, summary_instructions=None) -> TreeResult
 ```
 
@@ -105,7 +105,7 @@ AgentSession.tree(*, from_entry_id, text, config, skill=None,
 | `id` | 会话 id，查找会话时以它为准 |
 | `timestamp` | 创建时间，UTC |
 | `cwd` | 工具解析相对路径、界面显示、按目录列会话都要用。目录名不能反解，所以单独存 |
-| `agent` | 创建这个会话的 agent 名字；列表和界面用它选默认配置。`say` 仍然由调用方给 config |
+| `agent` | 创建这个会话的智能体 id；重开时靠它找回这一版的配置 |
 
 pi 的 header 多一个 `parentSession`，用于 `/fork` 生成新会话文件时记录来源。我们不在 fork 时
 建新文件，不需要这个字段。
@@ -379,10 +379,10 @@ psycopg 依赖
 
 ```text
 id: str                                        # create 时生成，写进 header
-say(text, *, config, skill=None) -> RunResult
-tree(*, from_entry_id, text, config, skill=None, summarize=False,
+say(text, *, skill=None) -> RunResult
+tree(*, from_entry_id, text, skill=None, summarize=False,
      summary_instructions=None) -> TreeResult
-compact(*, config, instructions=None) -> CompactionResult
+compact(*, instructions=None) -> CompactionResult
 steer(text) -> str
 follow_up(text) -> str
 input_state(input_id) -> QueuedInput
@@ -506,7 +506,7 @@ close() -> None
       `tests/test_queue.py`、`tests/test_session_queue.py` 按内存队列改写。
 - [x] `.env.example` 去掉 `DATABASE_URL`，加 `SESSIONS_DIR`。
 - [x] `README.md`：配置表、启动步骤（`registry.create` 建会话、`session.say` 对话）、
-      `input_state` 的语义、去掉数据库和迁移说明；`agents/example.yaml` 的用法注释同步。
+      `input_state` 的语义、去掉数据库和迁移说明；`app/resources/agents/example.yaml` 的用法注释同步。
 - [x] Docker：`SESSIONS_DIR` 指到挂载点，或删掉 Docker 跑法；两种都要在 README 写清。
 - [x] 重写 `docs/architecture.md` 的存储、租约、队列、事件章节。
 - [x] `docs/architecture.md`、`README.md` 里的"fork"改成"tree"。

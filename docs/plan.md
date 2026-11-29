@@ -89,6 +89,7 @@ app/
     context.py              # transform_context 的默认实现
     audit.py                # AgentEvent -> RunEvent 的翻译
     config.py               # AgentConfig（YAML 加载）
+    catalog.py              # 内置智能体清单：id -> 配置
     skills.py               # 现有 skills.py 平移
     compaction/
       prepare.py            # 找切点
@@ -141,7 +142,7 @@ bootstrap.py ->  全部
 | `app/agent/loop.py::AgentLoop` | `core/agent.py::Agent` + `core/agent_loop.py::run_agent_loop` | pi 的 `Agent` + `runAgentLoop` |
 | `app/agent/conversation.py::Conversation` | `agent/session.py::AgentSession` | pi 的 `AgentSession` |
 | `app/agent/interjections.py::Interjections` | `agent/queue.py::InputQueue` | `steer()` / `follow_up()` / `take_steering()` / `take_follow_up()` |
-| `app/agent/profile.py::AgentProfile` | `agent/config.py::AgentConfig` | `load_agent_config(path)` |
+| `app/agent/profile.py::AgentProfile` | `agent/config.py::AgentConfig` + `agent/catalog.py::AgentCatalog` | `load_agent_config(path)` 读单个，清单按 id 查 |
 | `loop.py::_context()` | `agent/context.py::transform_context()` | 变成可替换的钩子 |
 | `loop.py::_ask()` | 走 `StreamFn` | 与 `llm/litellm.py` 解耦 |
 | `loop.py::_run_tool_calls()` | `core/tool_execution.py::execute_tool_calls()` | |

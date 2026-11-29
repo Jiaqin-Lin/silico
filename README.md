@@ -21,13 +21,15 @@
 | 失败重试 | 模型输出被截断或上下文超长时，压缩后只重试一次 |
 | 分支摘要 | 切回旧位置时，可以选择把离开的那段对话摘要成一段 |
 | 崩溃修复 | 下一次 `say()` 开始时补上缺失的工具结果，避免模型重做已经跑过的工具 |
-| 技能 | 从目录加载 Markdown 技能说明，注入提示词；模型也可以自己读取技能文件 |
+| 内置智能体 | 每个 YAML 是一个智能体，随版本发布；会话记住自己的智能体，重开时自动找回 |
+| 内置技能 | Markdown 技能说明随版本发布，注入提示词；模型也可以自己读取技能文件 |
 
 ## 不做什么
 
 - 不提供命令行界面、HTTP 服务或终端界面。目前它是一组可导入的库。
 - 不做并行工具调用。工具一次只跑一个。
 - 不接 MCP、插件、扩展。
+- 不支持用户自己添加或修改智能体、技能：这两样是发布内容，改它们等于发新版。
 - 不做 YAML 工作流、流程图、节点编排。
 - 不保存运行事件。`AgentEvent` 只在进程内分发给界面，没有第二套持久事件。
 - 不跨进程协调。同一个会话文件被第二个进程打开时会直接失败。
@@ -65,18 +67,15 @@
    import asyncio
    import os
 
-   from app.agent import load_agent_config
    from app.bootstrap import build_runtime
 
 
    async def main() -> None:
        runtime = await build_runtime()
        try:
-           session = await runtime.registry.create(agent="example", cwd=os.getcwd())
-           result = await session.say(
-               "用一句话说明这个仓库是做什么的",
-               config=load_agent_config("agents/example.yaml"),
-           )
+           # 用户从 runtime.agents.list() 里选一个 id，再选一个工作目录。
+           session = await runtime.registry.create(agent_id="example", cwd=os.getcwd())
+           result = await session.say("用一句话说明这个仓库是做什么的")
            print(result.output)
            print(f"用了 {result.steps} 步，停止原因：{result.stop_reason}")
            print(f"会话 id：{session.id}")
@@ -99,12 +98,13 @@
    ```python
    runtime = await build_runtime()
    session = await runtime.registry.open(cwd=os.getcwd(), session_id="上一次打印的 id")
-   await session.say("继续", config=load_agent_config("agents/example.yaml"))
+   await session.say("继续")
    ```
 
-`registry.create(agent, cwd)` 只生成 id 和 header，第一条消息写进去时才建文件。
-`registry.open(cwd, session_id)` 只在 `cwd` 对应的目录里找，不会跨工作区搜索；
-找不到抛 `UnknownSession`。
+`registry.create(agent_id, cwd)` 只接受清单里存在的 id，只生成 id 和 header，
+第一条消息写进去时才建文件。`registry.open(cwd, session_id)` 只在 `cwd` 对应的
+目录里找，不会跨工作区搜索；找不到抛 `UnknownSession`。打开时会按会话文件里的
+agent id 找回配置，不需要调用方再传一次。
 
 ## 配置
 
@@ -114,7 +114,6 @@
 | --- | --- | --- |
 | `MODEL` | 是 | 默认模型名，交给 litellm；代理配置里也可以单独指定 |
 | `PROVIDERS_FILE` | 否 | provider 表的位置，默认 `providers.yaml` |
-| `SKILLS_DIR` | 否 | 技能目录；代理配置里声明了技能时必须设置 |
 | `SESSIONS_DIR` | 否 | 会话目录，默认 `~/.reuben-agent/sessions` |
 | `DEEPSEEK_API_KEY` 等 | 视服务而定 | `providers.yaml` 里 `api_key_env` 点名的变量，一个 provider 一个 |
 
@@ -138,23 +137,34 @@ providers:
   provider 的 key。这种情况会在启动时（默认模型）或第一次请求时（YAML 指定的模型）
   抛 `ConfigError`，不会静默发出签名错误的请求。
 
-每个代理自己的配置写在 YAML 里（见 `agents/example.yaml`），由
-`app/agent/config.py::load_agent_config` 读取，字段包括 `name`、`system_prompt`、
-`tools`、`skills`、`max_steps`、`model`、`temperature`、`max_tokens`、
-`context_window`、`reserve_tokens`、`keep_recent_tokens`、`thinking_level`。
-写错的键会直接报错，不会被忽略。
+每个智能体的配置写在 `app/resources/agents/*.yaml` 里（见
+`app/resources/agents/example.yaml`），随版本发布。`id` 是永久身份，会话文件记的就是
+它；`name` 和 `description` 只给选择界面用，`hidden` 表示从选择列表里下架但旧会话
+仍能找回。其余字段包括 `system_prompt`、`tools`、`skills`、`max_steps`、`model`、
+`temperature`、`max_tokens`、`context_window`、`reserve_tokens`、`keep_recent_tokens`、
+`thinking_level`。写错的键会直接报错，不会被忽略。
+
+改智能体或技能内容等于发新版：启动时从包内读取，不访问网络，也不给用户覆盖目录的入口。
+旧会话按文件里的 `id` 找回智能体；如果某个 id 在这一版里没有了，历史仍可读，但继续
+发消息会报 `UnknownAgent`。
 
 ## 常用操作
 
 下面的片段假设 `runtime` 已经建好，`session` 是 `registry.create` 或 `registry.open`
-返回的对象，`config` 来自 `load_agent_config(...)`。
+返回的对象。智能体在创建会话时选定，之后 `say()` / `tree()` / `compact()` 都不再收配置。
+
+**列出可选智能体**：
+
+```python
+for agent in runtime.agents.list():
+    print(agent.id, agent.name, agent.description)
+```
 
 **继续同一场会话**：对同一个 `session` 再调一次 `say()`。程序会从当前分支的末尾接着聊。
 
 **切回旧位置并开新分支**：
 
 ```python
-config = load_agent_config("agents/example.yaml")
 entries = await runtime.store.path(session.id)
 answers = [
     entry
@@ -165,7 +175,6 @@ answers = [
 switched = await session.tree(
     from_entry_id=answers[-2].id,  # 只能从说完话的 assistant 消息切
     text="换个角度再解释一次",
-    config=config,
     summarize=True,  # 把离开的那段对话摘要后带回来；默认不摘要
 )
 print(switched.run.output)
@@ -185,7 +194,7 @@ print(switched.summary_entry_id, switched.summary_error)
 **手动压缩**（不等上下文超限）：
 
 ```python
-result = await session.compact(config=config)
+result = await session.compact()
 print(result.tokens_before, "->", result.tokens_after)
 ```
 
@@ -212,7 +221,7 @@ print(state.status, state.reason)  # done None / unanswered max_steps
 ```python
 unsubscribe = session.subscribe(lambda event: print(event.type))
 try:
-    await session.say("继续", config=config)
+    await session.say("继续")
 finally:
     unsubscribe()
 ```
@@ -231,10 +240,10 @@ app/
   core/           内核：消息、循环、工具、事件、时间与 id；不碰会话文件和模型 SDK
   llm/            模型访问：litellm 客户端、消息转换、token 估算、错误分类
   store/          存储：会话文件、条目、投影
-  agent/          组合层：会话、注册表、压缩、分支摘要、技能、转录
+  agent/          组合层：会话、注册表、智能体清单、压缩、分支摘要、技能、转录
+  resources/      随版本发布的智能体（agents/）和技能（skills/）
   settings.py     环境变量
   bootstrap.py    唯一的组装点
-agents/           代理配置示例（YAML）
 docs/             设计文档和入门讲解
 tests/            测试
 ```
@@ -254,8 +263,8 @@ docker run --rm -it \
 ```
 
 `SESSIONS_DIR=/sessions` 已经写在镜像的 `ENV` 里；换成别的挂载点时用
-`-e SESSIONS_DIR=/你的路径` 覆盖。镜像入口会先把 `SKILLS_REPO` 指的技能仓库
-拉到 `SKILLS_DIR`，再执行你给的命令。
+`-e SESSIONS_DIR=/你的路径` 覆盖。智能体和技能已经打进镜像，启动时不访问网络，
+也没有需要同步的技能仓库。
 
 ## 文档
 

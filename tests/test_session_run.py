@@ -50,10 +50,11 @@ def test_plain_answer_completes_and_writes_the_transcript(tmp_path: Path) -> Non
                 )
             ],
             tools=make_registry([]),
+            config=make_config(tools=(), max_steps=3),
         )
         session.subscribe(events.append)
 
-        result = await session.say("hi", config=make_config(tools=(), max_steps=3))
+        result = await session.say("hi")
 
         assert result.stop_reason == "completed"
         assert result.steps == 1
@@ -113,10 +114,16 @@ def test_streaming_answer_emits_deltas_between_start_and_end(tmp_path: Path) -> 
         )
         store = file_store(tmp_path / "sessions")
         record = await store.create(agent="test", cwd=str(tmp_path))
-        session = session_for(store, record, llm, tools=make_registry([]))
+        session = session_for(
+            store,
+            record,
+            llm,
+            tools=make_registry([]),
+            config=make_config(tools=()),
+        )
         session.subscribe(events.append)
 
-        result = await session.say("hi", config=make_config(tools=()))
+        result = await session.say("hi")
 
         assert result.output == "hi"
         types = [type(event).__name__ for event in events]
@@ -155,10 +162,16 @@ def test_tool_call_runs_and_feeds_result_back(tmp_path: Path) -> None:
                 assistant(TextContent(text="done")),
             ]
         )
-        session = session_for(store, record, llm, tools=make_registry(recorder))
+        session = session_for(
+            store,
+            record,
+            llm,
+            tools=make_registry(recorder),
+            config=make_config(),
+        )
         session.subscribe(events.append)
 
-        result = await session.say("use the tool", config=make_config())
+        result = await session.say("use the tool")
 
         assert result.stop_reason == "completed"
         assert result.steps == 2
@@ -211,9 +224,10 @@ def test_registered_but_unselected_tool_is_rejected(tmp_path: Path) -> None:
                 assistant(TextContent(text="ok")),
             ],
             tools=make_registry(recorder),
+            config=make_config(tools=("echo",)),
         )
 
-        result = await session.say("try other", config=make_config(tools=("echo",)))
+        result = await session.say("try other")
 
         assert result.stop_reason == "completed"
         assert recorder == []
@@ -237,10 +251,13 @@ def test_max_steps_stops_the_loop(tmp_path: Path) -> None:
             stop_reason="tool_use",
         )
         session, _, _ = await new_session(
-            tmp_path, [reply, second], tools=make_registry(recorder)
+            tmp_path,
+            [reply, second],
+            tools=make_registry(recorder),
+            config=make_config(max_steps=2),
         )
 
-        result = await session.say("loop", config=make_config(max_steps=2))
+        result = await session.say("loop")
 
         assert result.stop_reason == "max_steps"
         assert result.steps == 2
@@ -262,9 +279,10 @@ def test_an_answer_at_the_step_limit_completes(tmp_path: Path) -> None:
                 assistant(TextContent(text="done")),
             ],
             tools=make_registry(recorder),
+            config=make_config(max_steps=2),
         )
 
-        result = await session.say("go", config=make_config(max_steps=2))
+        result = await session.say("go")
 
         # The limit bounds tool rounds, not answers: an answer that lands on
         # the last allowed step still counts as finished.
@@ -281,9 +299,10 @@ def test_model_error_fails_the_run(tmp_path: Path) -> None:
             tmp_path,
             [assistant(stop_reason="error", error_message="provider exploded")],
             tools=make_registry([]),
+            config=make_config(),
         )
 
-        result = await session.say("hi", config=make_config())
+        result = await session.say("hi")
 
         assert result.stop_reason == "error"
         assert result.error_message == "provider exploded"
@@ -312,9 +331,10 @@ def test_truncated_reply_does_not_execute_tool_calls(tmp_path: Path) -> None:
                 assistant(TextContent(text="retried")),
             ],
             tools=make_registry(recorder),
+            config=make_config(),
         )
 
-        result = await session.say("truncate", config=make_config())
+        result = await session.say("truncate")
 
         assert result.stop_reason == "completed"
         assert recorder == []
@@ -344,9 +364,10 @@ def test_bad_tool_arguments_are_reported_without_running(tmp_path: Path) -> None
                 assistant(TextContent(text="ok")),
             ],
             tools=make_registry(recorder),
+            config=make_config(),
         )
 
-        result = await session.say("bad args", config=make_config())
+        result = await session.say("bad args")
 
         assert result.stop_reason == "completed"
         assert recorder == []
@@ -372,9 +393,15 @@ def test_cancellation_stores_an_aborted_answer(tmp_path: Path) -> None:
 
         store = file_store(tmp_path / "sessions")
         record = await store.create(agent="test", cwd=str(tmp_path))
-        session = session_for(store, record, SlowLLM(), tools=make_registry([]))
+        session = session_for(
+            store,
+            record,
+            SlowLLM(),
+            tools=make_registry([]),
+            config=make_config(tools=()),
+        )
 
-        task = asyncio.create_task(session.say("slow", config=make_config(tools=())))
+        task = asyncio.create_task(session.say("slow"))
         await asyncio.wait_for(started.wait(), timeout=1)
         task.cancel()
 
@@ -410,11 +437,15 @@ def test_cancellation_keeps_the_part_of_the_answer_that_arrived(tmp_path: Path) 
 
         store = file_store(tmp_path / "sessions")
         record = await store.create(agent="test", cwd=str(tmp_path))
-        session = session_for(store, record, HalfThenStuck(), tools=make_registry([]))
-
-        task = asyncio.create_task(
-            session.say("what time is it", config=make_config(tools=()))
+        session = session_for(
+            store,
+            record,
+            HalfThenStuck(),
+            tools=make_registry([]),
+            config=make_config(tools=()),
         )
+
+        task = asyncio.create_task(session.say("what time is it"))
         await asyncio.wait_for(started.wait(), timeout=1)
         task.cancel()
         with pytest.raises(asyncio.CancelledError):
@@ -447,20 +478,26 @@ def test_the_turn_after_a_cancellation_merges_the_questions(
         store = file_store(tmp_path / "sessions")
         record = await store.create(agent="test", cwd=str(tmp_path))
         interrupted = session_for(
-            store, record, HalfThenStuck(), tools=make_registry([])
+            store,
+            record,
+            HalfThenStuck(),
+            tools=make_registry([]),
+            config=make_config(tools=()),
         )
-        task = asyncio.create_task(
-            interrupted.say("first", config=make_config(tools=()))
-        )
+        task = asyncio.create_task(interrupted.say("first"))
         await asyncio.wait_for(started.wait(), timeout=1)
         task.cancel()
         with pytest.raises(asyncio.CancelledError):
             await task
 
         llm = FakeLLM([assistant(TextContent(text="second answer"))])
-        await session_for(store, record, llm, tools=make_registry([])).say(
-            "second", config=make_config(tools=())
-        )
+        await session_for(
+            store,
+            record,
+            llm,
+            tools=make_registry([]),
+            config=make_config(tools=()),
+        ).say("second")
 
         # The second question follows the aborted answer, not the first
         # question. The model reads the two questions as one message.
@@ -502,9 +539,10 @@ def test_failed_run_keeps_the_provider_detail(tmp_path: Path) -> None:
                 )
             ],
             tools=make_registry([]),
+            config=make_config(),
         )
 
-        result = await session.say("hi", config=make_config())
+        result = await session.say("hi")
 
         assert result.error_message == "RateLimitError: slow down"
         stored = [entry.message for entry in await store.path(session.id)]
@@ -536,9 +574,13 @@ def test_a_round_cut_off_before_its_tools_does_not_hide_later_turns(
         await store.append(record.id, entries(assistant(TextContent(text="ok"))))
 
         llm = FakeLLM([assistant(TextContent(text="third answer"))])
-        await session_for(store, record, llm, tools=make_registry([])).say(
-            "third", config=make_config()
-        )
+        await session_for(
+            store,
+            record,
+            llm,
+            tools=make_registry([]),
+            config=make_config(),
+        ).say("third")
 
         # The unanswered round is dropped whole; the questions around it are
         # still read, merged into one because they are now adjacent.
@@ -582,9 +624,13 @@ def test_a_partly_answered_tool_round_is_dropped_whole(tmp_path: Path) -> None:
         await store.append(record.id, entries(assistant(TextContent(text="after"))))
 
         llm = FakeLLM([assistant(TextContent(text="third"))])
-        await session_for(store, record, llm, tools=make_registry([])).say(
-            "third", config=make_config()
-        )
+        await session_for(
+            store,
+            record,
+            llm,
+            tools=make_registry([]),
+            config=make_config(),
+        ).say("third")
 
         # The whole round goes -- including the result that landed -- so the
         # model never sees half a tool call. The two questions become adjacent
@@ -623,10 +669,11 @@ def test_a_store_failure_ends_the_run_and_still_raises(tmp_path: Path) -> None:
             record,
             FakeLLM([assistant(TextContent(text="hello"))]),
             tools=make_registry([]),
+            config=make_config(tools=()),
         )
 
         with pytest.raises(RuntimeError, match="disk on fire"):
-            await session.say("hi", config=make_config(tools=()))
+            await session.say("hi")
 
         # The question is on disk; the answer that could not be written is not.
         await store.close()
@@ -643,20 +690,22 @@ def test_a_store_failure_ends_the_run_and_still_raises(tmp_path: Path) -> None:
 
 def test_a_later_run_writes_a_model_change(tmp_path: Path) -> None:
     async def scenario() -> None:
-        session, _, store = await new_session(
-            tmp_path,
-            [assistant(TextContent(text="one")), assistant(TextContent(text="two"))],
-            tools=make_registry([]),
+        store = file_store(tmp_path / "sessions")
+        record = await store.create(agent="test", cwd=str(tmp_path))
+        llm = FakeLLM(
+            [assistant(TextContent(text="one")), assistant(TextContent(text="two"))]
         )
 
         first = make_config(tools=(), model="first-model")
         second = make_config(tools=(), model="second-model")
-        await session.say("hi", config=first)
-        await session.say("again", config=second)
+        await session_for(store, record, llm, config=first).say("hi")
+        # A new build ships a new config for the same id; the session picks it
+        # up on its next run without changing which agent it belongs to.
+        await session_for(store, record, llm, config=second).say("again")
 
         changes = [
             entry
-            for entry in await store.path(session.id)
+            for entry in await store.path(record.id)
             if isinstance(entry, ModelChangeEntry)
         ]
         assert [entry.model for entry in changes] == ["first-model", "second-model"]
@@ -683,11 +732,15 @@ def test_set_model_affects_the_running_run_at_its_next_request(
         )
         store = file_store(tmp_path / "sessions")
         record = await store.create(agent="test", cwd=str(tmp_path))
-        session = session_for(store, record, llm, tools=make_registry([]))
-
-        run = asyncio.create_task(
-            session.say("go", config=make_config(tools=("echo",)))
+        session = session_for(
+            store,
+            record,
+            llm,
+            tools=make_registry([]),
+            config=make_config(tools=("echo",)),
         )
+
+        run = asyncio.create_task(session.say("go"))
         await started.wait()
         await session.set_model("switched-model")
         release.set()
@@ -709,19 +762,24 @@ def test_say_twice_at_once_is_busy_until_the_first_finishes(tmp_path: Path) -> N
         )
         store = file_store(tmp_path / "sessions")
         record = await store.create(agent="test", cwd=str(tmp_path))
-        session = session_for(store, record, llm, tools=make_registry([]))
-        config = make_config(tools=())
+        session = session_for(
+            store,
+            record,
+            llm,
+            tools=make_registry([]),
+            config=make_config(tools=()),
+        )
 
-        first = asyncio.create_task(session.say("first", config=config))
+        first = asyncio.create_task(session.say("first"))
         await started.wait()
 
         with pytest.raises(SessionBusy, match="already running"):
-            await session.say("second", config=config)
+            await session.say("second")
 
         release.set()
         assert (await first).output == "one"
 
-        second = await session.say("second", config=config)
+        second = await session.say("second")
         assert second.output == "two"
 
     asyncio.run(scenario())
@@ -737,10 +795,11 @@ def test_a_run_over_a_file_whose_clock_moved_uses_the_later_stamp(
             [assistant(TextContent(text="hello"))],
             tools=make_registry([]),
             clock=clock,
+            config=make_config(tools=()),
         )
         clock.advance(60)
 
-        await session.say("hi", config=make_config(tools=()))
+        await session.say("hi")
 
         path = await store.path(session.id)
         assert path[-1].timestamp == clock.now()
