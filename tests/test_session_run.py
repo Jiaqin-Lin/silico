@@ -298,6 +298,40 @@ def test_max_steps_stops_the_loop() -> None:
     asyncio.run(scenario())
 
 
+def test_an_answer_at_the_step_limit_completes() -> None:
+    async def scenario() -> None:
+        recorder: list[dict[str, Any]] = []
+        llm = FakeLLM(
+            [
+                assistant(
+                    ToolCallContent(id="c1", name="echo", arguments={"text": "one"}),
+                    stop_reason="tool_use",
+                ),
+                assistant(TextContent(text="done")),
+            ]
+        )
+        loop = session_over(
+            InMemorySessionStore(),
+            stream_fn=llm,
+            tools=make_registry(recorder),
+            events=make_bus([]),
+        )
+
+        result = await loop.say(
+            session_id="s1",
+            text="go",
+            config=make_config(max_steps=2),
+        )
+
+        # The limit bounds tool rounds, not answers: an answer that lands on
+        # the last allowed step still counts as finished.
+        assert result.stop_reason == "completed"
+        assert result.steps == 2
+        assert result.output == "done"
+
+    asyncio.run(scenario())
+
+
 def test_model_error_fails_the_run() -> None:
     async def scenario() -> None:
         events: list[RunEvent] = []

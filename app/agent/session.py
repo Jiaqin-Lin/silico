@@ -396,11 +396,14 @@ class AgentSession:
             return True
 
         async def finish_turn(turn: TurnContext) -> TurnDecision | None:
-            if turn.message.stop_reason not in ("error", "aborted") and (
-                auditor.step >= config.max_steps
-            ):
-                state.max_steps = True
-                return TurnDecision("end")
+            # `max_steps` bounds tool rounds, not answers: a round is the only
+            # thing that keeps the loop going, and cutting the answer that would
+            # have ended the run drops a follow-up that was about to be read.
+            if turn.tool_results:
+                state.tool_rounds += 1
+                if state.tool_rounds >= config.max_steps:
+                    state.max_steps = True
+                    return TurnDecision("end")
 
             if not state.recovered and needs_recovery(turn.message, config.max_tokens):
                 state.recovered = True
@@ -722,6 +725,7 @@ class _RunState:
     messages: list[Message] = field(default_factory=list)
     last: AssistantMessage | None = None
     max_steps: bool = False
+    tool_rounds: int = 0
     recovered: bool = False
     final_error: str | None = None
 
