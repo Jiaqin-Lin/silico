@@ -367,6 +367,36 @@ def test_a_round_with_one_missing_result_is_dropped_whole() -> None:
     assert [item.role for item in kept] == ["user"]
 
 
+def test_a_result_without_its_call_is_dropped() -> None:
+    kept = complete_tool_rounds(
+        [
+            UserMessage(content="go"),
+            ToolResultMessage(tool_call_id="c1", tool_name="echo", content="a"),
+        ]
+    )
+
+    assert [item.role for item in kept] == ["user"]
+
+
+def test_a_repeated_result_keeps_the_first_one() -> None:
+    message = assistant(
+        ToolCallContent(id="c1", name="echo", arguments={"text": "a"}),
+        stop_reason="tool_use",
+    )
+    kept = complete_tool_rounds(
+        [
+            UserMessage(content="go"),
+            message,
+            ToolResultMessage(tool_call_id="c1", tool_name="echo", content="first"),
+            ToolResultMessage(tool_call_id="c1", tool_name="echo", content="second"),
+        ]
+    )
+
+    assert [item.content for item in kept if isinstance(item, ToolResultMessage)] == [
+        "first"
+    ]
+
+
 def test_a_complete_round_survives_repair() -> None:
     message = assistant(
         ToolCallContent(id="c1", name="echo", arguments={"text": "a"}),

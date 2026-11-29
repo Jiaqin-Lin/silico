@@ -216,7 +216,8 @@ entry 的 `type` 和消息的 `role` 是两套词：`compaction` / `branch_summa
 ### 写入
 
 8. 第一次写：`mkdir -p` 建目录，用 `open(..., "wx")` 建文件，一次写 header 和新 entry，
-   fsync。文件已存在就当作已有会话，不覆盖。
+   fsync。文件已存在就报 `SessionWriteError`，不覆盖已有内容（id 由 `IdSource` 生成，
+   正常不会撞名；撞上说明前提被破坏）。
 9. `append` 在文件锁里一次做完：记下当前 offset → 用当前叶子当 `parent_id` → 把整行
    写完 → fsync → 更新叶子。`parent_id` 永远由 store 在锁里填，调用方传什么都不算。
 10. 写失败：`ftruncate(offset)` + fsync，把这条 entry 从内存里移除、`leaf` 退回写之前
@@ -255,7 +256,8 @@ entry 的 `type` 和消息的 `role` 是两套词：`compaction` / `branch_summa
     assistant 的 `model`，再没有就用 `config.model`，最后用 `stream_fn.model`。路径上
     最后一条 `thinking_level_change` 是当前强度，没有就用 `config.thinking_level`；
     `None` 表示不覆盖 `LLMConfig.extra` 里的全局设置。`config.model` 或
-    `config.thinking_level` 明确给了且和当前值不同，就先各追加一条 entry。
+    `config.thinking_level` 明确给了，并且和路径上的模型/强度不同，就先各追加一条 entry：
+    这次给的默认值从此留在会话里，下一次调用不传也仍然生效。
 17. 定 system prompt：算一遍，和路径上最近一条 `message`（role 是 system）比较，不同就
     追加。工具定义不参与比较。
 18. 然后进循环。user 消息由它自己的 `message_end` 写入，不在循环前单独写。
@@ -345,7 +347,7 @@ leaf(session_id) -> str | None
 set_leaf(session_id, entry_id) -> None               # 只改内存；tree 用
 get_entry(session_id, entry_id) -> Entry
 list(*, cwd, limit=50) -> list[SessionRecord]        # 只列这个 cwd 的会话；name 取最新 session_info，按 mtime 倒序
-delete(*, cwd, session_id) -> None                   # 关掉句柄再删文件，运行中拒绝
+delete(*, cwd, session_id) -> None                   # 关掉句柄再删文件；另一个打开者持有时拒绝
 close() -> None                                      # 释放所有文件句柄和 flock
 ```
 

@@ -17,7 +17,7 @@ from typing import Any
 from pydantic import BaseModel, ValidationError
 
 from .events import (
-    AgentEvent,
+    AgentEventSink,
     MessageEnd,
     MessageStart,
     ToolExecutionEnd,
@@ -27,8 +27,6 @@ from .messages import AssistantMessage, Message, ToolCallContent, ToolResultMess
 from .tools.registry import Tool, ToolContext, ToolFailure, ToolResult
 
 logger = logging.getLogger(__name__)
-
-AgentEventSink = Callable[[AgentEvent], Awaitable[None]]
 
 
 @dataclass(frozen=True, slots=True)
@@ -253,22 +251,41 @@ async def fail_tool_calls_from_truncated_message(
 
 
 def complete_tool_rounds(messages: Sequence[Message]) -> list[Message]:
-    """Drop every tool round missing a result, so providers see whole rounds only."""
+    """Drop half rounds, orphan results, and repeated results from one call."""
     answered = {
         message.tool_call_id
         for message in messages
         if isinstance(message, ToolResultMessage)
     }
+    declared = {
+        call.id
+        for message in messages
+        if isinstance(message, AssistantMessage)
+        for call in message.tool_calls
+    }
     dropped: set[str] = set()
-    kept: list[Message] = []
     for message in messages:
         if isinstance(message, AssistantMessage) and message.tool_calls:
             calls = {call.id for call in message.tool_calls}
             if not calls <= answered:
                 dropped |= calls
+
+    kept: list[Message] = []
+    answered_once: set[str] = set()
+    for message in messages:
+        if isinstance(message, AssistantMessage) and message.tool_calls:
+            calls = {call.id for call in message.tool_calls}
+            if not calls <= answered:
                 continue
-        if isinstance(message, ToolResultMessage) and message.tool_call_id in dropped:
-            continue
+        if isinstance(message, ToolResultMessage):
+            identifier = message.tool_call_id
+            if (
+                identifier in dropped
+                or identifier not in declared
+                or identifier in answered_once
+            ):
+                continue
+            answered_once.add(identifier)
         kept.append(message)
     return kept
 

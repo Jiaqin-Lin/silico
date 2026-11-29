@@ -181,6 +181,9 @@ class FileSessionStore:
             if entry_id is not None and entry_id not in session.entries:
                 raise UnknownEntry(f"entry {entry_id} is not in session {session_id}")
             session.leaf_id = entry_id
+            session.record = replace(
+                session.record, name=_latest_name(session.entries, entry_id)
+            )
 
     async def get_entry(self, session_id: str, entry_id: str) -> Entry:
         """One entry by id; unknown ids are an error, not None."""
@@ -367,16 +370,15 @@ class FileSessionStore:
         return file
 
     def _record_append(self, session: _OpenSession, entries: list[Entry]) -> None:
-        name = session.record.name
         for entry in entries:
             session.entries[entry.id] = entry
-            if isinstance(entry, SessionInfoEntry):
-                name = entry.name
         session.leaf_id = entries[-1].id
         session.offset = session.file.tell() if session.file is not None else 0
+        # The name belongs to the path, and a new entry may be on a branch the
+        # tree just moved to; carrying the old record's name would be stale.
         session.record = replace(
             session.record,
-            name=name,
+            name=_latest_name(session.entries, session.leaf_id),
             updated_at=entries[-1].timestamp,
         )
 

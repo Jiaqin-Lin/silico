@@ -12,7 +12,7 @@ class NothingToCompact(CompactionError):
 
 
 class NothingToSummarize(CompactionError):
-    """A fork asked for a branch summary while leaving no branch behind."""
+    """A tree asked for a branch summary while leaving no branch behind."""
 
 
 __all__ = ["CompactionError", "NothingToCompact", "NothingToSummarize"]

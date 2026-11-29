@@ -11,16 +11,6 @@ from app.core.messages import (
     Message,
 )
 
-EntryType = Literal[
-    "message",
-    "compaction",
-    "branch_summary",
-    "model_change",
-    "thinking_level_change",
-    "session_info",
-    "context_edit",
-]
-
 
 class SessionError(Exception):
     pass

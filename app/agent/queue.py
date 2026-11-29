@@ -59,11 +59,6 @@ class InputQueue:
         self._token: int | None = None
         self._next_token = 0
 
-    @property
-    def token(self) -> int | None:
-        """The run that may read the queue right now, if any."""
-        return self._token
-
     def start_run(self) -> int:
         """Open a new run; messages from earlier runs can no longer be read."""
         self._next_token += 1
@@ -119,18 +114,6 @@ class InputQueue:
     def take_follow_up(self) -> list[Message]:
         """Hand out one follow-up message once the agent would stop."""
         return self._take("follow_up")
-
-    def count(self, kind: InputKind) -> int:
-        """How many messages of this kind are still waiting for this run."""
-        return sum(
-            1
-            for item in self._waiting
-            if item.token == self._token and item.kind == kind
-        )
-
-    def pending(self, kind: InputKind | None = None) -> list[QueuedInput]:
-        """The messages a later poll of this run would still take."""
-        return [item for item in self._waiting if kind is None or item.kind == kind]
 
     def get(self, input_id: str) -> QueuedInput | None:
         """One message by the id `push` returned, whatever state it reached."""

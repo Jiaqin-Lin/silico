@@ -16,7 +16,6 @@ from app.core.clock import SYSTEM_CLOCK, Clock
 from app.core.ids import DEFAULT_IDS, IdSource
 from app.core.messages import (
     AssistantMessage,
-    BranchSummaryMessage,
     CompactionSummaryMessage,
     Delta,
     Message,
@@ -28,7 +27,6 @@ from app.core.messages import (
 )
 from app.core.tools import Tool, ToolContext, ToolRegistry, tool
 from app.store import (
-    BranchSummaryEntry,
     CompactionEntry,
     MessageEntry,
     SessionRecord,
@@ -247,19 +245,6 @@ def compaction_row(
         summary=message.summary,
         first_kept_entry_id=message.first_kept_entry_id,
         tokens_before=message.tokens_before,
-        read_files=list(message.read_files),
-        modified_files=list(message.modified_files),
-    )
-
-
-def branch_row(message: BranchSummaryMessage, *, entry_id: str) -> BranchSummaryEntry:
-    """A branch-summary entry built from the summary it projects to."""
-    return BranchSummaryEntry(
-        id=entry_id,
-        parent_id=None,
-        timestamp=message.timestamp,
-        summary=message.summary,
-        from_id=message.from_id,
         read_files=list(message.read_files),
         modified_files=list(message.modified_files),
     )

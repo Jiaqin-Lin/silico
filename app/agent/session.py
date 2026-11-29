@@ -89,7 +89,7 @@ from .transcript import Transcript
 
 logger = logging.getLogger(__name__)
 
-RunStopReason = Literal["completed", "max_steps", "error", "aborted"]
+RunStopReason = Literal["completed", "max_steps", "error"]
 CompactionReason = Literal["manual", "threshold", "overflow"]
 
 INTERRUPTED_TOOL_RESULT = (
@@ -159,7 +159,6 @@ class AgentSession:
         self._listeners: list[AgentEventListener] = []
         self._run_lock = asyncio.Lock()
         self._run_started_at: datetime | None = None
-        self._name = record.name
 
     @property
     def id(self) -> str:
@@ -167,19 +166,9 @@ class AgentSession:
         return self._record.id
 
     @property
-    def agent(self) -> str:
-        """The agent config this session was created with."""
-        return self._record.agent
-
-    @property
     def cwd(self) -> str:
         """The workspace a tool resolves relative paths against."""
         return self._record.cwd
-
-    @property
-    def name(self) -> str | None:
-        """The name from the newest `session_info` entry, if it was renamed."""
-        return self._name
 
     def subscribe(self, listener: AgentEventListener) -> Callable[[], None]:
         """Forward each run's events to `listener`; returns the unsubscribe."""
@@ -241,18 +230,19 @@ class AgentSession:
                         instructions=summary_instructions,
                         token_budget=_branch_token_budget(config),
                     )
-                    summary_entry_id = self._ids.new_id()
+                    entry_id = self._ids.new_id()
                     await self._store.append(
                         self.id,
                         [
                             _branch_summary_entry(
                                 summary,
                                 current_path,
-                                entry_id=summary_entry_id,
+                                entry_id=entry_id,
                                 timestamp=self._clock.now(),
                             )
                         ],
                     )
+                    summary_entry_id = entry_id
                 except Exception as exc:
                     # A branch summary is context, not a precondition: the tree
                     # still happens and the caller decides what to do about it.
@@ -332,7 +322,6 @@ class AgentSession:
                 name=name,
             )
         )
-        self._name = name
 
     async def close(self) -> None:
         """Stop forwarding events and give back anything this run never read."""
@@ -683,24 +672,25 @@ class AgentSession:
                 model=await self._current_model(config),
                 instructions=instructions,
             )
-            entry_id = self._ids.new_id()
-            await self._store.append(
-                self.id,
-                [
-                    compaction_entry(
-                        preparation,
-                        summary.text,
-                        entry_id=entry_id,
-                        read_files=summary.read_files,
-                        modified_files=summary.modified_files,
-                        timestamp=self._clock.now(),
-                    )
-                ],
-            )
         except CompactionError:
             raise
         except Exception as exc:
             raise CompactionError(str(exc)) from exc
+
+        entry_id = self._ids.new_id()
+        await self._store.append(
+            self.id,
+            [
+                compaction_entry(
+                    preparation,
+                    summary.text,
+                    entry_id=entry_id,
+                    read_files=summary.read_files,
+                    modified_files=summary.modified_files,
+                    timestamp=self._clock.now(),
+                )
+            ],
+        )
 
         tokens_after = estimate_messages_tokens(
             project(await self._store.path(self.id))
@@ -720,8 +710,6 @@ def _input_reason(stop_reason: RunStopReason) -> InputReason | None:
             return None
         case "max_steps":
             return "max_steps"
-        case "aborted":
-            return "aborted"
         case "error":
             return "error"
 

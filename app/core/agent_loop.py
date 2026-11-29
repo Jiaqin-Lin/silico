@@ -15,7 +15,7 @@ from typing import Literal
 
 from .events import (
     AgentEnd,
-    AgentEvent,
+    AgentEventSink,
     AgentStart,
     MessageEnd,
     MessageStart,
@@ -41,8 +41,6 @@ from .tool_execution import (
     fail_tool_calls_from_truncated_message,
 )
 from .tools.registry import Tool, ToolContext
-
-AgentEventSink = Callable[[AgentEvent], Awaitable[None]]
 
 
 @dataclass(frozen=True, slots=True)

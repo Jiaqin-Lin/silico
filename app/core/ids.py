@@ -10,7 +10,7 @@ import secrets
 import time
 from typing import Protocol
 
-__all__ = ["DEFAULT_IDS", "IdSource", "Uuid7Ids", "id_time_ms", "new_id"]
+__all__ = ["DEFAULT_IDS", "IdSource", "Uuid7Ids"]
 
 
 class IdSource(Protocol):
@@ -33,13 +33,3 @@ class Uuid7Ids:
 
 
 DEFAULT_IDS: IdSource = Uuid7Ids()
-
-
-def new_id() -> str:
-    """A fresh id from the default source, for records nobody injects into."""
-    return DEFAULT_IDS.new_id()
-
-
-def id_time_ms(identifier: str) -> int:
-    """The creation time an id carries, in epoch milliseconds."""
-    return int(identifier.replace("-", "")[:12], 16)

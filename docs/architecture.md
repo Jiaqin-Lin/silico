@@ -88,7 +88,7 @@ app/agent/transcript.py    内存事件怎么变成文件里的 entry
    - 当前模型：路径上最后一条 `model_change`，否则最后一条 assistant 的 `model`，
      否则 `config.model`，最后 `stream_fn.model`。
    - 当前强度：路径上最后一条 `thinking_level_change`，否则 `config.thinking_level`。
-   - 调用方明确给了不同的值，就先追加一条 `model_change` /
+   - 调用方明确给了、且和路径上的模型/强度不同，就先追加一条 `model_change` /
      `thinking_level_change`。
    - system prompt 和路径上最近一条 system 消息不同时，追加一条 `message` entry。
      工具定义不参与比较。
@@ -672,7 +672,7 @@ assistant   最终回答
 | 字段 | 可能的值 | 含义 |
 | --- | --- | --- |
 | `AssistantMessage.stop_reason` | `stop` / `length` / `tool_use` / `error` / `aborted` | 正常说完 / 撞到输出上限 / 要调工具 / 模型出错 / 被取消 |
-| `RunResult.stop_reason` | `completed` / `max_steps` / `error` / `aborted` | 正常结束 / 工具轮用完 / 出错 / 取消 |
+| `RunResult.stop_reason` | `completed` / `max_steps` / `error` | 正常结束 / 工具轮用完 / 出错 |
 | `Entry.type` | `message` / `compaction` / `branch_summary` / `model_change` / `thinking_level_change` / `session_info` / `context_edit` | 文件里的条目种类 |
 | `Message.role` | `system` / `user` / `assistant` / `toolResult` / `compactionSummary` / `branchSummary` | 消息种类；`message` entry 才有 |
 | `InputKind` | `steering` / `follow_up` | 插话 / 追话 |

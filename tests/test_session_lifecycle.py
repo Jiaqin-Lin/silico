@@ -117,8 +117,10 @@ def test_opening_the_same_session_twice_returns_one_object(tmp_path: Path) -> No
             tools=make_registry([]),
         )
 
-        first = await registry.open(cwd=str(tmp_path), session_id=session.id)
-        second = await registry.open(cwd=str(tmp_path), session_id=session.id)
+        first, second = await asyncio.gather(
+            registry.open(cwd=str(tmp_path), session_id=session.id),
+            registry.open(cwd=str(tmp_path), session_id=session.id),
+        )
 
         assert first is second
 
@@ -275,7 +277,6 @@ def test_rename_is_what_list_shows(tmp_path: Path) -> None:
 
         records = await store.list(cwd=str(tmp_path))
         assert [record.name for record in records] == ["文献综述"]
-        assert session.name == "文献综述"
 
     asyncio.run(scenario())
 

@@ -37,18 +37,6 @@ def test_a_follow_up_is_kept_apart_from_a_steer() -> None:
     assert [item.content for item in queue.take_steering()] == ["now"]
 
 
-def test_pending_shows_what_a_later_poll_would_take() -> None:
-    queue, _ = make_queue()
-    queue.start_run()
-    queue.push("steering", "first")
-    queue.push("steering", "second")
-
-    assert [item.content for item in queue.pending()] == ["first", "second"]
-
-    queue.finish_run(None)
-    assert queue.pending() == []
-
-
 def test_a_queue_for_an_earlier_run_reads_nothing() -> None:
     queue, _ = make_queue()
     first = queue.start_run()

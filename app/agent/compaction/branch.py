@@ -1,8 +1,8 @@
-"""What a fork leaves behind: the abandoned branch and the summary over it.
+"""What a tree leaves behind: the abandoned branch and the summary over it.
 
 The branch being left is the part of the current path the target path does not
 contain. Collecting it is pure path arithmetic; the summary over it is the
-caller's decision (`fork(..., summarize=True)`). The preamble, prompt, and file
+caller's decision (`tree(..., summarize=True)`). The preamble, prompt, and file
 list format are copied from pi's `branch-summarization.ts` and `utils.ts`.
 """
 
@@ -59,7 +59,7 @@ BRANCH_SUMMARY_PROMPT = (
 
 @dataclass(frozen=True, slots=True)
 class BranchPreparation:
-    """The entries a fork leaves behind and the point both paths share."""
+    """The entries a tree leaves behind and the point both paths share."""
 
     entries: list[Entry]
     common_ancestor_id: str | None

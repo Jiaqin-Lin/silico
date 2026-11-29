@@ -9,6 +9,7 @@ search across directories.
 
 from __future__ import annotations
 
+import asyncio
 from pathlib import Path
 
 from app.core.clock import SYSTEM_CLOCK, Clock
@@ -40,6 +41,7 @@ class SessionRegistry:
         self._clock = clock
         self._ids = ids
         self._sessions: dict[tuple[str, str], AgentSession] = {}
+        self._opening = asyncio.Lock()
 
     async def create(self, *, agent: str, cwd: str) -> AgentSession:
         """Start a session in `cwd`; its file appears on the first write."""
@@ -49,16 +51,17 @@ class SessionRegistry:
     async def open(self, *, cwd: str, session_id: str) -> AgentSession:
         """The session with this id in `cwd`, loaded from its file if needed."""
         key = (cwd, session_id)
-        opened = self._sessions.get(key)
-        if opened is not None:
-            return opened
-        record = await self._store.find(cwd=cwd, session_id=session_id)
-        if record is None:
-            raise UnknownSession(
-                f"no session {session_id} in {cwd}; a session belongs to the "
-                "workspace it was created in"
-            )
-        return self._build(record)
+        async with self._opening:
+            opened = self._sessions.get(key)
+            if opened is not None:
+                return opened
+            record = await self._store.find(cwd=cwd, session_id=session_id)
+            if record is None:
+                raise UnknownSession(
+                    f"no session {session_id} in {cwd}; a session belongs to the "
+                    "workspace it was created in"
+                )
+            return self._build(record)
 
     async def close(self) -> None:
         """Close every session and the files they hold open."""

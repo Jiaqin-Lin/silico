@@ -727,31 +727,6 @@ def test_say_twice_at_once_is_busy_until_the_first_finishes(tmp_path: Path) -> N
     asyncio.run(scenario())
 
 
-def test_say_extends_the_path_it_is_on(tmp_path: Path) -> None:
-    async def scenario() -> None:
-        session, _, store = await new_session(
-            tmp_path,
-            [assistant(TextContent(text="one")), assistant(TextContent(text="two"))],
-            tools=make_registry([]),
-        )
-        config = make_config(tools=())
-
-        await session.say("first", config=config)
-        await session.say("second", config=config)
-
-        path = await store.path(session.id)
-        assert [entry.message.role for entry in path] == [
-            "system",
-            "user",
-            "assistant",
-            "user",
-            "assistant",
-        ]
-        assert [path[-2].parent_id, path[-1].parent_id] == [path[2].id, path[3].id]
-
-    asyncio.run(scenario())
-
-
 def test_a_run_over_a_file_whose_clock_moved_uses_the_later_stamp(
     tmp_path: Path,
 ) -> None:

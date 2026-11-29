@@ -17,7 +17,12 @@ from app.core.messages import (
     Usage,
     UserMessage,
 )
-from app.store import CompactionEntry, ContextEditEntry, project
+from app.store import (
+    CompactionEntry,
+    ContextEditEntry,
+    SessionWriteError,
+    project,
+)
 from tests.fakes import (
     FakeLLM,
     GatedLLM,
@@ -170,6 +175,27 @@ def test_a_failed_summary_writes_nothing(tmp_path: Path) -> None:
             await loop.compact(config=make_config(tools=(), keep_recent_tokens=250))
 
         assert await store.path(record.id) == before
+
+    asyncio.run(scenario())
+
+
+def test_a_store_failure_while_writing_the_summary_is_not_swallowed(
+    tmp_path: Path,
+) -> None:
+    async def scenario() -> None:
+        store, record = await seeded(tmp_path, 4)
+        loop, _ = loop_for(store, record, [assistant(TextContent(text=SUMMARY))])
+        original = store.append
+
+        async def fail_on_summary(session_id, entries):  # type: ignore[no-untyped-def]
+            if any(isinstance(entry, CompactionEntry) for entry in entries):
+                raise SessionWriteError("disk full")
+            return await original(session_id, entries)
+
+        store.append = fail_on_summary  # type: ignore[method-assign]
+
+        with pytest.raises(SessionWriteError, match="disk full"):
+            await loop.compact(config=make_config(tools=(), keep_recent_tokens=250))
 
     asyncio.run(scenario())
 

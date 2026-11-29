@@ -84,7 +84,7 @@ AgentEvent = Annotated[
     Field(discriminator="type"),
 ]
 
-AgentEventSink = Callable[[AgentEvent], Awaitable[None] | None]
+AgentEventSink = Callable[[AgentEvent], Awaitable[None]]
 
 __all__ = [
     "AgentEnd",

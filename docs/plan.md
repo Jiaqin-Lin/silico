@@ -47,7 +47,7 @@
 
 **做**（已确认）：
 
-- 分支摘要：**由调用方决定**（`fork(..., summarize=True)`），默认不摘要，见 §5.1
+- 分支摘要：**由调用方决定**（`tree(..., summarize=True)`），默认不摘要，见 §5.1
 - 文件操作累积：压缩摘要时扫一遍被压掉的工具调用，攒出"读过 / 改过"附在摘要末尾。
   不照抄 pi 的硬编码工具名，而是让工具声明 `Tool.resources(args) -> (reads, writes)`
 - 多实例互斥：会话租约表 + fencing epoch，**不留内存快速路径**（不变量 11、12）（已作废，见 docs/local-runtime.md）
@@ -282,8 +282,8 @@ store/events.py  RunEvent（持久，审计）
 10. 一次 run 的完整事件序列：golden 快照测试（已作废：事件不落盘，见 docs/local-runtime.md）
 11. 租约：同一 session 只能有一个有效 epoch；过期持有者的任何写入被拒（`LeaseLost`）（已作废，见 docs/local-runtime.md）
 12. 跨进程插话：A 进程 `steer()`，B 进程跑的 run 能在下一个轮询点看到（已作废，见 docs/local-runtime.md）
-13. fork 摘要：`summarize=False` 时零模型调用；`summarize=True` 且差集为空时也零调用；
-    摘要失败时导航正常完成
+13. tree 摘要：`summarize=False` 时零模型调用；`summarize=True` 且差集为空时抛
+    `NothingToSummarize`，仍然零调用；摘要失败时导航正常完成
 14. 资源累积：摘要里的 reads/writes 来自工具声明的 `resources()`，不来自工具名硬编码
 
 ## 7. 能力覆盖矩阵（"做完即对齐"的证明）
@@ -298,9 +298,9 @@ store/events.py  RunEvent（持久，审计）
 | 队列（steer/follow-up） | `agent-session.ts` | `agent/queue.py` | 不变量 8 |
 | 上下文变换 | `transformContext` | `agent/context.py` | 不变量 9 |
 | 压缩（切点/摘要） | `compaction/compaction.ts` | `agent/compaction/` | 阈值触发 + 只重试一次 |
-| 分支摘要 | `compaction/branch-summarization.ts` | `agent/compaction/branch.py` | fork 后新分支能看到旧分支的摘要 |
+| 分支摘要 | `compaction/branch-summarization.ts` | `agent/compaction/branch.py` | tree 后新分支能看到旧分支的摘要 |
 | 会话树与投影 | `session-manager.ts` | `store/session.py`、`store/projection.py` | 现有测试保持绿 |
-| 会话切换（`/tree`） | `session-manager.ts::branchWithSummary` | `AgentSession.fork()` | 不变量 13 |
+| 会话切换（`/tree`） | `session-manager.ts::branchWithSummary` | `AgentSession.tree()` | 不变量 13 |
 | 内置工具 | `core/tools/` | `core/tools/{read,write,edit,bash}.py` | 与 pi 默认集一致 |
 | 资源累积 | `compaction/utils.ts` | `core/tools/registry.py::resources`、`agent/compaction` | 不变量 14 |
 | 多实例互斥 | （pi 无对应） | `store/lease.py`（已作废，见 docs/local-runtime.md） | 不变量 11、12（已作废） |
