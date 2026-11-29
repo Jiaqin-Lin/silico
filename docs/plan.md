@@ -187,15 +187,13 @@ ForkResult(run: RunResult, summary_entry_id: str | None, summary_error: str | No
 ```python
 class AgentOptions:
     stream_fn: StreamFn
-    convert_to_llm: Callable[[list[Message]], list[Message]]
+    convert_to_llm: Callable[[list[Message]], Awaitable[list[Message]]]
     transform_context: Callable[[list[Message]], Awaitable[list[Message]]] | None
     prepare_request: (
         Callable[[PrepareRequestContext], Awaitable[RequestOverrides | None]] | None
     )
-    prepare_next_turn: (
-        Callable[[PrepareNextTurnContext], Awaitable[TurnOverrides | None]] | None
-    )
-    finish_turn: Callable[[FinishTurnContext], Awaitable[FinishTurnDecision]] | None
+    prepare_next_turn: Callable[[TurnContext], Awaitable[TurnUpdate | None]] | None
+    finish_turn: Callable[[TurnContext], Awaitable[TurnDecision | None]] | None
     get_steering_messages: Callable[[], Awaitable[list[Message]]] | None
     get_follow_up_messages: Callable[[], Awaitable[list[Message]]] | None
     before_tool_call: (
@@ -221,6 +219,12 @@ class AgentOptions:
 | `before_tool_call` / `after_tool_call` | 每个工具调用的前后 |
 
 `Agent` 的公开方法：`prompt(text)`、`abort()`、`subscribe(handler)`、`wait_for_idle()`、`state`。
+
+`prepare_next_turn` 目前**没有被 `AgentSession` 接上**。它压缩的活由 `prepare_request` 承担：
+后者在每次请求前跑，看到的上下文是 `prepare_next_turn` 那份再加上之后 append 的消息（超集），
+两边都调 `compact_threshold` 只是重复。钩子留在内核里，等它有一件 `prepare_request` 做不到的
+事再接线——`TurnUpdate` 能往对话里**追加消息**（`prepare_request` 只能换上下文和参数），
+也能按这一轮的 `tool_results` 做剪辑（例如把过期的工具输出换成一句“需要重读”）。
 
 ### 6.2 事件分两层
 
@@ -334,8 +338,8 @@ store/events.py  RunEvent（持久，审计）
 - [x] `agent/queue.py::InputQueue`（DB 之上的一层，不是内存真值）
 - [x] `agent/context.py::transform_context`：system prompt + skills 注入 + 半轮修复
 - [x] `agent/compaction/`：`prepare` / `summarize` / `entries` / `branch` 四文件
-- [x] 阈值压缩接到 `prepare_next_turn`（首个请求在 `prepare_request`，此时待发的 prompt 已在
-      上下文里）；overflow 恢复接到 `finish_turn`
+- [x] 阈值压缩接到 `prepare_request`（每个请求前，此时待发的 prompt 已在上下文里）；
+      overflow 恢复接到 `finish_turn`；`prepare_next_turn` 保留但不接线（见 §6.1）
 - [x] 删掉 `conversation.py`、`interjections.py`、`profile.py`、`compaction.py`
 - [x] 验收：现有会话/压缩/技能/插话测试全绿；不变量 11、12 有测试（两个连接互相抢租约）
 

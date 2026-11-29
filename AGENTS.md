@@ -133,6 +133,8 @@ def word_count(args: WordCountArgs, ctx: ToolContext) -> str:
 已有的钩子：`convert_to_llm`、`transform_context`、`prepare_request`、
 `prepare_next_turn`、`finish_turn`、`get_steering_messages`、`get_follow_up_messages`、
 `before_tool_call`、`after_tool_call`。它们的调用时机见 `docs/plan.md` §6.1。
+`prepare_next_turn` 目前没有被 `AgentSession` 接上：压缩归 `prepare_request`，
+它等一件 `prepare_request` 做不到的事再接线（原因见 §6.1 末尾）。
 
 ## 不要做的事
 

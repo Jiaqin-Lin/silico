@@ -24,7 +24,6 @@ from app.core.agent_loop import (
     RequestOverrides,
     TurnContext,
     TurnDecision,
-    TurnUpdate,
 )
 from app.core.clock import SYSTEM_CLOCK, Clock
 from app.core.events import AgentEvent, MessageEnd, TurnEnd
@@ -445,15 +444,6 @@ class AgentSession:
                 context=AgentContext(messages=await context(), tools=selected_tools)
             )
 
-        async def prepare_next_turn(turn: TurnContext) -> TurnUpdate | None:
-            # A tool turn grows the context without a request in between; cut
-            # here so the request after it is already smaller.
-            if not await compact_threshold(turn.context.messages):
-                return None
-            return TurnUpdate(
-                context=AgentContext(messages=await context(), tools=selected_tools)
-            )
-
         async def record(event: AgentEvent) -> None:
             if isinstance(event, TurnEnd):
                 if isinstance(event.message, AssistantMessage):
@@ -504,7 +494,11 @@ class AgentSession:
                 transform_context=transform_context(system_prompt),
                 convert_to_llm=convert_to_llm,
                 prepare_request=prepare_request,
-                prepare_next_turn=prepare_next_turn,
+                # `prepare_next_turn` stays unwired on purpose: compaction already
+                # runs in `prepare_request`, which sees the same context plus the
+                # messages appended after this hook would fire. Wire it when it has
+                # a job `prepare_request` cannot do, such as injecting a message
+                # between turns or pruning stale tool results.
                 finish_turn=finish_turn,
                 get_steering_messages=take_steering,
                 get_follow_up_messages=take_follow_up,

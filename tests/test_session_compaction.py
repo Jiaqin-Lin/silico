@@ -417,3 +417,51 @@ def test_a_truncated_answer_is_compacted_and_retried_once() -> None:
         assert result.steps == 2
 
     asyncio.run(scenario())
+
+
+def test_a_tool_turn_over_the_threshold_compacts_before_the_next_request() -> None:
+    """The check lives in `prepare_request`, so a turn with no request between
+    its tool result and the next call still gets compacted in time."""
+
+    async def scenario() -> None:
+        store = InMemorySessionStore()
+        await seed(store, turns=1)
+        events: list[RunEvent] = []
+        llm = FakeLLM(
+            [
+                assistant(
+                    ToolCallContent(
+                        id="c1", name="echo", arguments={"text": "x" * 350}
+                    ),
+                    stop_reason="tool_use",
+                ),
+                assistant(TextContent(text=SUMMARY)),
+                assistant(TextContent(text="done")),
+            ]
+        )
+        loop = session_over(
+            store,
+            stream_fn=llm,
+            tools=make_registry([]),
+            events=make_bus(events),
+        )
+        config = make_config(
+            tools=("echo",),
+            context_window=150,
+            reserve_tokens=0,
+            keep_recent_tokens=1,
+        )
+
+        result = await loop.say(session_id="s1", text="go", config=config)
+
+        assert result.output == "done"
+        reasons = [
+            event.payload["reason"]
+            for event in events
+            if event.type == "compaction_start"
+        ]
+        assert reasons == ["threshold"]
+        sent = llm.requests[2]["messages"]
+        assert isinstance(sent[1], CompactionSummaryMessage)
+
+    asyncio.run(scenario())

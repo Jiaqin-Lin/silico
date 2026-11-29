@@ -98,7 +98,9 @@ app/agent/audit.py         内存事件怎么变成存档事件
 6. **定义回调**（`AgentSession._run` 内部的几个函数）
    - `transform_context`：每次请求前重建 system prompt、修掉半轮。
    - `convert_to_llm`：把分支摘要这类自定义消息翻译成模型能读的用户消息。
-   - `prepare_request` / `prepare_next_turn`：有机会压缩上下文、换参数。
+   - `prepare_request`：每次请求前检查阈值，超了就压缩再发。
+   - `prepare_next_turn`：内核支持，但会话层**故意不接**（原因见 `docs/plan.md`
+     §6.1 末尾），留着等问题。
    - `finish_turn`：判断步数是否用完、是否要压缩重试、是否记下错误。
    - `take_steering` / `take_follow_up`：从数据库队列里取一条消息。
    - 这些回调就是“内核遇到不知道的事，回头问会话层”的接口。
@@ -119,7 +121,7 @@ app/agent/audit.py         内存事件怎么变成存档事件
 
 循环：
   如果上一轮刚结束：
-      prepare_next_turn   ← 可能压缩上下文、换参数、追加消息
+      prepare_next_turn   ← 内核会问；会话层现在不接，所以什么也不做
       取一条 steering     ← 有就这一轮一起发
   发出 turn_start
   把准备好的消息、steering 消息写进上下文
@@ -596,6 +598,7 @@ user: 问题 A
 | --- | --- |
 | 提示词、步数上限、温度、保留多少原文 | `agents/*.yaml` 和 `app/agent/config.py` |
 | 循环什么时候停、什么时候问钩子 | `app/core/agent_loop.py` |
+| 什么时候压缩上下文 | `app/agent/session.py` 里的 `prepare_request`（阈值）和 `finish_turn`（溢出重试） |
 | 加一个模型能用的工具 | `app/core/tools/` 新文件 + `app/bootstrap.py` 注册 |
 | 改工具怎么执行、怎么处理失败 | `app/core/tool_execution.py` |
 | 改截断规则 | `app/core/truncate.py`（以及各工具里的说明文字） |
