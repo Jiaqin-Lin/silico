@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 from collections.abc import Sequence
+from dataclasses import replace
 from typing import Any
 
 from psycopg import AsyncConnection, errors
@@ -14,15 +15,19 @@ from app.core.messages import Message, ToolResultMessage
 from .db import Database
 from .lease import Lease
 from .lease_postgres import require_lease
+from .projection import entry_message as entry_to_message
 from .session import (
     CURRENT,
+    BranchSummaryEntry,
+    CompactionEntry,
     Entry,
     EntryConflict,
+    MessageEntry,
     ParentRef,
     SessionRecord,
     UnknownEntry,
     UnknownSession,
-    same_message,
+    same_entry,
 )
 
 _MESSAGE = TypeAdapter(Message)
@@ -156,16 +161,19 @@ async def select_path(
     return [to_entry(row) for row in await cursor.fetchall()]
 
 
-async def insert_entry(conn: AsyncConnection, entry: Entry) -> Entry | None:
+async def insert_entry(
+    conn: AsyncConnection, session_id: str, entry: Entry
+) -> Entry | None:
+    kind, payload = entry_kind_and_payload(entry)
     cursor = await conn.execute(
         _INSERT_ENTRY,
         (
             entry.id,
-            entry.session_id,
+            session_id,
             entry.parent_id,
-            entry.kind,
-            Jsonb(entry.message.model_dump(mode="json")),
-            entry.created_at,
+            kind,
+            Jsonb(payload),
+            entry.timestamp,
         ),
     )
     row = await cursor.fetchone()
@@ -173,14 +181,46 @@ async def insert_entry(conn: AsyncConnection, entry: Entry) -> Entry | None:
 
 
 def to_entry(row: dict[str, Any]) -> Entry:
-    return Entry(
+    payload = dict(row["payload"])
+    if row["kind"] == "compactionSummary":
+        return CompactionEntry(
+            id=row["id"],
+            parent_id=row["parent_id"],
+            timestamp=row["created_at"],
+            summary=payload["summary"],
+            first_kept_entry_id=payload["first_kept_entry_id"],
+            tokens_before=payload["tokens_before"],
+            read_files=list(payload.get("read_files", [])),
+            modified_files=list(payload.get("modified_files", [])),
+        )
+    if row["kind"] == "branchSummary":
+        return BranchSummaryEntry(
+            id=row["id"],
+            parent_id=row["parent_id"],
+            timestamp=row["created_at"],
+            summary=payload["summary"],
+            from_id=payload.get("from_id"),
+            read_files=list(payload.get("read_files", [])),
+            modified_files=list(payload.get("modified_files", [])),
+        )
+    return MessageEntry(
         id=row["id"],
-        session_id=row["session_id"],
         parent_id=row["parent_id"],
-        kind=row["kind"],
-        message=_MESSAGE.validate_python(dict(row["payload"])),
-        created_at=row["created_at"],
-        ord=row["ord"],
+        timestamp=row["created_at"],
+        message=_MESSAGE.validate_python(payload),
+    )
+
+
+def entry_kind_and_payload(entry: Entry) -> tuple[str, dict[str, Any]]:
+    """The old `kind` column and JSON payload that hold this entry."""
+    if isinstance(entry, MessageEntry):
+        return entry.message.role, entry.message.model_dump(mode="json")
+    if isinstance(entry, CompactionEntry):
+        return "compactionSummary", entry.to_message().model_dump(mode="json")
+    if isinstance(entry, BranchSummaryEntry):
+        return "branchSummary", entry.to_message().model_dump(mode="json")
+    raise ValueError(
+        f"the Postgres store cannot persist a {entry.type} entry before phase 3"
     )
 
 
@@ -219,18 +259,12 @@ class PostgresSessionStore:
     async def append(
         self,
         session_id: str,
-        messages: Sequence[Message],
+        entries: Sequence[Entry],
         *,
-        ids: Sequence[str] | None = None,
         parent_id: ParentRef = CURRENT,
         lease: Lease | None = None,
     ) -> list[Entry]:
-        assigned = (
-            list(ids) if ids is not None else [self._ids.new_id() for _ in messages]
-        )
-        if len(assigned) != len(messages):
-            raise ValueError(f"got {len(assigned)} ids for {len(messages)} messages")
-        if len(set(assigned)) != len(assigned):
+        if len({entry.id for entry in entries}) != len(entries):
             raise ValueError("entry ids must be unique within one append")
 
         async with self._db.transaction() as tx:
@@ -241,56 +275,58 @@ class PostgresSessionStore:
                 await _require_entry(tx, session_id, parent)
 
             added: list[Entry] = []
-            for entry_id, message in zip(assigned, messages, strict=True):
-                existing = await select_entry(tx, session_id, entry_id)
+            for entry in entries:
+                existing = await select_entry(tx, session_id, entry.id)
                 if existing is not None:
-                    if not same_message(existing.message, message):
+                    if not same_entry(existing, entry):
                         raise EntryConflict(
-                            f"entry {entry_id} already exists with different content"
+                            f"entry {entry.id} already exists with different content"
                         )
                     parent = existing.id
                     continue
 
-                # A tool call owns its result: retrying the same result under a
-                # new entry id must not write it twice.
-                if isinstance(message, ToolResultMessage):
+                if isinstance(entry, MessageEntry) and isinstance(
+                    entry.message, ToolResultMessage
+                ):
+                    result = entry.message
+                    # A tool call owns its result: retrying the same result under
+                    # a new entry id must not write it twice.
                     prior = await select_tool_result(
-                        tx, session_id, message.tool_call_id
+                        tx, session_id, result.tool_call_id
                     )
                     if prior is not None:
-                        if not same_message(prior.message, message):
+                        if not same_entry(prior, entry):
                             raise EntryConflict(
-                                f"tool call {message.tool_call_id} already has a "
+                                f"tool call {result.tool_call_id} already has a "
                                 "different result"
                             )
                         parent = prior.id
                         continue
 
-                candidate = Entry.of(
-                    message,
-                    session_id=session_id,
-                    entry_id=entry_id,
-                    parent_id=parent,
-                    created_at=self._clock.now(),
+                candidate = replace(
+                    entry, parent_id=parent, timestamp=self._clock.now()
                 )
                 try:
-                    stored = await insert_entry(tx, candidate)
+                    stored = await insert_entry(tx, session_id, candidate)
                 except errors.UniqueViolation as exc:
-                    if isinstance(message, ToolResultMessage):
+                    if isinstance(entry, MessageEntry) and isinstance(
+                        entry.message, ToolResultMessage
+                    ):
                         raise EntryConflict(
-                            f"tool call {message.tool_call_id} already has a result"
+                            f"tool call {entry.message.tool_call_id} already has "
+                            "a result"
                         ) from exc
                     raise
                 if stored is None:
-                    if await select_entry(tx, session_id, entry_id) is None:
+                    if await select_entry(tx, session_id, entry.id) is None:
                         raise UnknownEntry(
-                            f"entry {entry_id} belongs to another session"
+                            f"entry {entry.id} belongs to another session"
                         )
                     raise EntryConflict(
-                        f"entry {entry_id} appeared while appending to {session_id}"
+                        f"entry {entry.id} appeared while appending to {session_id}"
                     )
                 added.append(stored)
-                parent = entry_id
+                parent = entry.id
 
             if added:
                 await set_current_entry(tx, session_id, parent)
@@ -310,7 +346,11 @@ class PostgresSessionStore:
     async def messages(
         self, session_id: str, *, up_to: str | None = None
     ) -> list[Message]:
-        return [entry.message for entry in await self.path(session_id, up_to=up_to)]
+        return [
+            message
+            for entry in await self.path(session_id, up_to=up_to)
+            if (message := entry_to_message(entry)) is not None
+        ]
 
     async def get_entry(self, session_id: str, entry_id: str) -> Entry:
         async with self._db.transaction(readonly=True) as tx:

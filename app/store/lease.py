@@ -79,13 +79,12 @@ class LeasedSessionStore:
     async def append(
         self,
         session_id: str,
-        messages: Sequence[Message],
+        entries: Sequence[Entry],
         *,
-        ids: Sequence[str] | None = None,
         parent_id: ParentRef = CURRENT,
     ) -> list[Entry]:
         return await self._store.append(
-            session_id, messages, ids=ids, parent_id=parent_id, lease=self.lease
+            session_id, entries, parent_id=parent_id, lease=self.lease
         )
 
     async def move_to(self, session_id: str, entry_id: str | None) -> None:

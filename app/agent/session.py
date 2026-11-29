@@ -14,6 +14,7 @@ import logging
 from collections.abc import AsyncIterator, Sequence
 from contextlib import asynccontextmanager
 from dataclasses import dataclass, field
+from datetime import datetime
 from pathlib import Path
 from typing import Literal
 
@@ -31,7 +32,6 @@ from app.core.ids import DEFAULT_IDS, IdSource
 from app.core.llm import StreamFn, StreamOptions
 from app.core.messages import (
     AssistantMessage,
-    BranchSummaryMessage,
     Message,
     SystemMessage,
     Usage,
@@ -49,7 +49,13 @@ from app.store.lease import (
     LeaseStore,
 )
 from app.store.projection import project
-from app.store.session import Entry, SessionError, SessionStore
+from app.store.session import (
+    BranchSummaryEntry,
+    Entry,
+    MessageEntry,
+    SessionError,
+    SessionStore,
+)
 
 from .audit import Auditor
 from .compaction import (
@@ -211,8 +217,14 @@ class AgentSession:
                     summary_entry_id = self._ids.new_id()
                     await store.append(
                         session_id,
-                        [_branch_summary_message(summary, current_path)],
-                        ids=[summary_entry_id],
+                        [
+                            _branch_summary_entry(
+                                summary,
+                                current_path,
+                                entry_id=summary_entry_id,
+                                timestamp=self._clock.now(),
+                            )
+                        ],
                     )
                 except Exception as exc:
                     # A branch summary is context, not a precondition: the fork
@@ -679,11 +691,12 @@ class AgentSession:
                     compaction_entry(
                         preparation,
                         summary.text,
+                        entry_id=entry_id,
                         read_files=summary.read_files,
                         modified_files=summary.modified_files,
+                        timestamp=self._clock.now(),
                     )
                 ],
-                ids=[entry_id],
             )
         except Exception as exc:
             error = CompactionError(str(exc))
@@ -733,10 +746,17 @@ def _branch_token_budget(config: AgentConfig) -> int:
     return max(0, window - config.reserve_tokens)
 
 
-def _branch_summary_message(
-    summary: Summary, old_path: Sequence[Entry]
-) -> BranchSummaryMessage:
-    return BranchSummaryMessage(
+def _branch_summary_entry(
+    summary: Summary,
+    old_path: Sequence[Entry],
+    *,
+    entry_id: str,
+    timestamp: datetime,
+) -> BranchSummaryEntry:
+    return BranchSummaryEntry(
+        id=entry_id,
+        parent_id=None,
+        timestamp=timestamp,
         summary=summary.text,
         from_id=old_path[-1].id if old_path else None,
         read_files=list(summary.read_files),
@@ -745,9 +765,13 @@ def _branch_summary_message(
 
 
 def _require_forkable(entry: Entry) -> None:
-    if entry.kind != "assistant":
+    if not isinstance(entry, MessageEntry) or not isinstance(
+        entry.message, AssistantMessage
+    ):
+        kind = entry.message.role if isinstance(entry, MessageEntry) else entry.type
+        what = "message" if isinstance(entry, MessageEntry) else "entry"
         raise CannotFork(
-            f"entry {entry.id} is a {entry.kind} message; a fork starts below "
+            f"entry {entry.id} is a {kind} {what}; a fork starts below "
             "an assistant answer"
         )
     if entry.message.tool_calls:

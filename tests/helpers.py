@@ -9,6 +9,7 @@ from tests.fakes import (
     FakeLLM,
     InMemorySessionStore,
     assistant,
+    entries,
     make_bus,
     make_registry,
     session_over,
@@ -28,7 +29,7 @@ async def seed(store: InMemorySessionStore, turns: int, chars: int = 350) -> Non
     for index in range(turns):
         await store.append(
             "s1",
-            [UserMessage(content=f"question {index}"), big("a" * chars)],
+            entries(UserMessage(content=f"question {index}"), big("a" * chars)),
         )
 
 

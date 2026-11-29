@@ -19,7 +19,13 @@ from app.store.events_postgres import PostgresEventStore
 from app.store.input_postgres import PostgresInputStore
 from app.store.lease_postgres import PostgresLeaseStore
 from app.store.session_postgres import PostgresSessionStore
-from tests.fakes import FixedClock, InMemorySessionStore, SequenceIds, assistant
+from tests.fakes import (
+    FixedClock,
+    InMemorySessionStore,
+    SequenceIds,
+    assistant,
+    entries,
+)
 from tests.pg import postgres
 
 
@@ -156,10 +162,10 @@ def test_a_dead_run_is_failed_and_its_half_round_is_completed() -> None:
         clock = FixedClock()
         store = InMemorySessionStore(clock=clock, ids=SequenceIds("entry"))
         await store.ensure("s1", agent="tester")
-        await store.append("s1", [UserMessage(content="go")], ids=["u1"])
+        await store.append("s1", entries(UserMessage(content="go"), ids=["u1"]))
         await store.append(
             "s1",
-            [
+            entries(
                 assistant(
                     TextContent(text="working"),
                     ToolCallContent(id="c1", name="look", arguments={"path": "a.txt"}),
@@ -167,14 +173,16 @@ def test_a_dead_run_is_failed_and_its_half_round_is_completed() -> None:
                         id="c2", name="change", arguments={"path": "b.txt"}
                     ),
                     stop_reason="tool_use",
-                )
-            ],
-            ids=["a1"],
+                ),
+                ids=["a1"],
+            ),
         )
         await store.append(
             "s1",
-            [ToolResultMessage(tool_call_id="c1", tool_name="look", content="seen")],
-            ids=["t1"],
+            entries(
+                ToolResultMessage(tool_call_id="c1", tool_name="look", content="seen"),
+                ids=["t1"],
+            ),
         )
 
         # The process took the lease, wrote one result, and died.
@@ -252,7 +260,7 @@ def test_a_run_that_died_before_storing_the_answer_writes_the_whole_round() -> N
         clock = FixedClock()
         store = InMemorySessionStore(clock=clock, ids=SequenceIds("entry"))
         await store.ensure("s1", agent="tester")
-        await store.append("s1", [UserMessage(content="go")], ids=["u1"])
+        await store.append("s1", entries(UserMessage(content="go"), ids=["u1"]))
         await store.leases.acquire("s1", holder="dead", ttl_s=1.0)
         clock.advance(5)
         runs = FakeRunStore()
@@ -289,28 +297,32 @@ def test_a_run_on_an_abandoned_branch_does_not_rewrite_the_new_head() -> None:
         clock = FixedClock()
         store = InMemorySessionStore(clock=clock, ids=SequenceIds("entry"))
         await store.ensure("s1", agent="tester")
-        await store.append("s1", [UserMessage(content="go")], ids=["u1"])
+        await store.append("s1", entries(UserMessage(content="go"), ids=["u1"]))
         await store.append(
             "s1",
-            [
+            entries(
                 assistant(
                     ToolCallContent(id="c1", name="look", arguments={"path": "a.txt"}),
                     ToolCallContent(
                         id="c2", name="change", arguments={"path": "b.txt"}
                     ),
                     stop_reason="tool_use",
-                )
-            ],
-            ids=["a1"],
+                ),
+                ids=["a1"],
+            ),
         )
         await store.append(
             "s1",
-            [ToolResultMessage(tool_call_id="c1", tool_name="look", content="seen")],
-            ids=["t1"],
+            entries(
+                ToolResultMessage(tool_call_id="c1", tool_name="look", content="seen"),
+                ids=["t1"],
+            ),
         )
         # Someone moved the head before the dead run was reaped.
         await store.move_to("s1", "u1")
-        await store.append("s1", [UserMessage(content="another branch")], ids=["u2"])
+        await store.append(
+            "s1", entries(UserMessage(content="another branch"), ids=["u2"])
+        )
 
         await store.leases.acquire("s1", holder="dead", ttl_s=1.0)
         clock.advance(5)
@@ -340,9 +352,11 @@ def test_an_unstored_round_is_not_rebuilt_on_a_later_branch() -> None:
         clock = FixedClock()
         store = InMemorySessionStore(clock=clock, ids=SequenceIds("entry"))
         await store.ensure("s1", agent="tester")
-        await store.append("s1", [UserMessage(content="go")], ids=["u1"])
+        await store.append("s1", entries(UserMessage(content="go"), ids=["u1"]))
         # The process died before the answer was stored, then the head moved.
-        await store.append("s1", [UserMessage(content="another branch")], ids=["u2"])
+        await store.append(
+            "s1", entries(UserMessage(content="another branch"), ids=["u2"])
+        )
         await store.leases.acquire("s1", holder="dead", ttl_s=1.0)
         clock.advance(5)
         runs = FakeRunStore()
@@ -369,7 +383,7 @@ def test_a_run_whose_lease_is_live_is_left_alone() -> None:
         clock = FixedClock()
         store = InMemorySessionStore(clock=clock, ids=SequenceIds("entry"))
         await store.ensure("s1", agent="tester")
-        await store.append("s1", [UserMessage(content="go")], ids=["u1"])
+        await store.append("s1", entries(UserMessage(content="go"), ids=["u1"]))
         await store.leases.acquire("s1", holder="alive", ttl_s=60.0)
         runs = FakeRunStore()
         runs.add(run_state(clock), trace())
@@ -446,7 +460,7 @@ def test_postgres_finds_the_running_run_and_the_expired_lease() -> None:
             leases = PostgresLeaseStore(database)
             event_store = PostgresEventStore(database)
             await store.ensure("s1", agent="tester")
-            await store.append("s1", [UserMessage(content="go")], ids=["u1"])
+            await store.append("s1", entries(UserMessage(content="go"), ids=["u1"]))
             await event_store.append(trace())
             async with database.transaction() as connection:
                 await connection.execute(

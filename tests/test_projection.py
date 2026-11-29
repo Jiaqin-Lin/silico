@@ -5,21 +5,25 @@ from __future__ import annotations
 import asyncio
 
 from app.core.messages import CompactionSummaryMessage, UserMessage
-from app.store import project, project_entries
-from tests.fakes import InMemorySessionStore
+from app.store import ContextEditEntry, project, project_entries
+from tests.fakes import (
+    InMemorySessionStore,
+    compaction_row,
+    entries,
+    sequence_timestamp,
+)
 from tests.helpers import SUMMARY, seed
 
 
 async def summarize(store: InMemorySessionStore, summary: str, kept: str) -> str:
-    entries = await store.append(
-        "s1",
-        [
-            CompactionSummaryMessage(
-                summary=summary, tokens_before=10, first_kept_entry_id=kept
-            )
-        ],
+    entry = compaction_row(
+        CompactionSummaryMessage(
+            summary=summary, tokens_before=10, first_kept_entry_id=kept
+        ),
+        entry_id=f"summary-{kept}",
     )
-    return entries[0].id
+    await store.append("s1", [entry])
+    return entry.id
 
 
 def test_projection_replaces_the_summarized_part() -> None:
@@ -58,11 +62,7 @@ def test_a_newer_summary_replaces_the_older_one() -> None:
         await seed(store, turns=2)
         path = await store.path("s1")
         await summarize(store, "the first summary", path[2].id)
-        # A compaction only ever summarizes up to the newest summary, so the
-        # second cut lands after it, never before.
-        kept = (await store.append("s1", [UserMessage(content="the next question")]))[
-            0
-        ].id
+        kept = (await store.append("s1", entries(UserMessage(content="next"))))[0].id
         second = await summarize(store, "the second summary", kept)
 
         projected = project_entries(await store.path("s1"))
@@ -81,5 +81,39 @@ def test_a_summary_pointing_at_a_missing_entry_keeps_only_what_follows() -> None
         projected = project_entries(await store.path("s1"))
 
         assert [entry.id for entry in projected] == [summary]
+
+    asyncio.run(scenario())
+
+
+def test_a_context_edit_hides_its_target() -> None:
+    async def scenario() -> None:
+        store = InMemorySessionStore()
+        await seed(store, turns=2)
+        path = await store.path("s1")
+        await store.append(
+            "s1",
+            [
+                ContextEditEntry(
+                    id="edit",
+                    parent_id=None,
+                    timestamp=sequence_timestamp(),
+                    target_id=path[1].id,
+                )
+            ],
+        )
+
+        projected = project_entries(await store.path("s1"))
+
+        assert [entry.id for entry in projected] == [
+            path[0].id,
+            path[2].id,
+            path[3].id,
+            "edit",
+        ]
+        assert [message.role for message in project(await store.path("s1"))] == [
+            "user",
+            "user",
+            "assistant",
+        ]
 
     asyncio.run(scenario())

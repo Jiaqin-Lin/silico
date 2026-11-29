@@ -33,7 +33,14 @@ from app.store.events import (
 )
 from app.store.input import InputStore
 from app.store.lease import Lease, LeaseBusy, LeaseStore
-from app.store.session import Entry, SessionStore, UnknownEntry, UnknownSession
+from app.store.projection import entry_message
+from app.store.session import (
+    Entry,
+    MessageEntry,
+    SessionStore,
+    UnknownEntry,
+    UnknownSession,
+)
 
 logger = logging.getLogger(__name__)
 
@@ -181,7 +188,8 @@ async def _complete_tool_round(
     results = {
         entry.message.tool_call_id: entry.message
         for entry in path
-        if isinstance(entry.message, ToolResultMessage)
+        if isinstance(entry, MessageEntry)
+        and isinstance(entry.message, ToolResultMessage)
         and entry.message.tool_call_id in call_ids
     }
     missing = [call for call in assistant.tool_calls if call.id not in results]
@@ -205,8 +213,7 @@ async def _complete_tool_round(
         messages = [_failed_result(call, clock) for call in missing]
         await store.append(
             run.session_id,
-            messages,
-            ids=[ids.new_id() for _ in messages],
+            [MessageEntry.of(message, entry_id=ids.new_id()) for message in messages],
             lease=lease,
         )
         return len(messages)
@@ -238,8 +245,13 @@ async def _complete_tool_round(
     ]
     await store.append(
         run.session_id,
-        messages,
-        ids=[assistant_id, *[ids.new_id() for _ in assistant.tool_calls]],
+        [
+            MessageEntry.of(assistant, entry_id=assistant_id),
+            *[
+                MessageEntry.of(_failed_result(call, clock), entry_id=ids.new_id())
+                for call in assistant.tool_calls
+            ],
+        ],
         lease=lease,
     )
     return len(assistant.tool_calls)
@@ -276,7 +288,8 @@ def _last_tool_round(
 def _round_is_no_longer_the_tail(path: list[Entry], stored: Entry) -> bool:
     """A later question or answer means this round already finished."""
     for entry in path[path.index(stored) + 1 :]:
-        if isinstance(entry.message, (UserMessage, AssistantMessage)):
+        message = entry_message(entry)
+        if isinstance(message, (UserMessage, AssistantMessage)):
             return True
     return False
 

@@ -16,6 +16,8 @@ from app.core.clock import SYSTEM_CLOCK, Clock
 from app.core.ids import DEFAULT_IDS, IdSource
 from app.core.messages import (
     AssistantMessage,
+    BranchSummaryMessage,
+    CompactionSummaryMessage,
     Delta,
     Message,
     ModelError,
@@ -29,6 +31,8 @@ from app.core.messages import (
 from app.core.tools import Tool, ToolContext, ToolRegistry, tool
 from app.store import (
     CURRENT,
+    BranchSummaryEntry,
+    CompactionEntry,
     Entry,
     EntryConflict,
     EventBus,
@@ -38,14 +42,16 @@ from app.store import (
     LeaseBusy,
     LeaseLost,
     LeaseStore,
+    MessageEntry,
     ParentRef,
     QueuedInput,
     RunEvent,
     SessionRecord,
     UnknownEntry,
     UnknownSession,
-    same_message,
+    same_entry,
 )
+from app.store.projection import entry_message
 
 
 class FixedClock:
@@ -307,6 +313,53 @@ def assistant(
     )
 
 
+def entries(*messages: Message, ids: Sequence[str] | None = None) -> list[MessageEntry]:
+    """Wrap messages as entries, keeping the ids a test wants to name."""
+    assigned = (
+        list(ids) if ids is not None else [DEFAULT_IDS.new_id() for _ in messages]
+    )
+    if len(assigned) != len(messages):
+        raise ValueError("give one id per message")
+    return [
+        MessageEntry.of(message, entry_id=entry_id)
+        for entry_id, message in zip(assigned, messages, strict=True)
+    ]
+
+
+def sequence_timestamp() -> datetime:
+    """A timestamp for entries a test builds outside a store."""
+    return datetime(2024, 1, 1, 12, 0, tzinfo=UTC)
+
+
+def compaction_row(
+    message: CompactionSummaryMessage, *, entry_id: str
+) -> CompactionEntry:
+    """A compaction entry built from the summary it projects to."""
+    return CompactionEntry(
+        id=entry_id,
+        parent_id=None,
+        timestamp=message.timestamp,
+        summary=message.summary,
+        first_kept_entry_id=message.first_kept_entry_id,
+        tokens_before=message.tokens_before,
+        read_files=list(message.read_files),
+        modified_files=list(message.modified_files),
+    )
+
+
+def branch_row(message: BranchSummaryMessage, *, entry_id: str) -> BranchSummaryEntry:
+    """A branch-summary entry built from the summary it projects to."""
+    return BranchSummaryEntry(
+        id=entry_id,
+        parent_id=None,
+        timestamp=message.timestamp,
+        summary=message.summary,
+        from_id=message.from_id,
+        read_files=list(message.read_files),
+        modified_files=list(message.modified_files),
+    )
+
+
 class InMemoryLeaseStore:
     """The lease table in a dict; expiry is judged by the injected clock."""
 
@@ -512,6 +565,8 @@ class InMemorySessionStore:
         self.inputs = InMemoryInputStore(leases=self.leases, clock=clock, ids=ids)
         self._sessions: dict[str, SessionRecord] = {}
         self._entries: dict[str, Entry] = {}
+        self._owner: dict[str, str] = {}
+        self._order: dict[str, int] = {}
         self._next_ord = 1
         self._clock = clock
         self._ids = ids
@@ -533,20 +588,14 @@ class InMemorySessionStore:
     async def append(
         self,
         session_id: str,
-        messages: Sequence[Message],
+        entries: Sequence[Entry],
         *,
-        ids: Sequence[str] | None = None,
         parent_id: ParentRef = CURRENT,
         lease: Lease | None = None,
     ) -> list[Entry]:
         record = self._require(session_id)
         await self._check_lease(lease)
-        assigned = (
-            list(ids) if ids is not None else [self._ids.new_id() for _ in messages]
-        )
-        if len(assigned) != len(messages):
-            raise ValueError(f"got {len(assigned)} ids for {len(messages)} messages")
-        if len(set(assigned)) != len(assigned):
+        if len({entry.id for entry in entries}) != len(entries):
             raise ValueError("entry ids must be unique within one append")
 
         parent = record.current_entry_id if parent_id is CURRENT else parent_id
@@ -554,45 +603,43 @@ class InMemorySessionStore:
             self._require_entry(session_id, parent)
 
         added: list[Entry] = []
-        for entry_id, message in zip(assigned, messages, strict=True):
-            existing = self._entries.get(entry_id)
+        for entry in entries:
+            existing = self._entries.get(entry.id)
             if existing is not None:
-                if existing.session_id != session_id:
+                if not self._belongs_to(session_id, existing):
                     raise UnknownEntry(
-                        f"entry {entry_id} is not in session {session_id}"
+                        f"entry {entry.id} is not in session {session_id}"
                     )
-                if not same_message(existing.message, message):
+                if not same_entry(existing, entry):
                     raise EntryConflict(
-                        f"entry {entry_id} already exists with different content"
+                        f"entry {entry.id} already exists with different content"
                     )
                 parent = existing.id
                 continue
 
             # A tool call owns its result: retrying the same result under a new
             # entry id must not write it twice.
-            if isinstance(message, ToolResultMessage):
-                prior = self._find_tool_result(session_id, message.tool_call_id)
+            if isinstance(entry, MessageEntry) and isinstance(
+                entry.message, ToolResultMessage
+            ):
+                result = entry.message
+                prior = self._find_tool_result(session_id, result.tool_call_id)
                 if prior is not None:
-                    if not same_message(prior.message, message):
+                    if not same_entry(prior, entry):
                         raise EntryConflict(
-                            f"tool call {message.tool_call_id} already has a "
+                            f"tool call {result.tool_call_id} already has a "
                             "different result"
                         )
                     parent = prior.id
                     continue
 
-            entry = Entry.of(
-                message,
-                session_id=session_id,
-                entry_id=entry_id,
-                parent_id=parent,
-                created_at=self._clock.now(),
-            )
-            stored = replace(entry, ord=self._next_ord)
+            stored = replace(entry, parent_id=parent, timestamp=self._clock.now())
+            self._entries[stored.id] = stored
+            self._owner[stored.id] = session_id
+            self._order[stored.id] = self._next_ord
             self._next_ord += 1
-            self._entries[entry_id] = stored
             added.append(stored)
-            parent = entry_id
+            parent = stored.id
 
         if added and parent != record.current_entry_id:
             self._sessions[session_id] = replace(
@@ -607,7 +654,7 @@ class InMemorySessionStore:
         seen: set[str] = set()
         while cursor is not None:
             entry = self._entries.get(cursor)
-            if entry is None or entry.session_id != session_id:
+            if entry is None or not self._belongs_to(session_id, entry):
                 raise UnknownEntry(f"entry {cursor} is not in session {session_id}")
             if entry.id in seen:
                 raise UnknownEntry(f"entry {entry.id} is its own ancestor")
@@ -620,7 +667,11 @@ class InMemorySessionStore:
     async def messages(
         self, session_id: str, *, up_to: str | None = None
     ) -> list[Message]:
-        return [entry.message for entry in await self.path(session_id, up_to=up_to)]
+        return [
+            message
+            for entry in await self.path(session_id, up_to=up_to)
+            if (message := entry_message(entry)) is not None
+        ]
 
     async def get_entry(self, session_id: str, entry_id: str) -> Entry:
         self._require(session_id)
@@ -632,9 +683,9 @@ class InMemorySessionStore:
             (
                 entry
                 for entry in self._entries.values()
-                if entry.session_id == session_id
+                if self._belongs_to(session_id, entry)
             ),
-            key=lambda entry: entry.ord or 0,
+            key=lambda entry: self._order.get(entry.id, 0),
         )
 
     async def move_to(
@@ -669,11 +720,15 @@ class InMemorySessionStore:
         record = self._sessions.pop(session_id, None)
         if record is None:
             return
-        self._entries = {
-            entry_id: entry
+        removed = {
+            entry_id
             for entry_id, entry in self._entries.items()
-            if entry.session_id != session_id
+            if self._belongs_to(session_id, entry)
         }
+        for entry_id in removed:
+            self._entries.pop(entry_id, None)
+            self._owner.pop(entry_id, None)
+            self._order.pop(entry_id, None)
 
     async def _check_lease(self, lease: Lease | None) -> None:
         if lease is None:
@@ -692,16 +747,20 @@ class InMemorySessionStore:
 
     def _require_entry(self, session_id: str, entry_id: str) -> Entry:
         entry = self._entries.get(entry_id)
-        if entry is None or entry.session_id != session_id:
+        if entry is None or not self._belongs_to(session_id, entry):
             raise UnknownEntry(f"entry {entry_id} is not in session {session_id}")
         return entry
+
+    def _belongs_to(self, session_id: str, entry: Entry) -> bool:
+        return self._owner.get(entry.id) == session_id
 
     def _find_tool_result(self, session_id: str, tool_call_id: str) -> Entry | None:
         return next(
             (
                 entry
                 for entry in self._entries.values()
-                if entry.session_id == session_id
+                if self._belongs_to(session_id, entry)
+                and isinstance(entry, MessageEntry)
                 and isinstance(entry.message, ToolResultMessage)
                 and entry.message.tool_call_id == tool_call_id
             ),

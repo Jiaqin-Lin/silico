@@ -6,7 +6,7 @@ import asyncio
 
 from app.agent.compaction import prepare
 from app.core.messages import CompactionSummaryMessage
-from tests.fakes import InMemorySessionStore
+from tests.fakes import InMemorySessionStore, compaction_row
 from tests.helpers import SUMMARY, seed
 
 
@@ -54,13 +54,15 @@ def test_a_second_compaction_starts_after_the_previous_summary() -> None:
         await store.append(
             "s1",
             [
-                CompactionSummaryMessage(
-                    summary=SUMMARY,
-                    tokens_before=first.tokens_before,
-                    first_kept_entry_id=first.first_kept_entry_id,
+                compaction_row(
+                    CompactionSummaryMessage(
+                        summary=SUMMARY,
+                        tokens_before=first.tokens_before,
+                        first_kept_entry_id=first.first_kept_entry_id,
+                    ),
+                    entry_id="c1",
                 )
             ],
-            ids=["c1"],
         )
 
         second = prepare(await store.path("s1"), keep_recent_tokens=1)

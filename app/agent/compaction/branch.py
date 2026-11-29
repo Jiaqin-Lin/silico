@@ -21,6 +21,7 @@ from app.core.messages import (
 from app.core.tools import Tool
 from app.llm.estimate import estimate_message_tokens
 from app.store import Entry
+from app.store.projection import entry_message
 
 from .resources import collect_resources, format_file_operations
 from .serialize import serialize_conversation
@@ -95,7 +96,12 @@ async def summarize_branch(
         return Summary(text="No content to summarize")
 
     operations = collect_resources(
-        [entry.message for entry in preparation.entries], tools
+        [
+            message
+            for entry in preparation.entries
+            if (message := entry_message(entry)) is not None
+        ],
+        tools,
     )
     prompt = BRANCH_SUMMARY_PROMPT
     if instructions:
@@ -127,8 +133,8 @@ def _branch_messages(entries: Sequence[Entry], token_budget: int) -> list[Messag
     kept: list[Message] = []
     total = 0
     for entry in reversed(entries):
-        message = entry.message
-        if isinstance(message, ToolResultMessage):
+        message = entry_message(entry)
+        if message is None or isinstance(message, ToolResultMessage):
             continue
 
         tokens = estimate_message_tokens(message)

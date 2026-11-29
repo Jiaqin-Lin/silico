@@ -1,7 +1,8 @@
 """Find the cut point: which turns are summarized, and which stay whole.
 
 The cut lands on a user message so the model never receives the second half of
-a turn without its start. Newer turns are kept up to a token budget.
+a turn without its start. Newer turns are kept up to a token budget. Entries
+that carry no message (model changes, renames, edits) are stepped over.
 """
 
 from __future__ import annotations
@@ -9,13 +10,14 @@ from __future__ import annotations
 from dataclasses import dataclass
 
 from app.core.messages import (
-    CompactionSummaryMessage,
     Message,
     UserMessage,
     is_aborted,
 )
 from app.llm.estimate import estimate_message_tokens, estimate_messages_tokens
 from app.store import Entry, project_entries
+from app.store.projection import entry_message
+from app.store.session import CompactionEntry, MessageEntry
 
 
 @dataclass(frozen=True, slots=True)
@@ -32,10 +34,10 @@ def prepare(entries: list[Entry], *, keep_recent_tokens: int) -> Preparation | N
     """Messages to summarize and the entry the kept tail starts at, or None."""
     projected = project_entries(entries)
     start = 0
-    previous: CompactionSummaryMessage | None = None
-    if projected and isinstance(projected[0].message, CompactionSummaryMessage):
+    previous: CompactionEntry | None = None
+    if projected and isinstance(projected[0], CompactionEntry):
         start = 1
-        previous = projected[0].message
+        previous = projected[0]
 
     first_kept = _first_kept(projected, start, keep_recent_tokens)
     if first_kept is None:
@@ -44,7 +46,7 @@ def prepare(entries: list[Entry], *, keep_recent_tokens: int) -> Preparation | N
     messages = [
         entry.message
         for entry in projected[start:first_kept]
-        if not is_aborted(entry.message)
+        if isinstance(entry, MessageEntry) and not is_aborted(entry.message)
     ]
     if not messages:
         return None
@@ -53,11 +55,17 @@ def prepare(entries: list[Entry], *, keep_recent_tokens: int) -> Preparation | N
         messages=messages,
         first_kept_entry_id=projected[first_kept].id,
         previous_summary=None if previous is None else previous.summary,
-        tokens_before=estimate_messages_tokens([entry.message for entry in projected]),
+        tokens_before=_tokens(projected),
         previous_read_files=() if previous is None else tuple(previous.read_files),
         previous_modified_files=(
             () if previous is None else tuple(previous.modified_files)
         ),
+    )
+
+
+def _tokens(entries: list[Entry]) -> int:
+    return estimate_messages_tokens(
+        [message for entry in entries if (message := entry_message(entry)) is not None]
     )
 
 
@@ -67,14 +75,17 @@ def _first_kept(
     candidates = [
         index
         for index in range(start, len(entries))
-        if isinstance(entries[index].message, UserMessage)
+        if isinstance(entries[index], MessageEntry)
+        and isinstance(entries[index].message, UserMessage)
     ]
     if not candidates:
         return None
 
     total = 0
     for index in range(len(entries) - 1, start - 1, -1):
-        total += estimate_message_tokens(entries[index].message)
+        entry = entries[index]
+        if isinstance(entry, MessageEntry):
+            total += estimate_message_tokens(entry.message)
         if total >= keep_recent_tokens:
             kept = next((c for c in candidates if c >= index), candidates[-1])
             return kept if kept > start else None

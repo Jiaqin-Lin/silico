@@ -24,6 +24,7 @@ from tests.fakes import (
     InMemorySessionStore,
     StreamingFakeLLM,
     assistant,
+    entries,
     make_bus,
     make_config,
     make_registry,
@@ -667,17 +668,17 @@ def test_a_round_cut_off_during_a_tool_is_skipped_but_the_rest_is_kept() -> None
     async def scenario() -> None:
         store = InMemorySessionStore()
         await store.ensure("s1", agent="test")
-        await store.append("s1", [UserMessage(content="do it")], ids=["u1"])
+        await store.append("s1", entries(UserMessage(content="do it"), ids=["u1"]))
         # What a run cancelled mid-tool leaves behind: a call with no result.
         await store.append(
             "s1",
-            [
+            entries(
                 assistant(
                     ToolCallContent(id="c1", name="echo", arguments={"text": "hi"}),
                     stop_reason="tool_use",
-                )
-            ],
-            ids=["a1"],
+                ),
+                ids=["a1"],
+            ),
         )
 
         llm = FakeLLM([assistant(TextContent(text="ok"))])
@@ -723,26 +724,30 @@ def test_a_partly_answered_tool_round_is_dropped_whole() -> None:
     async def scenario() -> None:
         store = InMemorySessionStore()
         await store.ensure("s1", agent="test")
-        await store.append("s1", [UserMessage(content="do both")], ids=["u1"])
+        await store.append("s1", entries(UserMessage(content="do both"), ids=["u1"]))
         await store.append(
             "s1",
-            [
+            entries(
                 assistant(
                     ToolCallContent(id="c1", name="echo", arguments={"text": "a"}),
                     ToolCallContent(id="c2", name="echo", arguments={"text": "b"}),
                     stop_reason="tool_use",
-                )
-            ],
-            ids=["a1"],
+                ),
+                ids=["a1"],
+            ),
         )
         # Cancelled after the first result landed: c2 will never have one.
         await store.append(
             "s1",
-            [ToolResultMessage(tool_call_id="c1", tool_name="echo", content="a")],
-            ids=["r1"],
+            entries(
+                ToolResultMessage(tool_call_id="c1", tool_name="echo", content="a"),
+                ids=["r1"],
+            ),
         )
-        await store.append("s1", [UserMessage(content="next")], ids=["u2"])
-        await store.append("s1", [assistant(TextContent(text="after"))], ids=["a2"])
+        await store.append("s1", entries(UserMessage(content="next"), ids=["u2"]))
+        await store.append(
+            "s1", entries(assistant(TextContent(text="after")), ids=["a2"])
+        )
 
         llm = FakeLLM([assistant(TextContent(text="third"))])
         await session_over(
@@ -775,14 +780,12 @@ def test_a_store_failure_ends_the_trace_and_still_raises() -> None:
             super().__init__()
             self.appends = 0
 
-        async def append(
-            self, session_id, messages, *, ids=None, parent_id=None, lease=None
-        ):
+        async def append(self, session_id, entries, *, parent_id=None, lease=None):
             self.appends += 1
             if self.appends == 2:
                 raise RuntimeError("disk on fire")
             return await super().append(
-                session_id, messages, ids=ids, parent_id=parent_id, lease=lease
+                session_id, entries, parent_id=parent_id, lease=lease
             )
 
     async def scenario() -> None:

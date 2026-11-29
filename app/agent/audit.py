@@ -24,7 +24,7 @@ from app.core.ids import DEFAULT_IDS, IdSource
 from app.core.messages import AssistantMessage, Message, ToolResultMessage, Usage
 from app.store.bus import EventBus, RunEvents
 from app.store.events import CompactionReason
-from app.store.session import SessionStore
+from app.store.session import MessageEntry, SessionStore
 
 
 class Auditor:
@@ -123,7 +123,9 @@ class Auditor:
             return
         message, entry_id = self._pending
         self._pending = None
-        await self._store.append(self._session_id, [message], ids=[entry_id])
+        await self._store.append(
+            self._session_id, [MessageEntry.of(message, entry_id=entry_id)]
+        )
 
     def discard_pending(self) -> None:
         """Drop the held-back assistant message; a recovery turn replaces it."""
@@ -232,7 +234,9 @@ class Auditor:
         entry_id = self._message_id or self._ids.new_id()
         if isinstance(message, ToolResultMessage):
             await self.flush()
-            await self._store.append(self._session_id, [message], ids=[entry_id])
+            await self._store.append(
+                self._session_id, [MessageEntry.of(message, entry_id=entry_id)]
+            )
             end = self._tool_ends.pop(message.tool_call_id, None)
             if end is not None:
                 await self._require_run().emit(
@@ -250,7 +254,9 @@ class Auditor:
             self._pending = (message, entry_id)
             await self._emit_message_end(message, message_id=entry_id)
             return
-        await self._store.append(self._session_id, [message], ids=[entry_id])
+        await self._store.append(
+            self._session_id, [MessageEntry.of(message, entry_id=entry_id)]
+        )
         await self._emit_message_end(message, message_id=entry_id)
 
     async def _emit_message_end(

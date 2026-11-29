@@ -6,7 +6,8 @@ assert the shape it promised instead of repeating the walk.
 
 from __future__ import annotations
 
-from app.store import SessionStore
+from app.core.messages import UserMessage
+from app.store import MessageEntry, SessionStore
 
 
 async def assert_no_question_below_a_question(
@@ -21,9 +22,13 @@ async def assert_no_question_below_a_question(
     """
     entries = {entry.id: entry for entry in await store.all_entries(session_id)}
     for entry in entries.values():
-        if entry.kind != "user" or entry.parent_id is None:
+        if (
+            not isinstance(entry, MessageEntry)
+            or not isinstance(entry.message, UserMessage)
+            or entry.parent_id is None
+        ):
             continue
         parent = entries[entry.parent_id]
-        assert parent.kind != "user", (
-            f"question {entry.id} hangs off question {parent.id}"
-        )
+        assert not (
+            isinstance(parent, MessageEntry) and isinstance(parent.message, UserMessage)
+        ), f"question {entry.id} hangs off question {parent.id}"

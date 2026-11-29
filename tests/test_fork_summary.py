@@ -16,11 +16,13 @@ from app.core.messages import (
     UserMessage,
 )
 from app.core.tools import ToolRegistry
+from app.store import BranchSummaryEntry
 from tests.fakes import (
     FakeLLM,
     InMemorySessionStore,
     assistant,
     declared_registry,
+    entries,
     make_bus,
     make_config,
     make_registry,
@@ -48,14 +50,14 @@ def make_session(
 async def seed_branch(store: InMemorySessionStore) -> str:
     """An answer, then a follow-up in which tools read and change files."""
     await store.ensure("s1", agent="tester")
-    await store.append("s1", [UserMessage(content="the question")], ids=["u0"])
+    await store.append("s1", entries(UserMessage(content="the question"), ids=["u0"]))
     await store.append(
-        "s1", [assistant(TextContent(text="the first answer"))], ids=["a0"]
+        "s1", entries(assistant(TextContent(text="the first answer")), ids=["a0"])
     )
-    await store.append("s1", [UserMessage(content="read it")], ids=["u1"])
+    await store.append("s1", entries(UserMessage(content="read it"), ids=["u1"]))
     await store.append(
         "s1",
-        [
+        entries(
             assistant(
                 TextContent(text="looking"),
                 ToolCallContent(id="c1", name="look", arguments={"path": "a.txt"}),
@@ -63,20 +65,22 @@ async def seed_branch(store: InMemorySessionStore) -> str:
                 # A tool whose name is familiar but that declares nothing.
                 ToolCallContent(id="c3", name="read", arguments={"path": "c.txt"}),
                 stop_reason="tool_use",
-            )
-        ],
-        ids=["a1"],
+            ),
+            ids=["a1"],
+        ),
     )
     await store.append(
         "s1",
-        [
+        entries(
             ToolResultMessage(tool_call_id="c1", tool_name="look", content="seen"),
             ToolResultMessage(tool_call_id="c2", tool_name="change", content="changed"),
             ToolResultMessage(tool_call_id="c3", tool_name="read", content="read"),
-        ],
-        ids=["t1", "t2", "t3"],
+            ids=["t1", "t2", "t3"],
+        ),
     )
-    await store.append("s1", [assistant(TextContent(text="all done"))], ids=["a2"])
+    await store.append(
+        "s1", entries(assistant(TextContent(text="all done")), ids=["a2"])
+    )
     return "a0"
 
 
@@ -219,10 +223,10 @@ def test_the_summary_lands_under_the_fork_point_and_before_the_new_question() ->
         summary = path[2]
         assert summary.id == result.summary_entry_id
         assert summary.parent_id == target
-        assert isinstance(summary.message, BranchSummaryMessage)
-        assert summary.message.from_id == "a2"
-        assert summary.message.summary.startswith(BRANCH_SUMMARY_PREAMBLE)
-        assert "the branch summary" in summary.message.summary
+        assert isinstance(summary, BranchSummaryEntry)
+        assert summary.from_id == "a2"
+        assert summary.summary.startswith(BRANCH_SUMMARY_PREAMBLE)
+        assert "the branch summary" in summary.summary
 
         # The summary request reads the abandoned branch, not the new question.
         prompt = llm.requests[0]["messages"][1].content
@@ -301,11 +305,11 @@ def test_branch_files_come_from_the_declaration_not_the_tool_name() -> None:
             summarize=True,
         )
 
-        summary = [
-            entry.message
+        summary = next(
+            entry.to_message()
             for entry in await store.path("s1")
-            if entry.kind == "branchSummary"
-        ][0]
+            if isinstance(entry, BranchSummaryEntry)
+        )
         assert isinstance(summary, BranchSummaryMessage)
         assert summary.read_files == ["a.txt"]
         assert summary.modified_files == ["b.txt"]

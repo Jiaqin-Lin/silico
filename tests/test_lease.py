@@ -24,7 +24,7 @@ from app.store import (
 )
 from app.store.lease_postgres import PostgresLeaseStore
 from app.store.session_postgres import PostgresSessionStore
-from tests.fakes import FixedClock, InMemorySessionStore
+from tests.fakes import FixedClock, InMemorySessionStore, entries
 from tests.pg import postgres
 
 Expire = Callable[[str], Awaitable[None]]
@@ -109,21 +109,23 @@ def test_a_write_from_an_expired_holder_is_refused(backend: str) -> None:
         await start(store)
         old = await leases.acquire("s1", holder="host-a", ttl_s=1)
         old_view = LeasedSessionStore(store, old)
-        await old_view.append("s1", [UserMessage(content="before")], ids=["u1"])
+        await old_view.append("s1", entries(UserMessage(content="before"), ids=["u1"]))
 
         await expire("s1")
         new = await leases.acquire("s1", holder="host-b", ttl_s=60)
 
         # The epoch turned over, so the old holder may not write any more.
         with pytest.raises(LeaseLost):
-            await old_view.append("s1", [UserMessage(content="stale")], ids=["u2"])
+            await old_view.append(
+                "s1", entries(UserMessage(content="stale"), ids=["u2"])
+            )
         with pytest.raises(LeaseLost):
             await old_view.move_to("s1", None)
         with pytest.raises(LeaseLost):
             await old_view.set_model("s1", "other-model")
 
         new_view = LeasedSessionStore(store, new)
-        await new_view.append("s1", [UserMessage(content="fresh")], ids=["u3"])
+        await new_view.append("s1", entries(UserMessage(content="fresh"), ids=["u3"]))
         assert [entry.id for entry in await store.path("s1")] == ["u1", "u3"]
 
     run(backend, scene)

@@ -406,34 +406,34 @@ close() -> None
 
 这一阶段只改存储的形状，`bootstrap` 仍然接 PostgreSQL，程序行为不变。
 
-- [ ] `store/session.py`：`Entry` 改成带标签的联合（`type` 决定分支），公共字段是
+- [x] `store/session.py`：`Entry` 改成带标签的联合（`type` 决定分支），公共字段是
       `id` / `parent_id` / `timestamp`；`message` entry 才带 `message` 字段。
       加 `SessionHeader`、新的 `SessionRecord`；`SessionRecord` 暂时保留 `model` /
       `current_entry_id`，因为 PostgreSQL 实现还在用，阶段 2 再删。
-- [ ] `store/projection.py`：`project_entries` 处理 compaction 和 `context_edit`；
+- [x] `store/projection.py`：`project_entries` 处理 compaction 和 `context_edit`；
       `project` 负责 entry → message。
-- [ ] `agent/compaction/{prepare,resources,serialize,branch}.py`：按 entry 的 payload 读，
+- [x] `agent/compaction/{prepare,resources,serialize,branch}.py`：按 entry 的 payload 读，
       跳过非 `message` entry 再算 token 和切点。
-- [ ] `agent/session.py`：构造 compaction / branch_summary entry 的地方跟着改；
+- [x] `agent/session.py`：构造 compaction / branch_summary entry 的地方跟着改；
       这一阶段不碰会话流程。
-- [ ] `store/session_postgres.py`：读写时在旧 `kind`（`compactionSummary` /
+- [x] `store/session_postgres.py`：读写时在旧 `kind`（`compactionSummary` /
       `branchSummary`）和新 entry 类型之间映射。阶段 1 不写新类型，所以不加迁移。
-- [ ] `tests/fakes.py::InMemorySessionStore`：按新的 `Entry` 存。
-- [ ] `store/session_file.py`：加载、首次写、追加、叶子、`flock`、目录布局、`find` /
+- [x] `tests/fakes.py::InMemorySessionStore`：按新的 `Entry` 存。
+- [x] `store/session_file.py`：加载、首次写、追加、叶子、`flock`、目录布局、`find` /
       `list` / `delete`、写失败截断。
-- [ ] 新增 `tests/test_session_file.py`。
+- [x] 新增 `tests/test_session_file.py`。
 
 验收：
 
-- [ ] 既有行为测试通过。断言可以随 `Entry` 的构造方式调整，但被验证的行为不变。
-- [ ] 新测试覆盖：目录布局（含长路径回退）、header 校验、`version > 1` 拒绝、首次写建文件、
+- [x] 既有行为测试通过。断言可以随 `Entry` 的构造方式调整，但被验证的行为不变。
+- [x] 新测试覆盖：目录布局（含长路径回退）、header 校验、`version > 1` 拒绝、首次写建文件、
       追加后重新加载、尾部半行、中间坏行、缺 `parent_id`、重复 id、叶子、compaction 投影、
       `context_edit` 投影、`find` / `list` / `delete`、`find` 只扫给定 `cwd` 的目录
       （别的目录里的同 id 文件找不到）、写失败后文件仍以 `\n` 结尾且下一条可读、
       `flock` 挡住第二个打开者、所有 entry 类型的 round-trip
       （含 `model_change` / `thinking_level_change` / `session_info` / `context_edit`）。
-- [ ] 文件存储在阶段 1 没有被 `bootstrap` 使用。
-- [ ] 没有新增迁移。
+- [x] 文件存储在阶段 1 没有被 `bootstrap` 使用。
+- [x] 没有新增迁移。
 
 ### 阶段 2：会话层切到文件
 

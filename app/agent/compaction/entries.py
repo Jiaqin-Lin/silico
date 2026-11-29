@@ -4,8 +4,9 @@ from __future__ import annotations
 
 from collections.abc import Sequence
 from dataclasses import dataclass
+from datetime import UTC, datetime
 
-from app.core.messages import CompactionSummaryMessage
+from app.store.session import CompactionEntry
 
 from .prepare import Preparation
 
@@ -22,11 +23,16 @@ def compaction_entry(
     preparation: Preparation,
     summary: str,
     *,
+    entry_id: str,
     read_files: Sequence[str] = (),
     modified_files: Sequence[str] = (),
-) -> CompactionSummaryMessage:
-    """The message that replaces the summarized turns in the model context."""
-    return CompactionSummaryMessage(
+    timestamp: datetime | None = None,
+) -> CompactionEntry:
+    """The entry that replaces the summarized turns in the model context."""
+    return CompactionEntry(
+        id=entry_id,
+        parent_id=None,
+        timestamp=timestamp or datetime.now(UTC),
         summary=summary,
         tokens_before=preparation.tokens_before,
         first_kept_entry_id=preparation.first_kept_entry_id,

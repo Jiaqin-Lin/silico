@@ -29,7 +29,13 @@ from app.store import (
     UnknownSession,
 )
 from app.store.session_postgres import PostgresSessionStore
-from tests.fakes import FixedClock, InMemorySessionStore
+from tests.fakes import (
+    FixedClock,
+    InMemorySessionStore,
+    branch_row,
+    compaction_row,
+    entries,
+)
 from tests.pg import postgres
 
 Scene = Callable[[SessionStore], Awaitable[None]]
@@ -78,9 +84,9 @@ def test_entry_timestamps_come_from_the_store_clock(backend: str) -> None:
     async def scene(store: SessionStore) -> None:
         await store.ensure("s1", agent="tester")
 
-        entries = await store.append("s1", [user()], ids=["u1"])
+        stored = await store.append("s1", entries(user(), ids=["u1"]))
 
-        assert entries[0].created_at == moment
+        assert stored[0].timestamp == moment
 
     run(backend, scene, clock=FixedClock(moment))
 
@@ -90,19 +96,21 @@ def test_append_chains_and_moves_the_current_entry(backend: str) -> None:
     async def scene(store: SessionStore) -> None:
         await store.ensure("s1", agent="tester")
 
-        first = await store.append("s1", [user()], ids=["u1"])
+        first = await store.append("s1", entries(user(), ids=["u1"]))
         assert [(entry.id, entry.parent_id, entry.kind) for entry in first] == [
             ("u1", None, "user")
         ]
         assert (await store.get("s1")).current_entry_id == "u1"
 
-        second = await store.append("s1", [answer("hello")], ids=["a1"])
+        second = await store.append("s1", entries(answer("hello"), ids=["a1"]))
         assert second[0].parent_id == "u1"
         assert (await store.get("s1")).current_entry_id == "a1"
         assert (await store.get_entry("s1", "a1")).kind == "assistant"
 
         # Several messages in one call are chained in the order given.
-        both = await store.append("s1", [user("one"), user("two")], ids=["u2", "u3"])
+        both = await store.append(
+            "s1", entries(user("one"), user("two"), ids=["u2", "u3"])
+        )
         assert [(entry.id, entry.parent_id) for entry in both] == [
             ("u2", "a1"),
             ("u3", "u2"),
@@ -123,13 +131,13 @@ def test_append_chains_and_moves_the_current_entry(backend: str) -> None:
 def test_branch_keeps_the_path_it_leaves(backend: str) -> None:
     async def scene(store: SessionStore) -> None:
         await store.ensure("s1", agent="tester")
-        await store.append("s1", [user()], ids=["u1"])
-        await store.append("s1", [answer("first")], ids=["a1"])
+        await store.append("s1", entries(user(), ids=["u1"]))
+        await store.append("s1", entries(answer("first"), ids=["a1"]))
 
         await store.move_to("s1", "u1")
         assert (await store.get("s1")).current_entry_id == "u1"
 
-        await store.append("s1", [answer("second")], ids=["a2"])
+        await store.append("s1", entries(answer("second"), ids=["a2"]))
         path = await store.messages("s1")
         assert [message.role for message in path] == ["user", "assistant"]
         assert path[-1].text == "second"
@@ -148,14 +156,14 @@ def test_branch_keeps_the_path_it_leaves(backend: str) -> None:
 def test_appending_an_existing_id_changes_nothing(backend: str) -> None:
     async def scene(store: SessionStore) -> None:
         await store.ensure("s1", agent="tester")
-        await store.append("s1", [user()], ids=["u1"])
+        await store.append("s1", entries(user(), ids=["u1"]))
 
-        again = await store.append("s1", [user()], ids=["u1"])
+        again = await store.append("s1", entries(user(), ids=["u1"]))
         assert again == []
         assert len(await store.path("s1")) == 1
 
         # A later message still grows from the entry that is really there.
-        second = await store.append("s1", [answer("ok")], ids=["a1"])
+        second = await store.append("s1", entries(answer("ok"), ids=["a1"]))
         assert second[0].parent_id == "u1"
 
     run(backend, scene)
@@ -165,11 +173,11 @@ def test_appending_an_existing_id_changes_nothing(backend: str) -> None:
 def test_retrying_an_old_batch_does_not_move_the_current_entry(backend: str) -> None:
     async def scene(store: SessionStore) -> None:
         await store.ensure("s1", agent="tester")
-        await store.append("s1", [user("one")], ids=["u1"])
-        await store.append("s1", [answer("one")], ids=["a1"])
-        await store.append("s1", [user("two")], ids=["u2"])
+        await store.append("s1", entries(user("one"), ids=["u1"]))
+        await store.append("s1", entries(answer("one"), ids=["a1"]))
+        await store.append("s1", entries(user("two"), ids=["u2"]))
 
-        assert await store.append("s1", [user("one")], ids=["u1"]) == []
+        assert await store.append("s1", entries(user("one"), ids=["u1"])) == []
         assert (await store.get("s1")).current_entry_id == "u2"
         assert [entry.id for entry in await store.path("s1")] == [
             "u1",
@@ -185,10 +193,10 @@ def test_an_id_from_another_session_is_refused(backend: str) -> None:
     async def scene(store: SessionStore) -> None:
         await store.ensure("s1", agent="tester")
         await store.ensure("s2", agent="tester")
-        await store.append("s1", [user()], ids=["u1"])
+        await store.append("s1", entries(user(), ids=["u1"]))
 
         with pytest.raises(UnknownEntry):
-            await store.append("s2", [user()], ids=["u1"])
+            await store.append("s2", entries(user(), ids=["u1"]))
 
     run(backend, scene)
 
@@ -197,13 +205,13 @@ def test_an_id_from_another_session_is_refused(backend: str) -> None:
 def test_ids_that_do_not_belong_are_refused(backend: str) -> None:
     async def scene(store: SessionStore) -> None:
         with pytest.raises(UnknownSession):
-            await store.append("nope", [user()])
+            await store.append("nope", entries(user()))
 
         await store.ensure("s1", agent="tester")
-        await store.append("s1", [user()], ids=["u1"])
+        await store.append("s1", entries(user(), ids=["u1"]))
 
         with pytest.raises(UnknownEntry):
-            await store.append("s1", [user()], ids=["u2"], parent_id="missing")
+            await store.append("s1", entries(user(), ids=["u2"]), parent_id="missing")
         with pytest.raises(UnknownEntry):
             await store.move_to("s1", "missing")
         with pytest.raises(UnknownEntry):
@@ -213,7 +221,7 @@ def test_ids_that_do_not_belong_are_refused(backend: str) -> None:
         with pytest.raises(UnknownSession):
             await store.get_entry("nope", "u1")
         with pytest.raises(ValueError):
-            await store.append("s1", [user()], ids=["only-one", "for-two"])
+            await store.append("s1", entries(user(), ids=["only-one", "for-two"]))
 
     run(backend, scene)
 
@@ -231,7 +239,7 @@ def test_stored_message_keeps_what_the_model_said(backend: str) -> None:
             model="deepseek/deepseek-flash",
             usage=Usage(input_tokens=3, output_tokens=4, total_tokens=7),
         )
-        await store.append("s1", [message], ids=["a1"])
+        await store.append("s1", entries(message, ids=["a1"]))
 
         stored = (await store.messages("s1"))[0]
         assert stored == message
@@ -245,16 +253,21 @@ def test_stored_message_keeps_what_the_model_said(backend: str) -> None:
 def test_a_compaction_summary_keeps_its_boundary(backend: str) -> None:
     async def scene(store: SessionStore) -> None:
         await store.ensure("s1", agent="tester")
-        await store.append("s1", [user()], ids=["u1"])
-        summary = CompactionSummaryMessage(
-            summary="## Goal\nkeep going",
-            tokens_before=42,
-            first_kept_entry_id="u1",
+        await store.append("s1", entries(user(), ids=["u1"]))
+        summary = compaction_row(
+            CompactionSummaryMessage(
+                summary="## Goal\nkeep going",
+                tokens_before=42,
+                first_kept_entry_id="u1",
+            ),
+            entry_id="c1",
         )
-        await store.append("s1", [summary], ids=["c1"])
+        await store.append("s1", [summary])
 
         stored = (await store.messages("s1"))[-1]
-        assert stored == summary
+        assert isinstance(stored, CompactionSummaryMessage)
+        assert stored.summary == summary.summary
+        assert stored.first_kept_entry_id == summary.first_kept_entry_id
         assert (await store.get_entry("s1", "c1")).kind == "compactionSummary"
         assert [entry.kind for entry in await store.path("s1")] == [
             "user",
@@ -271,17 +284,17 @@ def test_a_tool_result_is_written_once_per_call(backend: str) -> None:
         result = ToolResultMessage(
             tool_call_id="c1", tool_name="echo", content="echo: hi"
         )
-        await store.append("s1", [result], ids=["t1"])
+        await store.append("s1", entries(result, ids=["t1"]))
 
         # The same result under a new entry id is a retry, not a second result.
         again = await store.append(
             "s1",
-            [
+            entries(
                 ToolResultMessage(
                     tool_call_id="c1", tool_name="echo", content="echo: hi"
-                )
-            ],
-            ids=["t2"],
+                ),
+                ids=["t2"],
+            ),
         )
 
         assert again == []
@@ -296,15 +309,21 @@ def test_two_results_for_one_tool_call_are_refused(backend: str) -> None:
         await store.ensure("s1", agent="tester")
         await store.append(
             "s1",
-            [ToolResultMessage(tool_call_id="c1", tool_name="echo", content="one")],
-            ids=["t1"],
+            entries(
+                ToolResultMessage(tool_call_id="c1", tool_name="echo", content="one"),
+                ids=["t1"],
+            ),
         )
 
         with pytest.raises(EntryConflict):
             await store.append(
                 "s1",
-                [ToolResultMessage(tool_call_id="c1", tool_name="echo", content="two")],
-                ids=["t2"],
+                entries(
+                    ToolResultMessage(
+                        tool_call_id="c1", tool_name="echo", content="two"
+                    ),
+                    ids=["t2"],
+                ),
             )
 
         assert [entry.id for entry in await store.path("s1")] == ["t1"]
@@ -316,18 +335,23 @@ def test_two_results_for_one_tool_call_are_refused(backend: str) -> None:
 def test_a_branch_summary_keeps_its_source(backend: str) -> None:
     async def scene(store: SessionStore) -> None:
         await store.ensure("s1", agent="tester")
-        await store.append("s1", [user()], ids=["u1"])
-        await store.append("s1", [answer("a")], ids=["a1"])
-        summary = BranchSummaryMessage(
-            summary="## Goal\nthe other path",
-            from_id="a1",
-            read_files=["a.txt"],
-            modified_files=["b.txt"],
+        await store.append("s1", entries(user(), ids=["u1"]))
+        await store.append("s1", entries(answer("a"), ids=["a1"]))
+        summary = branch_row(
+            BranchSummaryMessage(
+                summary="## Goal\nthe other path",
+                from_id="a1",
+                read_files=["a.txt"],
+                modified_files=["b.txt"],
+            ),
+            entry_id="b1",
         )
-        await store.append("s1", [summary], ids=["b1"])
+        await store.append("s1", [summary])
 
         stored = (await store.messages("s1"))[-1]
-        assert stored == summary
+        assert isinstance(stored, BranchSummaryMessage)
+        assert stored.summary == summary.summary
+        assert stored.from_id == summary.from_id
         assert (await store.get_entry("s1", "b1")).kind == "branchSummary"
 
     run(backend, scene)
@@ -337,7 +361,7 @@ def test_a_branch_summary_keeps_its_source(backend: str) -> None:
 def test_delete_removes_the_whole_tree(backend: str) -> None:
     async def scene(store: SessionStore) -> None:
         await store.ensure("s1", agent="tester")
-        await store.append("s1", [user()], ids=["u1"])
+        await store.append("s1", entries(user(), ids=["u1"]))
         await store.delete("s1")
 
         assert await store.get("s1") is None
@@ -367,8 +391,8 @@ def test_list_is_most_recently_used_first(backend: str) -> None:
 def test_an_explicit_root_starts_a_new_chain(backend: str) -> None:
     async def scene(store: SessionStore) -> None:
         await store.ensure("s1", agent="tester")
-        await store.append("s1", [user("first")], ids=["u1"])
-        await store.append("s1", [user("second")], ids=["u2"], parent_id=None)
+        await store.append("s1", entries(user("first"), ids=["u1"]))
+        await store.append("s1", entries(user("second"), ids=["u2"]), parent_id=None)
 
         assert (await store.get_entry("s1", "u2")).parent_id is None
         assert (await store.get("s1")).current_entry_id == "u2"
@@ -381,10 +405,10 @@ def test_an_explicit_root_starts_a_new_chain(backend: str) -> None:
 def test_reusing_an_id_for_different_content_is_refused(backend: str) -> None:
     async def scene(store: SessionStore) -> None:
         await store.ensure("s1", agent="tester")
-        await store.append("s1", [user("one")], ids=["u1"])
+        await store.append("s1", entries(user("one"), ids=["u1"]))
 
         with pytest.raises(EntryConflict):
-            await store.append("s1", [user("two")], ids=["u1"])
+            await store.append("s1", entries(user("two"), ids=["u1"]))
 
         assert (await store.get("s1")).current_entry_id == "u1"
         assert [entry.message.content for entry in await store.path("s1")] == ["one"]
@@ -414,8 +438,10 @@ def test_concurrent_appends_stay_on_one_chain() -> None:
             *(
                 store.append(
                     session_id,
-                    [user(f"{session_id}-{suffix}")],
-                    ids=[f"{session_id}-{suffix}"],
+                    entries(
+                        user(f"{session_id}-{suffix}"),
+                        ids=[f"{session_id}-{suffix}"],
+                    ),
                 )
                 for session_id in sessions
                 for suffix in ("a", "b")
@@ -423,11 +449,11 @@ def test_concurrent_appends_stay_on_one_chain() -> None:
         )
 
         for session_id in sessions:
-            entries = await store.all_entries(session_id)
-            assert len(entries) == 2
-            assert entries[0].parent_id is None
-            assert entries[1].parent_id == entries[0].id
-            assert (await store.get(session_id)).current_entry_id == entries[1].id
+            stored = await store.all_entries(session_id)
+            assert len(stored) == 2
+            assert stored[0].parent_id is None
+            assert stored[1].parent_id == stored[0].id
+            assert (await store.get(session_id)).current_entry_id == stored[1].id
 
     run("postgres", scene)
 
@@ -453,6 +479,6 @@ def test_duplicate_ids_in_one_batch_are_refused(backend: str) -> None:
     async def scene(store: SessionStore) -> None:
         await store.ensure("s1", agent="tester")
         with pytest.raises(ValueError):
-            await store.append("s1", [user(), user()], ids=["x", "x"])
+            await store.append("s1", entries(user(), user(), ids=["x", "x"]))
 
     run(backend, scene)

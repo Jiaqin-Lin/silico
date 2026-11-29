@@ -16,13 +16,14 @@ from app.core.messages import (
     Usage,
     UserMessage,
 )
-from app.store import RunEvent, project
+from app.store import CompactionEntry, RunEvent, project
 from tests.fakes import (
     FakeLLM,
     GatedLLM,
     InMemorySessionStore,
     assistant,
     declared_registry,
+    entries,
     make_bus,
     make_config,
     make_registry,
@@ -46,11 +47,11 @@ def test_manual_compaction_writes_a_summary_entry() -> None:
         assert prompt.endswith("Additional focus: the open questions")
         path = await store.path("s1")
         entry = path[-1]
-        assert isinstance(entry.message, CompactionSummaryMessage)
+        assert isinstance(entry, CompactionEntry)
         assert entry.id == result.entry_id
-        assert entry.message.summary == SUMMARY
-        assert entry.message.first_kept_entry_id in {item.id for item in path}
-        assert entry.message.tokens_before == result.tokens_before == 412
+        assert entry.summary == SUMMARY
+        assert entry.first_kept_entry_id in {item.id for item in path}
+        assert entry.tokens_before == result.tokens_before == 412
         assert result.tokens_after < result.tokens_before
 
     asyncio.run(scenario())
@@ -60,10 +61,10 @@ def test_manual_compaction_writes_the_files_the_tools_declared() -> None:
     async def scenario() -> None:
         store = InMemorySessionStore()
         await store.ensure("s1", agent="tester")
-        await store.append("s1", [UserMessage(content="work on files")])
+        await store.append("s1", entries(UserMessage(content="work on files")))
         await store.append(
             "s1",
-            [
+            entries(
                 assistant(
                     ToolCallContent(id="c1", name="look", arguments={"path": "a.txt"}),
                     ToolCallContent(
@@ -71,18 +72,18 @@ def test_manual_compaction_writes_the_files_the_tools_declared() -> None:
                     ),
                     stop_reason="tool_use",
                 )
-            ],
+            ),
         )
         await store.append(
             "s1",
-            [
+            entries(
                 ToolResultMessage(tool_call_id="c1", tool_name="look", content="seen"),
                 ToolResultMessage(
                     tool_call_id="c2", tool_name="change", content="changed"
                 ),
-            ],
+            ),
         )
-        await store.append("s1", [UserMessage(content="keep this turn")])
+        await store.append("s1", entries(UserMessage(content="keep this turn")))
 
         llm = FakeLLM([assistant(TextContent(text=SUMMARY))])
         loop = session_over(
@@ -97,11 +98,11 @@ def test_manual_compaction_writes_the_files_the_tools_declared() -> None:
             config=make_config(tools=("look", "change"), keep_recent_tokens=1),
         )
 
-        summary = [
-            entry.message
+        summary = next(
+            entry.to_message()
             for entry in await store.path("s1")
-            if isinstance(entry.message, CompactionSummaryMessage)
-        ][0]
+            if isinstance(entry, CompactionEntry)
+        )
         assert summary.read_files == ["a.txt"]
         assert summary.modified_files == ["b.txt"]
         assert "<read-files>\na.txt\n</read-files>" in summary.summary

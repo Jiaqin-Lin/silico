@@ -6,7 +6,7 @@ import asyncio
 
 from app.agent.compaction import collect_branch_entries
 from app.core.messages import UserMessage
-from tests.fakes import InMemorySessionStore, assistant
+from tests.fakes import InMemorySessionStore, assistant, entries
 from tests.helpers import seed
 
 
@@ -42,8 +42,8 @@ def test_a_fork_from_the_first_turn_shares_only_the_question() -> None:
     async def scenario() -> None:
         store = InMemorySessionStore()
         await store.ensure("s1", agent="tester")
-        first = await store.append("s1", [UserMessage(content="the question")])
-        await store.append("s1", [assistant()])
+        first = await store.append("s1", entries(UserMessage(content="the question")))
+        await store.append("s1", entries(assistant()))
 
         branch = collect_branch_entries(await store.path("s1"), first)
 
