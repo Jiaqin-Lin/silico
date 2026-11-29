@@ -2,11 +2,11 @@
 
 A run is dead when the store still calls it running and its session has no live
 lease. Recovery takes the session lease (which bumps the fencing epoch) when the
-session still exists, writes the missing tool results, and appends the
-`run_failed` event that makes the run terminal. A deleted session has no
-transcript to repair, but its run still gets the terminal event. Nothing here
-trusts an in-memory flag: another process may have died, and the lease row is
-the only evidence that it did.
+session still exists, writes the missing tool results, closes the messages the
+run never delivered, and appends the `run_failed` event that makes the run
+terminal. A deleted session has no transcript to repair, but its run still gets
+the terminal event. Nothing here trusts an in-memory flag: another process may
+have died, and the lease row is the only evidence that it did.
 """
 
 from __future__ import annotations
@@ -31,6 +31,7 @@ from app.store.events import (
     RunState,
     validate_payload,
 )
+from app.store.input import InputStore
 from app.store.lease import Lease, LeaseBusy, LeaseStore
 from app.store.session import Entry, SessionStore, UnknownEntry, UnknownSession
 
@@ -55,12 +56,13 @@ async def reap_dead_runs(
     *,
     store: SessionStore,
     leases: LeaseStore,
+    inputs: InputStore,
     events: EventStore,
     ids: IdSource = DEFAULT_IDS,
     clock: Clock = SYSTEM_CLOCK,
     lease_ttl_s: float = 60.0,
 ) -> list[ReapedRun]:
-    """Fail every running run whose lease is gone, and close its half round."""
+    """Fail every running run whose lease is gone, and close its round and queue."""
     if lease_ttl_s <= 0:
         raise ValueError("lease_ttl_s must be positive")
 
@@ -81,6 +83,10 @@ async def reap_dead_runs(
             lease = None
 
         try:
+            if lease is not None:
+                # The dead run's messages can never be delivered; the sender
+                # should see that instead of a row that waits forever.
+                await inputs.abandon(run.session_id, epoch=lease.epoch)
             result = await _reap_run(
                 run,
                 store=store,

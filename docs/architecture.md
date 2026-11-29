@@ -196,8 +196,12 @@ app/agent/audit.py         内存事件怎么变成存档事件
     - 出错：`fail_run(...)`，带错误信息。
     - 被取消：`cancel_run(...)`，然后继续抛 `CancelledError`，不返回结果。
 
-16. **清理**
-    - 清掉这场运行没读走的排队消息（只清属于当前 `epoch` 的）。
+16. **收尾**
+    - 把这场运行的排队消息收掉：被取走的标成 `done`（正常结束）或 `unanswered`
+      （带上停止原因）；没被取走的标成 `unanswered` / `run_ended`。不删行，
+      发消息的人随时能查到自己那条最后怎么了。
+    - 上一代遗留、还能读到的消息不可能再送达，新的运行一拿到租约就标成
+      `unanswered` / `aborted`。
     - 停掉续租任务，释放租约。
     - 返回 `RunResult`：输出文本、步数、用量、停止原因、本次产生的消息。
       如果你想读整条分支，用 `runtime.store.path(session_id)`。
@@ -289,7 +293,7 @@ bootstrap.py                    唯一组装点：把上面全部接起来
 | 文件 | 里面有什么 | 职责 |
 | --- | --- | --- |
 | `session.py` | `AgentSession`、`RunResult`、`ForkResult`、`SessionBusy` 等 | 对外的主入口：`say`、`fork`、`compact`、`steer`、`follow_up`。负责租约、初始上下文、各个钩子、收尾。 |
-| `queue.py` | `InputQueue` | 队列的一层薄包装：每次只取一条，按代次隔离。 |
+| `queue.py` | `InputQueue` | 队列的一层薄包装：每次只取一条，按代次隔离，收尾时标下每一条的下场。 |
 | `context.py` | `transform_context`、`convert_to_llm`、`compose_system_prompt`、`context_messages` | 决定模型看到什么：system prompt、技能目录、去掉半轮和中断的回答。 |
 | `audit.py` | `Auditor` | 把 `AgentEvent` 翻译成 `RunEvent`，分配条目 id，控制 assistant 消息什么时候落库。 |
 | `config.py` | `AgentConfig`、`load_agent_config` | 读 YAML。未知字段直接报错。 |
@@ -301,7 +305,7 @@ bootstrap.py                    唯一组装点：把上面全部接起来
 | `compaction/serialize.py` | `serialize_conversation` | 把消息串成纯文本，放进摘要请求。 |
 | `compaction/resources.py` | `collect_resources`、`format_file_operations` | 问每个工具“这次调用读过/改过什么”，汇总成摘要末尾的文件清单。 |
 | `compaction/errors.py` | `CompactionError`、`NothingToCompact`、`NothingToSummarize` | 压缩失败、没有可压缩内容、fork 时没有可摘要的分支。 |
-| `reaper.py` | `reap_dead_runs`、`ReapedRun` | 启动时把死掉的运行判失败，补齐缺失的工具结果。 |
+| `reaper.py` | `reap_dead_runs`、`ReapedRun` | 启动时把死掉的运行判失败，补齐缺失的工具结果，收掉它的排队消息。 |
 
 ### 5.5 其它
 
@@ -423,12 +427,26 @@ user: 问题 A
 
 - A 进程可以给 B 进程正在跑的会话插话。
 - 每条消息带着写入时的代次，只会交给持有那个代次的运行。
-- 运行结束时，属于它的、还没被取走的消息会被清掉，不会流到下一场运行。
 - 每次轮询只取一条：连续几条插话会分散到连续的几轮里，而不是一次全塞进去，
   让模型跳过本来要做的那一轮。
 
+每行还记着自己的下场，所以发消息的人不用猜：
+
+| `status` | 含义 |
+| --- | --- |
+| `queued` | 还在等，没人取 |
+| `placed` | 已经放进某一轮，模型看过或即将看到 |
+| `done` | 那场运行正常结束 |
+| `unanswered` | 没有拿到回答，`reason` 说明为什么 |
+
+`reason` 有四种：`max_steps`（工具轮用完了）、`error`（模型或运行失败）、
+`aborted`（被取消，或者上一个进程死了）、`run_ended`（取到之前运行就结束了）。
+行不会被删掉，所以任何时刻都能按 id 查到。
+
+`steer()` / `follow_up()` 返回这个 id，`AgentSession.input_state()` 拿它查。
+
 代码：`app/store/input_postgres.py`、`app/agent/queue.py`、
-`AgentSession` 里的 `take_steering` / `take_follow_up`。
+`AgentSession` 里的 `take_steering` / `take_follow_up` / `input_state`。
 
 ### 7.6 压缩
 
@@ -488,8 +506,10 @@ user: 问题 A
 1. 列出所有 `running` 的运行。
 2. 如果它的会话还有有效租约，说明有人正在跑，跳过。
 3. 否则申请租约（这会顺带把代次加一，让可能还活着的旧进程无法再写）。
-4. 找出最后一次“要求调用工具”的回答，把缺失的结果补成失败结果。
-5. 写一条 `run_failed` 事件，让这次运行变成终态。
+4. 把这个会话上一代没送达的排队消息标成 `unanswered` / `aborted`，因为那场运行
+   不会再来送它们了。
+5. 找出最后一次“要求调用工具”的回答，把缺失的结果补成失败结果。
+6. 写一条 `run_failed` 事件，让这次运行变成终态。
 
 如果会话已经被删除，或者当前位置已经移走，就只写失败事件，不补条目——
 硬补会把旧问题的回答接到别人的分支上。
@@ -553,7 +573,7 @@ user: 问题 A
 | `run` | 一次运行的状态 | `id`、`session_id`、`status`、`last_seq`、`stop_reason`、`error_message` |
 | `run_event` | 运行中的一步 | `id`、`run_id`、`seq`（运行内递增）、`type`、`payload`、`ord`（会话内递增） |
 | `session_lease` | 谁有权写这个会话 | `session_id`、`holder`、`epoch`、`expires_at` |
-| `input_queue` | 一条排队的插话 | `id`、`session_id`、`kind`、`epoch`、`content`、`taken_at` |
+| `input_queue` | 一条排队的插话 | `id`、`session_id`、`kind`、`epoch`、`content`、`taken_at`、`status`、`reason`、`settled_at` |
 | `schema_migrations` | 已执行的迁移 | `version`、`checksum`、`applied_at` |
 
 几条约束值得知道：
@@ -628,10 +648,12 @@ user: 问题 A
 | 字段 | 可能的值 | 含义 |
 | --- | --- | --- |
 | `AssistantMessage.stop_reason` | `stop` / `length` / `tool_use` / `error` / `aborted` | 正常说完 / 撞到输出上限 / 要调工具 / 模型出错 / 被取消 |
-| `RunResult.stop_reason` | `completed` / `max_steps` / `error` | 正常结束 / 步数用完 / 出错（被取消时不返回结果，直接抛异常） |
+| `RunResult.stop_reason` | `completed` / `max_steps` / `error` | 正常结束 / 工具轮用完 / 出错（被取消时不返回结果，直接抛异常） |
 | `RunState.status` | `running` / `completed` / `failed` / `cancelled` | 运行状态；由最后一条事件决定 |
 | `Entry.kind` | `system` / `user` / `assistant` / `toolResult` / `compactionSummary` / `branchSummary` | 条目种类，必须和消息的 `role` 一致 |
 | `InputKind` | `steering` / `follow_up` | 插话 / 追话 |
+| `InputStatus` | `queued` / `placed` / `done` / `unanswered` | 排队中 / 已放进某一轮 / 已答复 / 没答复 |
+| `InputReason` | `max_steps` / `error` / `aborted` / `run_ended` | 没答复的四种原因 |
 | `CompactionReason` | `manual` / `threshold` / `overflow` | 手动 / 超过阈值 / 上下文溢出后重试 |
 | `RunEventType` | 见下一段 | 存档事件的种类 |
 

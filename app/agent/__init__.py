@@ -16,6 +16,7 @@ from .session import (
     RunResult,
     RunStopReason,
     SessionBusy,
+    UnknownInput,
 )
 
 __all__ = [
@@ -34,6 +35,7 @@ __all__ = [
     "RunResult",
     "RunStopReason",
     "SessionBusy",
+    "UnknownInput",
     "load_agent_config",
     "reap_dead_runs",
 ]

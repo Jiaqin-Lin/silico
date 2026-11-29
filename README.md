@@ -174,12 +174,20 @@ print(result.tokens_before, "->", result.tokens_after)
 ```
 
 **在运行中插话**：`steer()` 让正在跑的对话在下一步之后看到你的消息；`follow_up()`
-让它在本来要停下来时再多做一轮。两者都写数据库，所以可以从另一个进程调用：
+让它在本来要停下来时再多做一轮。两者都写数据库，所以可以从另一个进程调用。
+它们返回这条消息的 id，之后可以用 `input_state()` 查它到底被答了没有：
 
 ```python
-await runtime.session.steer("demo", "顺便看一下 README 里有没有过时的命令")
-await runtime.session.follow_up("demo", "最后用中文总结一下")
+steer_id = await runtime.session.steer("demo", "顺便看一下 README 里有没有过时的命令")
+follow_up_id = await runtime.session.follow_up("demo", "最后用中文总结一下")
+
+# 那场运行结束之后
+state = await runtime.session.input_state("demo", follow_up_id)
+print(state.status, state.reason)  # done None / unanswered max_steps
 ```
+
+`status` 依次是 `queued`（还在等）、`placed`（已经放进某一轮）、`done`（答了）、
+`unanswered`（没答，`reason` 说为什么）。
 
 **读出记录**（`result` 是 `say()` 的返回值）：
 

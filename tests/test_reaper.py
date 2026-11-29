@@ -16,6 +16,7 @@ from app.core.messages import (
 )
 from app.store import RunEvent, RunState, validate_payload
 from app.store.events_postgres import PostgresEventStore
+from app.store.input_postgres import PostgresInputStore
 from app.store.lease_postgres import PostgresLeaseStore
 from app.store.session_postgres import PostgresSessionStore
 from tests.fakes import FixedClock, InMemorySessionStore, SequenceIds, assistant
@@ -185,6 +186,7 @@ def test_a_dead_run_is_failed_and_its_half_round_is_completed() -> None:
         reaped = await reap_dead_runs(
             store=store,
             leases=store.leases,
+            inputs=store.inputs,
             events=runs,
             ids=SequenceIds("reap"),
             clock=clock,
@@ -217,6 +219,34 @@ def test_a_dead_run_is_failed_and_its_half_round_is_completed() -> None:
     asyncio.run(scenario())
 
 
+def test_a_dead_run_leaves_its_queued_messages_answered() -> None:
+    async def scenario() -> None:
+        clock = FixedClock()
+        store = InMemorySessionStore(clock=clock, ids=SequenceIds("entry"))
+        await store.ensure("s1", agent="tester")
+        await store.leases.acquire("s1", holder="dead", ttl_s=1.0)
+        queued = await store.inputs.push("s1", "steering", "never seen")
+        clock.advance(5)
+        runs = FakeRunStore()
+        runs.add(run_state(clock), trace())
+
+        await reap_dead_runs(
+            store=store,
+            leases=store.leases,
+            inputs=store.inputs,
+            events=runs,
+            ids=SequenceIds("reap"),
+            clock=clock,
+        )
+
+        # Nobody will run this session again to close the queue; the reaper does.
+        settled = await store.inputs.get("s1", queued.id)
+        assert settled is not None
+        assert (settled.status, settled.reason) == ("unanswered", "aborted")
+
+    asyncio.run(scenario())
+
+
 def test_a_run_that_died_before_storing_the_answer_writes_the_whole_round() -> None:
     async def scenario() -> None:
         clock = FixedClock()
@@ -231,6 +261,7 @@ def test_a_run_that_died_before_storing_the_answer_writes_the_whole_round() -> N
         reaped = await reap_dead_runs(
             store=store,
             leases=store.leases,
+            inputs=store.inputs,
             events=runs,
             ids=SequenceIds("reap"),
             clock=clock,
@@ -289,6 +320,7 @@ def test_a_run_on_an_abandoned_branch_does_not_rewrite_the_new_head() -> None:
         reaped = await reap_dead_runs(
             store=store,
             leases=store.leases,
+            inputs=store.inputs,
             events=runs,
             ids=SequenceIds("reap"),
             clock=clock,
@@ -319,6 +351,7 @@ def test_an_unstored_round_is_not_rebuilt_on_a_later_branch() -> None:
         reaped = await reap_dead_runs(
             store=store,
             leases=store.leases,
+            inputs=store.inputs,
             events=runs,
             ids=SequenceIds("reap"),
             clock=clock,
@@ -345,6 +378,7 @@ def test_a_run_whose_lease_is_live_is_left_alone() -> None:
         reaped = await reap_dead_runs(
             store=store,
             leases=store.leases,
+            inputs=store.inputs,
             events=runs,
             ids=SequenceIds("reap"),
             clock=clock,
@@ -369,6 +403,7 @@ def test_a_finished_run_is_not_reaped() -> None:
         reaped = await reap_dead_runs(
             store=store,
             leases=store.leases,
+            inputs=store.inputs,
             events=runs,
             ids=SequenceIds("reap"),
             clock=clock,
@@ -388,7 +423,10 @@ def test_a_run_whose_session_was_deleted_is_still_failed() -> None:
             await event_store.append(trace())
 
             reaped = await reap_dead_runs(
-                store=store, leases=leases, events=event_store
+                store=store,
+                leases=leases,
+                inputs=PostgresInputStore(database),
+                events=event_store,
             )
 
             assert [(item.run_id, item.failed_tool_calls) for item in reaped] == [
@@ -418,7 +456,10 @@ def test_postgres_finds_the_running_run_and_the_expired_lease() -> None:
                 )
 
             reaped = await reap_dead_runs(
-                store=store, leases=leases, events=event_store
+                store=store,
+                leases=leases,
+                inputs=PostgresInputStore(database),
+                events=event_store,
             )
 
             assert [(item.run_id, item.failed_tool_calls) for item in reaped] == [

@@ -3,12 +3,15 @@
 Nothing is kept in memory: a steer written in one process is seen by the run in
 another at its next poll point. The queue is fenced by the lease epoch, so a
 message written for one run is never handed to the next.
+
+Every message also reports what became of it, so a sender that never saw it
+arrive can find out why instead of guessing.
 """
 
 from __future__ import annotations
 
 from app.core.messages import Message, UserMessage
-from app.store.input import InputKind, InputStore, QueuedInput
+from app.store.input import InputKind, InputReason, InputStore, QueuedInput
 
 
 class InputQueue:
@@ -40,13 +43,22 @@ class InputQueue:
     async def pending(self, *, epoch: int | None = None) -> list[QueuedInput]:
         return await self._inputs.pending(self._session_id, epoch=epoch)
 
+    async def get(self, input_id: str) -> QueuedInput | None:
+        """One message by the id `push` returned, whatever state it reached."""
+        return await self._inputs.get(self._session_id, input_id)
+
     async def count(self, kind: InputKind, *, epoch: int) -> int:
         """How many messages of this kind are still waiting for this run."""
         waiting = await self._inputs.pending(self._session_id, epoch=epoch)
         return sum(1 for item in waiting if item.kind == kind)
 
-    async def clear(self, *, epoch: int) -> int:
-        return await self._inputs.clear(self._session_id, epoch=epoch)
+    async def settle(self, *, epoch: int, reason: InputReason | None) -> int:
+        """Close this run's messages; `reason` is None when the run finished."""
+        return await self._inputs.settle(self._session_id, epoch=epoch, reason=reason)
+
+    async def abandon(self, *, epoch: int) -> int:
+        """Close what earlier epochs left open: this run cannot deliver it."""
+        return await self._inputs.abandon(self._session_id, epoch=epoch)
 
     async def _take(self, kind: InputKind, *, epoch: int) -> list[Message]:
         queued = await self._inputs.take(self._session_id, kind, epoch=epoch)

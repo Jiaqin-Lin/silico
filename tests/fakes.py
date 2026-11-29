@@ -33,6 +33,7 @@ from app.store import (
     EntryConflict,
     EventBus,
     InputKind,
+    InputReason,
     Lease,
     LeaseBusy,
     LeaseLost,
@@ -398,15 +399,15 @@ class InMemoryInputStore:
     async def take(
         self, session_id: str, kind: InputKind, *, epoch: int
     ) -> QueuedInput | None:
-        for item in self._items:
+        for index, item in enumerate(self._items):
             if (
                 item.session_id == session_id
                 and item.kind == kind
                 and item.epoch == epoch
-                and item.taken_at is None
+                and item.status == "queued"
             ):
-                taken = replace(item, taken_at=self._clock.now())
-                self._items[self._items.index(item)] = taken
+                taken = replace(item, taken_at=self._clock.now(), status="placed")
+                self._items[index] = taken
                 return taken
         return None
 
@@ -417,23 +418,56 @@ class InMemoryInputStore:
             item
             for item in self._items
             if item.session_id == session_id
-            and item.taken_at is None
+            and item.status == "queued"
             and (epoch is None or item.epoch == epoch)
         ]
 
-    async def clear(self, session_id: str, *, epoch: int) -> int:
-        kept = [
-            item
-            for item in self._items
-            if not (
-                item.session_id == session_id
-                and item.epoch == epoch
-                and item.taken_at is None
+    async def get(self, session_id: str, input_id: str) -> QueuedInput | None:
+        for item in self._items:
+            if item.session_id == session_id and item.id == input_id:
+                return item
+        return None
+
+    async def settle(
+        self, session_id: str, *, epoch: int, reason: InputReason | None
+    ) -> int:
+        closed = reason if reason is not None else "run_ended"
+        settled = 0
+        for index, item in enumerate(self._items):
+            if (
+                item.session_id != session_id
+                or item.epoch != epoch
+                or item.status not in ("queued", "placed")
+            ):
+                continue
+            answered = item.status == "placed" and reason is None
+            reason_for_item = None if answered else closed
+            self._items[index] = replace(
+                item,
+                status="done" if answered else "unanswered",
+                reason=reason_for_item,
+                settled_at=self._clock.now(),
             )
-        ]
-        dropped = len(self._items) - len(kept)
-        self._items = kept
-        return dropped
+            settled += 1
+        return settled
+
+    async def abandon(self, session_id: str, *, epoch: int) -> int:
+        abandoned = 0
+        for index, item in enumerate(self._items):
+            if (
+                item.session_id != session_id
+                or item.epoch >= epoch
+                or item.status not in ("queued", "placed")
+            ):
+                continue
+            self._items[index] = replace(
+                item,
+                status="unanswered",
+                reason="aborted",
+                settled_at=self._clock.now(),
+            )
+            abandoned += 1
+        return abandoned
 
     async def _live_lease(self, session_id: str) -> Lease:
         lease = self._leases.current(session_id)

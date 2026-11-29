@@ -87,6 +87,7 @@ async def build_runtime(
     recovered = await reap_dead_runs(
         store=store,
         leases=leases,
+        inputs=inputs,
         events=event_store,
         lease_ttl_s=lease_ttl_s,
     )

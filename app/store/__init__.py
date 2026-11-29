@@ -13,7 +13,7 @@ from .events import (
     validate_payload,
 )
 from .events_postgres import PostgresEventStore
-from .input import InputKind, InputStore, QueuedInput
+from .input import InputKind, InputReason, InputStatus, InputStore, QueuedInput
 from .input_postgres import PostgresInputStore
 from .lease import (
     Lease,
@@ -52,6 +52,8 @@ __all__ = [
     "EventBus",
     "EventStore",
     "InputKind",
+    "InputReason",
+    "InputStatus",
     "InputStore",
     "InvalidEvent",
     "Lease",

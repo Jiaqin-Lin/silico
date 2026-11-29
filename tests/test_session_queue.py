@@ -6,11 +6,13 @@ import asyncio
 
 import pytest
 
-from app.agent import NotRunning
+from app.agent import NotRunning, UnknownInput
 from app.agent.session import AgentSession
 from app.core.messages import TextContent, ToolCallContent
 from app.store import EventBus, RunEvent
 from tests.fakes import (
+    FakeLLM,
+    FixedClock,
     GatedLLM,
     InMemorySessionStore,
     assistant,
@@ -23,7 +25,7 @@ from tests.fakes import (
 
 def build(
     store: InMemorySessionStore,
-    llm: GatedLLM,
+    llm: FakeLLM,
     events: list[RunEvent] | None = None,
 ) -> AgentSession:
     return session_over(
@@ -240,10 +242,14 @@ def test_a_cancelled_run_gives_its_queue_back() -> None:
             conversation.say(session_id="s1", text="go", config=config)
         )
         await started.wait()
-        await conversation.steer("s1", "queued but never delivered")
+        cancelled_input = await conversation.steer("s1", "queued but never delivered")
         run.cancel()
         with pytest.raises(asyncio.CancelledError):
             await run
+
+        # The queue is given back, and the message says what happened to it.
+        given_back = await conversation.input_state("s1", cancelled_input)
+        assert (given_back.status, given_back.reason) == ("unanswered", "aborted")
 
         with pytest.raises(NotRunning):
             await conversation.steer("s1", "too late")
@@ -256,5 +262,133 @@ def test_a_cancelled_run_gives_its_queue_back() -> None:
             for message in llm.requests[-1]["messages"]
             if message.role == "user"
         ] == ["go", "again"]
+
+    asyncio.run(scenario())
+
+
+def test_a_follow_up_that_was_answered_reports_done() -> None:
+    async def scenario() -> None:
+        store = InMemorySessionStore()
+        started = asyncio.Event()
+        release = asyncio.Event()
+        llm = GatedLLM(
+            [
+                assistant(TextContent(text="first")),
+                assistant(TextContent(text="second")),
+            ],
+            started,
+            release,
+        )
+        conversation = build(store, llm)
+
+        run = asyncio.create_task(
+            conversation.say(session_id="s1", text="go", config=make_config(tools=()))
+        )
+        await started.wait()
+        input_id = await conversation.follow_up("s1", "and then?")
+        release.set()
+        result = await run
+
+        assert result.output == "second"
+        state = await conversation.input_state("s1", input_id)
+        assert (state.status, state.reason) == ("done", None)
+        assert state.taken_at is not None and state.settled_at is not None
+
+    asyncio.run(scenario())
+
+
+def test_a_follow_up_the_step_limit_cut_off_says_so() -> None:
+    async def scenario() -> None:
+        store = InMemorySessionStore()
+        started = asyncio.Event()
+        release = asyncio.Event()
+        llm = GatedLLM(
+            [
+                assistant(
+                    ToolCallContent(id="c1", name="echo", arguments={"text": "a"}),
+                    stop_reason="tool_use",
+                ),
+                assistant(
+                    ToolCallContent(id="c2", name="echo", arguments={"text": "b"}),
+                    stop_reason="tool_use",
+                ),
+            ],
+            started,
+            release,
+        )
+        conversation = session_over(
+            store,
+            stream_fn=llm,
+            tools=make_registry([]),
+            events=EventBus(),
+        )
+        config = make_config(max_steps=2)
+
+        run = asyncio.create_task(
+            conversation.say(session_id="s1", text="go", config=config)
+        )
+        await started.wait()
+        input_id = await conversation.follow_up("s1", "one more thing")
+        release.set()
+        result = await run
+
+        # The run stopped on its step limit without ever polling the queue.
+        assert result.stop_reason == "max_steps"
+        state = await conversation.input_state("s1", input_id)
+        assert (state.status, state.reason) == ("unanswered", "max_steps")
+        assert state.content == "one more thing"
+
+    asyncio.run(scenario())
+
+
+def test_an_input_is_readable_by_the_id_it_was_queued_with() -> None:
+    async def scenario() -> None:
+        store = InMemorySessionStore()
+        started = asyncio.Event()
+        release = asyncio.Event()
+        llm = GatedLLM(
+            [
+                assistant(TextContent(text="first")),
+                assistant(TextContent(text="second")),
+            ],
+            started,
+            release,
+        )
+        conversation = build(store, llm)
+
+        run = asyncio.create_task(
+            conversation.say(session_id="s1", text="go", config=make_config(tools=()))
+        )
+        await started.wait()
+        steer_id = await conversation.steer("s1", "this way")
+        waiting = await conversation.input_state("s1", steer_id)
+        assert (waiting.status, waiting.kind) == ("queued", "steering")
+        release.set()
+        await run
+
+        delivered = await conversation.input_state("s1", steer_id)
+        assert (delivered.status, delivered.content) == ("done", "this way")
+        with pytest.raises(UnknownInput, match="no input"):
+            await conversation.input_state("s1", "no-such-input")
+
+    asyncio.run(scenario())
+
+
+def test_the_next_run_closes_what_a_dead_run_left_queued() -> None:
+    async def scenario() -> None:
+        clock = FixedClock()
+        store = InMemorySessionStore(clock=clock)
+        await store.ensure("s1", agent="test")
+        await store.leases.acquire("s1", holder="died", ttl_s=1)
+        lost = await store.inputs.push("s1", "steering", "the process died")
+
+        clock.advance(3600)
+        conversation = build(store, FakeLLM([assistant(TextContent(text="hello"))]))
+        await conversation.say(
+            session_id="s1", text="again", config=make_config(tools=())
+        )
+
+        state = await conversation.input_state("s1", lost.id)
+        assert (state.status, state.reason) == ("unanswered", "aborted")
 
     asyncio.run(scenario())

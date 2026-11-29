@@ -59,7 +59,7 @@ def test_pending_shows_what_a_later_poll_would_take() -> None:
 
         assert [item.content for item in await queue.pending()] == ["first", "second"]
 
-        await queue.clear(epoch=epoch)
+        await queue.settle(epoch=epoch, reason=None)
         assert await queue.pending() == []
 
     asyncio.run(scenario())

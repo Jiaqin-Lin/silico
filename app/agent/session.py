@@ -40,7 +40,7 @@ from app.core.tools import Tool, ToolContext, ToolRegistry
 from app.llm.estimate import context_tokens, estimate_messages_tokens
 from app.store.bus import EventBus
 from app.store.events import CompactionReason
-from app.store.input import InputKind, InputStore
+from app.store.input import InputKind, InputReason, InputStore, QueuedInput
 from app.store.lease import (
     Lease,
     LeaseBusy,
@@ -91,6 +91,10 @@ class CannotFork(SessionError):
 
 
 class NotRunning(SessionError):
+    pass
+
+
+class UnknownInput(SessionError):
     pass
 
 
@@ -243,19 +247,27 @@ class AgentSession:
                 tools=self._tools.select(self._tools.names()),
             )
 
-    async def steer(self, session_id: str, text: str) -> None:
-        """Queue a message for the running turn, from this process or another."""
-        await self._push(session_id, "steering", text)
+    async def steer(self, session_id: str, text: str) -> str:
+        """Queue a message for the running turn and return the id that reports it."""
+        return await self._push(session_id, "steering", text)
 
-    async def follow_up(self, session_id: str, text: str) -> None:
-        """Queue a message for when the agent would otherwise stop."""
-        await self._push(session_id, "follow_up", text)
+    async def follow_up(self, session_id: str, text: str) -> str:
+        """Queue a message for when the agent would stop; returns its id."""
+        return await self._push(session_id, "follow_up", text)
 
-    async def _push(self, session_id: str, kind: InputKind, text: str) -> None:
+    async def input_state(self, session_id: str, input_id: str) -> QueuedInput:
+        """What became of a message, by the id `steer` or `follow_up` returned."""
+        found = await InputQueue(self._inputs, session_id).get(input_id)
+        if found is None:
+            raise UnknownInput(f"session {session_id} has no input {input_id}")
+        return found
+
+    async def _push(self, session_id: str, kind: InputKind, text: str) -> str:
         try:
-            await InputQueue(self._inputs, session_id).push(kind, text)
+            queued = await InputQueue(self._inputs, session_id).push(kind, text)
         except LeaseLost as exc:
             raise NotRunning(f"session {session_id} is not running") from exc
+        return queued.id
 
     async def _ensure_session(self, session_id: str, config: AgentConfig) -> None:
         await self._store.ensure(
@@ -273,6 +285,10 @@ class AgentSession:
                 f"session {session_id} is already running; wait for it to finish"
             ) from exc
 
+        # Whatever an earlier epoch left open can never be delivered to this
+        # one, so close it now: the sender sees an answer instead of `queued`.
+        queue = InputQueue(self._inputs, session_id)
+
         run = asyncio.current_task()
         lost = asyncio.Event()
         keeper = (
@@ -283,6 +299,7 @@ class AgentSession:
             else None
         )
         try:
+            await queue.abandon(epoch=lease.epoch)
             yield LeasedSessionStore(self._store, lease)
         except asyncio.CancelledError:
             # The caller's own cancellation is not ours to translate; a run
@@ -297,10 +314,10 @@ class AgentSession:
                 keeper.cancel()
                 with contextlib.suppress(asyncio.CancelledError):
                     await keeper
-            # A finished run leaves no undelivered messages behind: the queue is
-            # stamped with the epoch that just ended, so nobody would read them.
+            # A run that never reached its own settle (the lease was taken over,
+            # the process died) still owes the sender an answer.
             with contextlib.suppress(Exception):
-                await self._inputs.clear(session_id, epoch=lease.epoch)
+                await queue.settle(epoch=lease.epoch, reason="aborted")
             await self._leases.release(lease)
 
     async def _keep(
@@ -517,6 +534,8 @@ class AgentSession:
             await agent.prompt(user_input)
         except asyncio.CancelledError:
             # A cancelled run may have lost its lease; it may no longer write.
+            with contextlib.suppress(Exception):
+                await queue.settle(epoch=epoch, reason="aborted")
             with contextlib.suppress(LeaseLost):
                 await auditor.cancel_run(
                     output=state.last.text if state.last is not None else state.output,
@@ -526,6 +545,8 @@ class AgentSession:
                 )
             raise
         except Exception as exc:
+            with contextlib.suppress(Exception):
+                await queue.settle(epoch=epoch, reason="error")
             with contextlib.suppress(Exception):
                 await auditor.fail_run(
                     error_message=f"{type(exc).__name__}: {str(exc) or repr(exc)}",
@@ -577,6 +598,10 @@ class AgentSession:
                 duration_ms=elapsed_ms(),
             )
             stop_reason = "completed"
+
+        # The queue reports the same ending the caller sees: a message the run
+        # read is answered, one it never reached is closed and says why.
+        await queue.settle(epoch=epoch, reason=_input_reason(stop_reason))
 
         return RunResult(
             agent=config.name,
@@ -689,6 +714,19 @@ class AgentSession:
         )
 
 
+def _input_reason(stop_reason: RunStopReason) -> InputReason | None:
+    """Why a run's queue closes, in the queue's words; None means answered."""
+    match stop_reason:
+        case "completed":
+            return None
+        case "max_steps":
+            return "max_steps"
+        case "aborted":
+            return "aborted"
+        case "error":
+            return "error"
+
+
 def _branch_token_budget(config: AgentConfig) -> int:
     """How much of the model window a branch summary may read."""
     window = config.context_window or 128_000
@@ -742,4 +780,5 @@ __all__ = [
     "RunResult",
     "RunStopReason",
     "SessionBusy",
+    "UnknownInput",
 ]
