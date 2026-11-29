@@ -1,258 +1,283 @@
-"""One set of rules, checked against both stores.
+"""The session store contract, checked against the file store.
 
-The Postgres cases skip when the database is not reachable; the in-memory cases
-always run, so the contract is still verified on a bare checkout.
+The file format itself is `test_session_file.py`'s subject. Here the tests say
+what any caller may rely on: a record, a chain from the leaf, one leaf per
+session, and errors for ids that do not belong.
 """
 
 from __future__ import annotations
 
 import asyncio
-from collections.abc import Awaitable, Callable
+from pathlib import Path
 
 import pytest
 
 from app.core.messages import (
-    AssistantMessage,
-    BranchSummaryMessage,
     CompactionSummaryMessage,
     TextContent,
-    ThinkingContent,
-    ToolCallContent,
     ToolResultMessage,
-    Usage,
     UserMessage,
 )
 from app.store import (
+    CompactionEntry,
     EntryConflict,
-    SessionStore,
+    MessageEntry,
+    SessionInfoEntry,
     UnknownEntry,
     UnknownSession,
 )
-from app.store.session_postgres import PostgresSessionStore
 from tests.fakes import (
     FixedClock,
-    InMemorySessionStore,
-    branch_row,
+    assistant,
     compaction_row,
     entries,
+    file_store,
+    sequence_timestamp,
 )
-from tests.pg import postgres
 
-Scene = Callable[[SessionStore], Awaitable[None]]
-
-
-def run(backend: str, scene: Scene, **options: object) -> None:
-    async def execute() -> None:
-        if backend == "memory":
-            await scene(InMemorySessionStore(**options))  # type: ignore[arg-type]
-            return
-        async with postgres() as database:
-            await scene(PostgresSessionStore(database, **options))  # type: ignore[arg-type]
-
-    asyncio.run(execute())
+CWD = "/Users/reuben/科研"
 
 
-def user(text: str = "hi") -> UserMessage:
-    return UserMessage(content=text)
+def test_create_gives_a_record_before_any_entry_exists(tmp_path: Path) -> None:
+    async def scenario() -> None:
+        store = file_store(tmp_path / "sessions")
+        record = await store.create(agent="tester", cwd=CWD)
+
+        assert record.agent == "tester"
+        assert record.cwd == CWD
+        assert record.name is None
+        assert await store.path(record.id) == []
+        assert await store.leaf(record.id) is None
+        assert await store.find(cwd=CWD, session_id=record.id) is None
+        await store.close()
+
+    asyncio.run(scenario())
 
 
-def answer(text: str) -> AssistantMessage:
-    return AssistantMessage(content=[TextContent(text=text)], model="test-model")
-
-
-@pytest.mark.parametrize("backend", ["memory", "postgres"])
-def test_ensure_creates_once(backend: str) -> None:
-    async def scene(store: SessionStore) -> None:
-        first = await store.ensure("s1", agent="tester", model="test-model")
-        assert first.agent == "tester"
-
-        # A second call returns what is there, and does not rewrite it.
-        again = await store.ensure("s1", agent="someone-else", model="other")
-        assert again.agent == "tester"
-
-        assert (await store.get("s1")).agent == "tester"
-        assert await store.get("nope") is None
-
-    run(backend, scene)
-
-
-@pytest.mark.parametrize("backend", ["memory", "postgres"])
-def test_entry_timestamps_come_from_the_store_clock(backend: str) -> None:
+def test_append_chains_entries_and_advances_the_leaf(tmp_path: Path) -> None:
     moment = FixedClock().now()
 
-    async def scene(store: SessionStore) -> None:
-        await store.ensure("s1", agent="tester")
+    async def scenario() -> None:
+        store = file_store(tmp_path / "sessions", clock=FixedClock())
+        record = await store.create(agent="tester", cwd=CWD)
 
-        stored = await store.append("s1", entries(user(), ids=["u1"]))
+        first = await store.append(
+            record.id, entries(UserMessage(content="hi"), ids=["u1"])
+        )
+        assert [(entry.id, entry.parent_id) for entry in first] == [("u1", None)]
+        assert first[0].timestamp == moment
+        assert await store.leaf(record.id) == "u1"
 
-        assert stored[0].timestamp == moment
-
-    run(backend, scene, clock=FixedClock(moment))
-
-
-@pytest.mark.parametrize("backend", ["memory", "postgres"])
-def test_append_chains_and_moves_the_current_entry(backend: str) -> None:
-    async def scene(store: SessionStore) -> None:
-        await store.ensure("s1", agent="tester")
-
-        first = await store.append("s1", entries(user(), ids=["u1"]))
-        assert [(entry.id, entry.parent_id, entry.kind) for entry in first] == [
-            ("u1", None, "user")
-        ]
-        assert (await store.path("s1"))[-1].id == "u1"
-
-        second = await store.append("s1", entries(answer("hello"), ids=["a1"]))
+        second = await store.append(
+            record.id, entries(assistant(TextContent(text="hello")), ids=["a1"])
+        )
         assert second[0].parent_id == "u1"
-        assert (await store.path("s1"))[-1].id == "a1"
-        assert (await store.get_entry("s1", "a1")).kind == "assistant"
+        assert await store.leaf(record.id) == "a1"
 
-        # Several messages in one call are chained in the order given.
+        # Several entries in one call are chained in the order given.
         both = await store.append(
-            "s1", entries(user("one"), user("two"), ids=["u2", "u3"])
+            record.id,
+            entries(
+                UserMessage(content="one"), UserMessage(content="two"), ids=["u2", "u3"]
+            ),
         )
         assert [(entry.id, entry.parent_id) for entry in both] == [
             ("u2", "a1"),
             ("u3", "u2"),
         ]
-        assert (await store.path("s1"))[-1].id == "u3"
-
-        assert [message.role for message in await store.messages("s1")] == [
-            "user",
-            "assistant",
-            "user",
-            "user",
-        ]
-
-    run(backend, scene)
-
-
-@pytest.mark.parametrize("backend", ["memory", "postgres"])
-def test_branch_keeps_the_path_it_leaves(backend: str) -> None:
-    async def scene(store: SessionStore) -> None:
-        await store.ensure("s1", agent="tester")
-        await store.append("s1", entries(user(), ids=["u1"]))
-        await store.append("s1", entries(answer("first"), ids=["a1"]))
-
-        await store.move_to("s1", "u1")
-        assert (await store.path("s1"))[-1].id == "u1"
-
-        await store.append("s1", entries(answer("second"), ids=["a2"]))
-        path = await store.messages("s1")
-        assert [message.role for message in path] == ["user", "assistant"]
-        assert path[-1].text == "second"
-
-        # The answer that was left behind is still there, reachable by id.
-        assert [entry.id for entry in await store.path("s1", up_to="a1")] == [
-            "u1",
-            "a1",
-        ]
-        assert (await store.path("s1"))[-1].id == "a2"
-
-    run(backend, scene)
-
-
-@pytest.mark.parametrize("backend", ["memory", "postgres"])
-def test_appending_an_existing_id_changes_nothing(backend: str) -> None:
-    async def scene(store: SessionStore) -> None:
-        await store.ensure("s1", agent="tester")
-        await store.append("s1", entries(user(), ids=["u1"]))
-
-        again = await store.append("s1", entries(user(), ids=["u1"]))
-        assert again == []
-        assert len(await store.path("s1")) == 1
-
-        # A later message still grows from the entry that is really there.
-        second = await store.append("s1", entries(answer("ok"), ids=["a1"]))
-        assert second[0].parent_id == "u1"
-
-    run(backend, scene)
-
-
-@pytest.mark.parametrize("backend", ["memory", "postgres"])
-def test_retrying_an_old_batch_does_not_move_the_current_entry(backend: str) -> None:
-    async def scene(store: SessionStore) -> None:
-        await store.ensure("s1", agent="tester")
-        await store.append("s1", entries(user("one"), ids=["u1"]))
-        await store.append("s1", entries(answer("one"), ids=["a1"]))
-        await store.append("s1", entries(user("two"), ids=["u2"]))
-
-        assert await store.append("s1", entries(user("one"), ids=["u1"])) == []
-        assert (await store.path("s1"))[-1].id == "u2"
-        assert [entry.id for entry in await store.path("s1")] == [
+        assert await store.leaf(record.id) == "u3"
+        assert [entry.id for entry in await store.path(record.id)] == [
             "u1",
             "a1",
             "u2",
+            "u3",
         ]
+        await store.close()
 
-    run(backend, scene)
-
-
-@pytest.mark.parametrize("backend", ["memory", "postgres"])
-def test_an_id_from_another_session_is_refused(backend: str) -> None:
-    async def scene(store: SessionStore) -> None:
-        await store.ensure("s1", agent="tester")
-        await store.ensure("s2", agent="tester")
-        await store.append("s1", entries(user(), ids=["u1"]))
-
-        with pytest.raises(UnknownEntry):
-            await store.append("s2", entries(user(), ids=["u1"]))
-
-    run(backend, scene)
+    asyncio.run(scenario())
 
 
-@pytest.mark.parametrize("backend", ["memory", "postgres"])
-def test_ids_that_do_not_belong_are_refused(backend: str) -> None:
-    async def scene(store: SessionStore) -> None:
+def test_path_can_stop_at_an_older_entry(tmp_path: Path) -> None:
+    async def scenario() -> None:
+        store = file_store(tmp_path / "sessions")
+        record = await store.create(agent="tester", cwd=CWD)
+        await store.append(record.id, entries(UserMessage(content="q"), ids=["u1"]))
+        await store.append(
+            record.id, entries(assistant(TextContent(text="a")), ids=["a1"])
+        )
+        await store.append(record.id, entries(UserMessage(content="next"), ids=["u2"]))
+
+        assert [entry.id for entry in await store.path(record.id, up_to="a1")] == [
+            "u1",
+            "a1",
+        ]
+        await store.close()
+
+    asyncio.run(scenario())
+
+
+def test_set_leaf_leaves_the_other_branch_readable(tmp_path: Path) -> None:
+    async def scenario() -> None:
+        store = file_store(tmp_path / "sessions")
+        record = await store.create(agent="tester", cwd=CWD)
+        await store.append(record.id, entries(UserMessage(content="q"), ids=["u1"]))
+        await store.append(
+            record.id, entries(assistant(TextContent(text="first")), ids=["a1"])
+        )
+
+        await store.set_leaf(record.id, "u1")
+        await store.append(
+            record.id, entries(assistant(TextContent(text="second")), ids=["a2"])
+        )
+
+        assert [entry.id for entry in await store.path(record.id)] == ["u1", "a2"]
+        assert [entry.id for entry in await store.path(record.id, up_to="a1")] == [
+            "u1",
+            "a1",
+        ]
+        assert (await store.get_entry(record.id, "a1")).parent_id == "u1"
+        await store.close()
+
+    asyncio.run(scenario())
+
+
+def test_find_returns_the_session_in_its_workspace(tmp_path: Path) -> None:
+    async def scenario() -> None:
+        store = file_store(tmp_path / "sessions")
+        record = await store.create(agent="tester", cwd=CWD)
+        await store.append(record.id, entries(UserMessage(content="hi"), ids=["u1"]))
+        await store.close()
+
+        reopened = file_store(tmp_path / "sessions")
+        found = await reopened.find(cwd=CWD, session_id=record.id)
+
+        assert found is not None
+        assert found.id == record.id
+        assert found.cwd == CWD
+        assert await reopened.find(cwd="/other", session_id=record.id) is None
+        await reopened.close()
+
+    asyncio.run(scenario())
+
+
+def test_list_is_newest_first_and_uses_the_latest_name(tmp_path: Path) -> None:
+    async def scenario() -> None:
+        clock = FixedClock()
+        store = file_store(tmp_path / "sessions", clock=clock)
+        older = await store.create(agent="tester", cwd=CWD)
+        await store.append(older.id, entries(UserMessage(content="one"), ids=["o1"]))
+        clock.advance(1)
+        newer = await store.create(agent="tester", cwd=CWD)
+        await store.append(newer.id, entries(UserMessage(content="two"), ids=["n1"]))
+        await store.append(
+            newer.id,
+            [
+                SessionInfoEntry(
+                    id="rename",
+                    parent_id=None,
+                    timestamp=sequence_timestamp(),
+                    name="文献综述",
+                )
+            ],
+        )
+
+        records = await store.list(cwd=CWD)
+
+        assert [record.id for record in records] == [newer.id, older.id]
+        assert records[0].name == "文献综述"
+        assert [record.id for record in await store.list(cwd=CWD, limit=1)] == [
+            newer.id
+        ]
+        assert await store.list(cwd="/other") == []
+        with pytest.raises(ValueError):
+            await store.list(cwd=CWD, limit=0)
+        await store.close()
+
+    asyncio.run(scenario())
+
+
+def test_delete_removes_the_session_and_its_entries(tmp_path: Path) -> None:
+    async def scenario() -> None:
+        store = file_store(tmp_path / "sessions")
+        record = await store.create(agent="tester", cwd=CWD)
+        await store.append(record.id, entries(UserMessage(content="hi"), ids=["u1"]))
+
+        await store.delete(cwd=CWD, session_id=record.id)
+
+        assert await store.find(cwd=CWD, session_id=record.id) is None
         with pytest.raises(UnknownSession):
-            await store.append("nope", entries(user()))
+            await store.path(record.id)
+        await store.close()
 
-        await store.ensure("s1", agent="tester")
-        await store.append("s1", entries(user(), ids=["u1"]))
+    asyncio.run(scenario())
+
+
+def test_unknown_ids_are_refused(tmp_path: Path) -> None:
+    async def scenario() -> None:
+        store = file_store(tmp_path / "sessions")
+        with pytest.raises(UnknownSession):
+            await store.append("nope", entries(UserMessage(content="hi")))
+
+        record = await store.create(agent="tester", cwd=CWD)
+        await store.append(record.id, entries(UserMessage(content="hi"), ids=["u1"]))
 
         with pytest.raises(UnknownEntry):
-            await store.append("s1", entries(user(), ids=["u2"]), parent_id="missing")
+            await store.path(record.id, up_to="missing")
         with pytest.raises(UnknownEntry):
-            await store.move_to("s1", "missing")
+            await store.set_leaf(record.id, "missing")
         with pytest.raises(UnknownEntry):
-            await store.path("s1", up_to="missing")
-        with pytest.raises(UnknownEntry):
-            await store.get_entry("s1", "missing")
+            await store.get_entry(record.id, "missing")
         with pytest.raises(UnknownSession):
             await store.get_entry("nope", "u1")
-        with pytest.raises(ValueError):
-            await store.append("s1", entries(user(), ids=["only-one", "for-two"]))
+        await store.close()
 
-    run(backend, scene)
+    asyncio.run(scenario())
 
 
-@pytest.mark.parametrize("backend", ["memory", "postgres"])
-def test_stored_message_keeps_what_the_model_said(backend: str) -> None:
-    async def scene(store: SessionStore) -> None:
-        await store.ensure("s1", agent="tester")
-        message = AssistantMessage(
-            content=[
-                ThinkingContent(thinking="weigh the options"),
-                TextContent(text="calling the tool"),
-                ToolCallContent(id="c1", name="echo", arguments={"text": "hi"}),
-            ],
-            model="deepseek/deepseek-flash",
-            usage=Usage(input_tokens=3, output_tokens=4, total_tokens=7),
+def test_appending_an_existing_entry_changes_nothing(tmp_path: Path) -> None:
+    async def scenario() -> None:
+        store = file_store(tmp_path / "sessions")
+        record = await store.create(agent="tester", cwd=CWD)
+        await store.append(record.id, entries(UserMessage(content="hi"), ids=["u1"]))
+
+        again = await store.append(
+            record.id, entries(UserMessage(content="hi"), ids=["u1"])
         )
-        await store.append("s1", entries(message, ids=["a1"]))
+        assert again == []
+        assert len(await store.path(record.id)) == 1
 
-        stored = (await store.messages("s1"))[0]
-        assert stored == message
-        assert stored.thinking == "weigh the options"
-        assert stored.tool_calls[0].arguments == {"text": "hi"}
+        with pytest.raises(EntryConflict):
+            await store.append(
+                record.id, entries(UserMessage(content="other"), ids=["u1"])
+            )
+        await store.close()
 
-    run(backend, scene)
+    asyncio.run(scenario())
 
 
-@pytest.mark.parametrize("backend", ["memory", "postgres"])
-def test_a_compaction_summary_keeps_its_boundary(backend: str) -> None:
-    async def scene(store: SessionStore) -> None:
-        await store.ensure("s1", agent="tester")
-        await store.append("s1", entries(user(), ids=["u1"]))
+def test_a_tool_result_is_an_ordinary_entry(tmp_path: Path) -> None:
+    async def scenario() -> None:
+        store = file_store(tmp_path / "sessions")
+        record = await store.create(agent="tester", cwd=CWD)
+        result = ToolResultMessage(
+            tool_call_id="c1", tool_name="echo", content="echo: hi"
+        )
+
+        await store.append(record.id, entries(result, ids=["t1"]))
+
+        stored = await store.get_entry(record.id, "t1")
+        assert isinstance(stored, MessageEntry)
+        assert stored.message == result
+        await store.close()
+
+    asyncio.run(scenario())
+
+
+def test_a_summary_keeps_its_boundary_and_its_sources(tmp_path: Path) -> None:
+    async def scenario() -> None:
+        store = file_store(tmp_path / "sessions")
+        record = await store.create(agent="tester", cwd=CWD)
+        await store.append(record.id, entries(UserMessage(content="hi"), ids=["u1"]))
         summary = compaction_row(
             CompactionSummaryMessage(
                 summary="## Goal\nkeep going",
@@ -261,206 +286,71 @@ def test_a_compaction_summary_keeps_its_boundary(backend: str) -> None:
             ),
             entry_id="c1",
         )
-        await store.append("s1", [summary])
+        await store.append(record.id, [summary])
 
-        stored = (await store.messages("s1"))[-1]
-        assert isinstance(stored, CompactionSummaryMessage)
-        assert stored.summary == summary.summary
-        assert stored.first_kept_entry_id == summary.first_kept_entry_id
-        assert (await store.get_entry("s1", "c1")).kind == "compactionSummary"
-        assert [entry.kind for entry in await store.path("s1")] == [
-            "user",
-            "compactionSummary",
-        ]
+        stored = await store.get_entry(record.id, "c1")
 
-    run(backend, scene)
+        assert isinstance(stored, CompactionEntry)
+        assert stored.first_kept_entry_id == "u1"
+        assert stored.tokens_before == 42
+        await store.close()
+
+    asyncio.run(scenario())
 
 
-@pytest.mark.parametrize("backend", ["memory", "postgres"])
-def test_a_tool_result_is_written_once_per_call(backend: str) -> None:
-    async def scene(store: SessionStore) -> None:
-        await store.ensure("s1", agent="tester")
-        result = ToolResultMessage(
-            tool_call_id="c1", tool_name="echo", content="echo: hi"
-        )
-        await store.append("s1", entries(result, ids=["t1"]))
+def test_an_empty_batch_writes_nothing(tmp_path: Path) -> None:
+    async def scenario() -> None:
+        store = file_store(tmp_path / "sessions")
+        record = await store.create(agent="tester", cwd=CWD)
 
-        # The same result under a new entry id is a retry, not a second result.
-        again = await store.append(
-            "s1",
-            entries(
-                ToolResultMessage(
-                    tool_call_id="c1", tool_name="echo", content="echo: hi"
-                ),
-                ids=["t2"],
-            ),
-        )
+        assert await store.append(record.id, []) == []
+        assert await store.path(record.id) == []
+        await store.close()
 
-        assert again == []
-        assert [entry.id for entry in await store.path("s1")] == ["t1"]
-
-    run(backend, scene)
+    asyncio.run(scenario())
 
 
-@pytest.mark.parametrize("backend", ["memory", "postgres"])
-def test_two_results_for_one_tool_call_are_refused(backend: str) -> None:
-    async def scene(store: SessionStore) -> None:
-        await store.ensure("s1", agent="tester")
-        await store.append(
-            "s1",
-            entries(
-                ToolResultMessage(tool_call_id="c1", tool_name="echo", content="one"),
-                ids=["t1"],
-            ),
-        )
+def test_duplicate_ids_in_one_batch_are_refused(tmp_path: Path) -> None:
+    async def scenario() -> None:
+        store = file_store(tmp_path / "sessions")
+        record = await store.create(agent="tester", cwd=CWD)
 
-        with pytest.raises(EntryConflict):
+        with pytest.raises(ValueError):
             await store.append(
-                "s1",
+                record.id,
                 entries(
-                    ToolResultMessage(
-                        tool_call_id="c1", tool_name="echo", content="two"
-                    ),
-                    ids=["t2"],
+                    UserMessage(content="one"),
+                    UserMessage(content="two"),
+                    ids=["x", "x"],
                 ),
             )
+        await store.close()
 
-        assert [entry.id for entry in await store.path("s1")] == ["t1"]
-
-    run(backend, scene)
-
-
-@pytest.mark.parametrize("backend", ["memory", "postgres"])
-def test_a_branch_summary_keeps_its_source(backend: str) -> None:
-    async def scene(store: SessionStore) -> None:
-        await store.ensure("s1", agent="tester")
-        await store.append("s1", entries(user(), ids=["u1"]))
-        await store.append("s1", entries(answer("a"), ids=["a1"]))
-        summary = branch_row(
-            BranchSummaryMessage(
-                summary="## Goal\nthe other path",
-                from_id="a1",
-                read_files=["a.txt"],
-                modified_files=["b.txt"],
-            ),
-            entry_id="b1",
-        )
-        await store.append("s1", [summary])
-
-        stored = (await store.messages("s1"))[-1]
-        assert isinstance(stored, BranchSummaryMessage)
-        assert stored.summary == summary.summary
-        assert stored.from_id == summary.from_id
-        assert (await store.get_entry("s1", "b1")).kind == "branchSummary"
-
-    run(backend, scene)
+    asyncio.run(scenario())
 
 
-@pytest.mark.parametrize("backend", ["memory", "postgres"])
-def test_delete_removes_the_whole_tree(backend: str) -> None:
-    async def scene(store: SessionStore) -> None:
-        await store.ensure("s1", agent="tester")
-        await store.append("s1", entries(user(), ids=["u1"]))
-        await store.delete("s1")
-
-        assert await store.get("s1") is None
-        with pytest.raises(UnknownSession):
-            await store.path("s1")
-
-    run(backend, scene)
-
-
-@pytest.mark.parametrize("backend", ["memory", "postgres"])
-def test_list_is_most_recently_used_first(backend: str) -> None:
-    async def scene(store: SessionStore) -> None:
-        await store.ensure("older", agent="tester")
-        await asyncio.sleep(0.002)
-        await store.ensure("newer", agent="tester")
-
-        records = await store.list()
-        assert [record.id for record in records] == ["newer", "older"]
-        assert [record.id for record in await store.list(limit=1)] == ["newer"]
-        with pytest.raises(ValueError):
-            await store.list(limit=0)
-
-    run(backend, scene)
-
-
-@pytest.mark.parametrize("backend", ["memory", "postgres"])
-def test_an_explicit_root_starts_a_new_chain(backend: str) -> None:
-    async def scene(store: SessionStore) -> None:
-        await store.ensure("s1", agent="tester")
-        await store.append("s1", entries(user("first"), ids=["u1"]))
-        await store.append("s1", entries(user("second"), ids=["u2"]), parent_id=None)
-
-        assert (await store.get_entry("s1", "u2")).parent_id is None
-        assert [entry.id for entry in await store.path("s1")] == ["u2"]
-
-    run(backend, scene)
-
-
-@pytest.mark.parametrize("backend", ["memory", "postgres"])
-def test_reusing_an_id_for_different_content_is_refused(backend: str) -> None:
-    async def scene(store: SessionStore) -> None:
-        await store.ensure("s1", agent="tester")
-        await store.append("s1", entries(user("one"), ids=["u1"]))
-
-        with pytest.raises(EntryConflict):
-            await store.append("s1", entries(user("two"), ids=["u1"]))
-
-        assert (await store.path("s1"))[-1].id == "u1"
-        assert [entry.message.content for entry in await store.path("s1")] == ["one"]
-
-    run(backend, scene)
-
-
-@pytest.mark.parametrize("backend", ["memory", "postgres"])
-def test_an_empty_batch_writes_nothing(backend: str) -> None:
-    async def scene(store: SessionStore) -> None:
-        await store.ensure("s1", agent="tester")
-        assert await store.append("s1", []) == []
-        assert await store.path("s1") == []
-
-    run(backend, scene)
-
-
-def test_concurrent_appends_stay_on_one_chain() -> None:
-    """同一 session 的两个 append 不能都从旧链尾分叉。"""
-
-    async def scene(store: SessionStore) -> None:
-        sessions = [f"s{i}" for i in range(10)]
-        for session_id in sessions:
-            await store.ensure(session_id, agent="tester")
+def test_concurrent_appends_stay_on_one_chain(tmp_path: Path) -> None:
+    async def scenario() -> None:
+        store = file_store(tmp_path / "sessions")
+        record = await store.create(agent="tester", cwd=CWD)
 
         await asyncio.gather(
             *(
                 store.append(
-                    session_id,
-                    entries(
-                        user(f"{session_id}-{suffix}"),
-                        ids=[f"{session_id}-{suffix}"],
-                    ),
+                    record.id,
+                    entries(UserMessage(content=f"message {suffix}"), ids=[suffix]),
                 )
-                for session_id in sessions
-                for suffix in ("a", "b")
+                for suffix in ("a", "b", "c", "d")
             )
         )
 
-        for session_id in sessions:
-            stored = await store.all_entries(session_id)
-            assert len(stored) == 2
-            assert stored[0].parent_id is None
-            assert stored[1].parent_id == stored[0].id
-            assert (await store.path(session_id))[-1].id == stored[1].id
+        path = await store.path(record.id)
+        assert len(path) == 4
+        assert path[0].parent_id is None
+        assert all(
+            later.parent_id == earlier.id
+            for earlier, later in zip(path, path[1:], strict=False)
+        )
+        await store.close()
 
-    run("postgres", scene)
-
-
-@pytest.mark.parametrize("backend", ["memory", "postgres"])
-def test_duplicate_ids_in_one_batch_are_refused(backend: str) -> None:
-    async def scene(store: SessionStore) -> None:
-        await store.ensure("s1", agent="tester")
-        with pytest.raises(ValueError):
-            await store.append("s1", entries(user(), user(), ids=["x", "x"]))
-
-    run(backend, scene)
+    asyncio.run(scenario())

@@ -492,32 +492,32 @@ close() -> None
 
 ### 阶段 3：删掉 PostgreSQL 和旧文档
 
-- [ ] 删掉 §7 列出的文件和目录。
-- [ ] `pyproject.toml` 去掉 `psycopg`。
-- [ ] `settings.py` 去掉 `require_database_url`。
-- [ ] 删掉 `tests/pg.py`，以及只测数据库的 `tests/test_db.py`、`test_migrations.py`、
+- [x] 删掉 §7 列出的文件和目录。
+- [x] `pyproject.toml` 去掉 `psycopg`。
+- [x] `settings.py` 去掉 `require_database_url`。
+- [x] 删掉 `tests/pg.py`，以及只测数据库的 `tests/test_db.py`、`test_migrations.py`、
       `test_event_store.py`、`test_lease.py`、`test_input_queue.py`、`test_reaper.py`、
       `test_postgres_run.py`。
-- [ ] `tests/test_events.py`、`tests/test_event_sink.py` 随 `RunEvent` 一起删。
-- [ ] 重写 `tests/test_bootstrap.py`（不接数据库也能组装）；把
+- [x] `tests/test_events.py`、`tests/test_event_sink.py` 随 `RunEvent` 一起删。
+- [x] 重写 `tests/test_bootstrap.py`（不接数据库也能组装）；把
       `tests/test_session_store.py` 改成对 `FileSessionStore` 的契约测试；
       `tests/test_queue.py`、`tests/test_session_queue.py` 按内存队列改写。
-- [ ] `.env.example` 去掉 `DATABASE_URL`，加 `SESSIONS_DIR`。
-- [ ] `README.md`：配置表、启动步骤（`registry.create` 建会话、`session.say` 对话）、
+- [x] `.env.example` 去掉 `DATABASE_URL`，加 `SESSIONS_DIR`。
+- [x] `README.md`：配置表、启动步骤（`registry.create` 建会话、`session.say` 对话）、
       `input_state` 的语义、去掉数据库和迁移说明；`agents/example.yaml` 的用法注释同步。
-- [ ] Docker：`SESSIONS_DIR` 指到挂载点，或删掉 Docker 跑法；两种都要在 README 写清。
-- [ ] 重写 `docs/architecture.md` 的存储、租约、队列、事件章节。
-- [ ] `docs/architecture.md`、`README.md` 里的"fork"改成"tree"。
-- [ ] 更新 `docs/plan.md` 里作废的条目（见 §10）。
-- [ ] 更新 `AGENTS.md`：目录规则、store 只碰会话文件、删掉 psycopg / `tests/pg.py` 相关规则。
+- [x] Docker：`SESSIONS_DIR` 指到挂载点，或删掉 Docker 跑法；两种都要在 README 写清。
+- [x] 重写 `docs/architecture.md` 的存储、租约、队列、事件章节。
+- [x] `docs/architecture.md`、`README.md` 里的"fork"改成"tree"。
+- [x] 更新 `docs/plan.md` 里作废的条目（见 §10）。
+- [x] 更新 `AGENTS.md`：目录规则、store 只碰会话文件、删掉 psycopg / `tests/pg.py` 相关规则。
 
 验收：
 
-- [ ] `grep -R -E --include='*.py' --exclude-dir=__pycache__ "psycopg|DATABASE_URL|run_event|session_lease|InputStore|EventBus" app tests`
+- [x] `grep -R -E --include='*.py' --exclude-dir=__pycache__ "psycopg|DATABASE_URL|run_event|session_lease|InputStore|EventBus" app tests`
       没有结果。
-- [ ] `uv run pytest -q && uv run ruff check` 干净。
-- [ ] 清空 `~/.reuben-agent/`，从头启动能跑完一轮对话，再启动一次能接着聊。
-- [ ] 文档里的文件和函数名都能在仓库里找到。
+- [x] `uv run pytest -q && uv run ruff check` 干净。
+- [x] 清空 `~/.reuben-agent/`，从头启动能跑完一轮对话，再启动一次能接着聊。
+- [x] 文档里的文件和函数名都能在仓库里找到。
 
 ## 9. 和 pi 的差异
 

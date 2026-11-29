@@ -11,14 +11,6 @@ from app.core.messages import (
     Message,
 )
 
-EntryKind = Literal[
-    "system",
-    "user",
-    "assistant",
-    "toolResult",
-    "compactionSummary",
-    "branchSummary",
-]
 EntryType = Literal[
     "message",
     "compaction",
@@ -28,17 +20,6 @@ EntryType = Literal[
     "session_info",
     "context_edit",
 ]
-
-
-class _Current:
-    __slots__ = ()
-
-    def __repr__(self) -> str:
-        return "CURRENT"
-
-
-CURRENT = _Current()
-ParentRef = str | None | _Current
 
 
 class SessionError(Exception):
@@ -93,11 +74,6 @@ class MessageEntry:
             message=message,
         )
 
-    @property
-    def kind(self) -> EntryKind:
-        """The message role in the vocabulary the old stores still use."""
-        return self.message.role  # type: ignore[return-value]
-
 
 @dataclass(frozen=True, slots=True)
 class CompactionEntry:
@@ -112,11 +88,6 @@ class CompactionEntry:
     read_files: list[str] = field(default_factory=list)
     modified_files: list[str] = field(default_factory=list)
     type: Literal["compaction"] = "compaction"
-
-    @property
-    def kind(self) -> EntryKind:
-        """The message role this entry projects to."""
-        return "compactionSummary"
 
     def to_message(self) -> CompactionSummaryMessage:
         """The message the model sees in place of the summarized turns."""
@@ -142,11 +113,6 @@ class BranchSummaryEntry:
     read_files: list[str] = field(default_factory=list)
     modified_files: list[str] = field(default_factory=list)
     type: Literal["branch_summary"] = "branch_summary"
-
-    @property
-    def kind(self) -> EntryKind:
-        """The message role this entry projects to."""
-        return "branchSummary"
 
     def to_message(self) -> BranchSummaryMessage:
         """The message the model reads as the branch it came back from."""

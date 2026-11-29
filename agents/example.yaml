@@ -1,8 +1,12 @@
 # One agent, as `app.agent.config.load_agent_config` reads it.
 #
 #   from app.agent import load_agent_config
+#   from app.bootstrap import build_runtime
+#
+#   runtime = await build_runtime()
+#   session = await runtime.registry.create(agent="example", cwd=os.getcwd())
 #   config = load_agent_config("agents/example.yaml")
-#   result = await runtime.session.say(session_id="...", text="...", config=config)
+#   result = await session.say("...", config=config)
 #
 # Every key here is a field of `AgentConfig`; an unknown key is an error, not
 # something to ignore.

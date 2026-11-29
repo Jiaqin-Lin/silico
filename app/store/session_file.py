@@ -133,7 +133,7 @@ class FileSessionStore:
     async def find(self, *, cwd: str, session_id: str) -> SessionRecord | None:
         """Open the session with this id in `cwd`'s directory, if it exists."""
         opened = self._open.get(session_id)
-        if opened is not None and opened.record.cwd == cwd:
+        if opened is not None and opened.path is not None and opened.record.cwd == cwd:
             return opened.record
         found = await asyncio.to_thread(self._find_path, cwd, session_id)
         if found is None:

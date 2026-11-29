@@ -2,7 +2,7 @@
 
 `Agent` owns the transcript and the streaming state, fans events out to
 subscribers, and exposes prompt/abort/wait. It knows nothing about sessions,
-stores, or the audit trace.
+stores, or the session file.
 """
 
 from __future__ import annotations

@@ -40,6 +40,7 @@ ENV PATH="/app/.venv/bin:$PATH" \
     PYTHONUNBUFFERED=1 \
     SKILLS_REPO=https://github.com/Jiaqin-Lin/agents-skills.git \
     SKILLS_REF=v0.1.0 \
-    SKILLS_DIR=./skills
+    SKILLS_DIR=./skills \
+    SESSIONS_DIR=/sessions
 
 ENTRYPOINT ["skills-entrypoint"]

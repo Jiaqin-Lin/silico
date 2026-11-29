@@ -3,18 +3,19 @@
 from __future__ import annotations
 
 import asyncio
+from pathlib import Path
 
 from app.agent.compaction import prepare
 from app.core.messages import CompactionSummaryMessage
-from tests.fakes import InMemorySessionStore, compaction_row
+from tests.fakes import compaction_row, file_store
 from tests.helpers import SUMMARY, seed
 
 
-def test_the_cut_keeps_the_newest_turns_that_fit() -> None:
+def test_the_cut_keeps_the_newest_turns_that_fit(tmp_path: Path) -> None:
     async def scenario() -> None:
-        store = InMemorySessionStore()
-        await seed(store, turns=5)
-        path = await store.path("s1")
+        store = file_store(tmp_path / "sessions")
+        session_id = await seed(store, turns=5)
+        path = await store.path(session_id)
 
         preparation = prepare(path, keep_recent_tokens=250)
 
@@ -30,29 +31,33 @@ def test_the_cut_keeps_the_newest_turns_that_fit() -> None:
         ]
         assert preparation.previous_summary is None
         assert preparation.tokens_before == 515
+        await store.close()
 
     asyncio.run(scenario())
 
 
-def test_a_session_that_fits_has_nothing_to_compact() -> None:
+def test_a_session_that_fits_has_nothing_to_compact(tmp_path: Path) -> None:
     async def scenario() -> None:
-        store = InMemorySessionStore()
-        await seed(store, turns=2)
-        path = await store.path("s1")
+        store = file_store(tmp_path / "sessions")
+        session_id = await seed(store, turns=2)
+        path = await store.path(session_id)
 
         assert prepare(path, keep_recent_tokens=20_000) is None
+        await store.close()
 
     asyncio.run(scenario())
 
 
-def test_a_second_compaction_starts_after_the_previous_summary() -> None:
+def test_a_second_compaction_starts_after_the_previous_summary(
+    tmp_path: Path,
+) -> None:
     async def scenario() -> None:
-        store = InMemorySessionStore()
-        await seed(store, turns=5)
-        first = prepare(await store.path("s1"), keep_recent_tokens=250)
+        store = file_store(tmp_path / "sessions")
+        session_id = await seed(store, turns=5)
+        first = prepare(await store.path(session_id), keep_recent_tokens=250)
         assert first is not None
         await store.append(
-            "s1",
+            session_id,
             [
                 compaction_row(
                     CompactionSummaryMessage(
@@ -65,7 +70,7 @@ def test_a_second_compaction_starts_after_the_previous_summary() -> None:
             ],
         )
 
-        second = prepare(await store.path("s1"), keep_recent_tokens=1)
+        second = prepare(await store.path(session_id), keep_recent_tokens=1)
 
         assert second is not None
         assert second.previous_summary == SUMMARY
@@ -74,5 +79,6 @@ def test_a_second_compaction_starts_after_the_previous_summary() -> None:
             "assistant",
         ]
         assert second.first_kept_entry_id != first.first_kept_entry_id
+        await store.close()
 
     asyncio.run(scenario())

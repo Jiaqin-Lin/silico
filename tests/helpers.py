@@ -26,20 +26,22 @@ def big(text: str) -> AssistantMessage:
 
 
 async def seed(
-    store: object,
-    session_id: str = "s1",
+    store: FileSessionStore,
+    session_id: str | None = None,
+    *,
+    cwd: str = "/work",
     turns: int = 0,
     chars: int = 350,
-) -> None:
-    """Fill a session with `turns` question/answer pairs."""
-    ensure = getattr(store, "ensure", None)
-    if ensure is not None:
-        await ensure(session_id, agent="tester")
+) -> str:
+    """Seed `turns` question/answer pairs, creating the session when unnamed."""
+    if session_id is None:
+        session_id = (await store.create(agent="tester", cwd=cwd)).id
     for index in range(turns):
         await store.append(
             session_id,
             entries(UserMessage(content=f"question {index}"), big("a" * chars)),
         )
+    return session_id
 
 
 def loop_for(

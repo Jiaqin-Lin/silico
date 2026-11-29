@@ -3,25 +3,24 @@
 一个用 Python 写的小型对话代理（agent）运行环境。
 
 它负责跑完这样一件事：用户说一句话 → 模型回答 → 模型要求调用工具 → 程序执行工具 →
-把结果交回模型 → 模型继续回答，直到模型不再要求调用工具。对话内容和运行过程都写进
-PostgreSQL，可以事后回看。
+把结果交回模型 → 模型继续回答，直到模型不再要求调用工具。对话写进本地会话文件，
+一个字一个文件，可以随时回看、接着聊、切回旧位置。
 
-内核（`app/core`）不认识数据库，也不认识模型 SDK，可以用假模型单独跑完一场对话；
-存储、模型访问、会话管理分别放在另外三层。
+内核（`app/core`）不认识会话文件，也不认识模型 SDK，可以用假模型单独跑完一场对话；
+存储、模型访问、会话管理分别放在另外三层。启动程序不需要任何外部服务。
 
 ## 能力
 
 | 能力 | 说明 |
 | --- | --- |
 | 多轮工具调用 | 内置 `read`、`write`、`edit`、`bash` 四个工具，模型按需调用 |
-| 会话记录 | 对话按“条目”存进数据库，条目构成一棵树，可以在旧位置重开分支 |
-| 运行记录 | 每次运行的关键步骤都记成事件，按顺序入库，可回放 |
-| 单写者 | 同一个会话同一时间只允许一个进程写；租约和代次（epoch）保证旧进程写不进来 |
-| 跨进程插话 | `steer` / `follow_up` 两种消息存在数据库里，别的进程跑着的对话也能读到 |
+| 会话记录 | 一个会话一个只追加的 `.jsonl` 文件；条目构成一棵树，可以在旧位置重开分支 |
+| 单写者 | 同一个会话同一时间只允许一场 run；进程内用 run 锁，跨进程用文件锁 |
+| 插话 | `steer` / `follow_up` 让运行中的对话看到新消息；只在本进程有效 |
 | 自动压缩 | 上下文接近模型上限时，先把旧对话摘要成一段，再继续 |
 | 失败重试 | 模型输出被截断或上下文超长时，压缩后只重试一次 |
 | 分支摘要 | 切回旧位置时，可以选择把离开的那段对话摘要成一段 |
-| 崩溃恢复 | 启动时扫描“记录里还在运行、但租约已过期”的运行，判为失败并补上缺失的工具结果 |
+| 崩溃修复 | 下一次 `say()` 开始时补上缺失的工具结果，避免模型重做已经跑过的工具 |
 | 技能 | 从目录加载 Markdown 技能说明，注入提示词；模型也可以自己读取技能文件 |
 
 ## 不做什么
@@ -30,44 +29,41 @@ PostgreSQL，可以事后回看。
 - 不做并行工具调用。工具一次只跑一个。
 - 不接 MCP、插件、扩展。
 - 不做 YAML 工作流、流程图、节点编排。
-- 不保存逐字的流式片段。默认只把关键事件写进数据库（见 `bootstrap.py` 的 `event_skip`）。
+- 不保存运行事件。`AgentEvent` 只在进程内分发给界面，没有第二套持久事件。
+- 不跨进程协调。同一个会话文件被第二个进程打开时会直接失败。
 
 ## 环境要求
 
 - Python 3.13 或更高版本
-- PostgreSQL 12 或更高版本（启动时自动执行 `app/store/migrations/` 里的建表脚本）
 - [uv](https://docs.astral.sh/uv/)（用来装依赖；也可以直接用 pip）
+
+没有数据库、迁移或后台服务要准备。
 
 ## 快速开始
 
-1. 准备一个空数据库：
-
-   ```bash
-   createdb reuben_agent
-   ```
-
-2. 安装依赖：
+1. 安装依赖：
 
    ```bash
    uv sync
    ```
 
-3. 复制配置并填写：
+2. 复制配置并填写：
 
    ```bash
    cp .env.example .env
    ```
 
-   `.env` 里至少要填 `DATABASE_URL`、`MODEL`，以及 `MODEL` 所属 provider 的密钥
+   `.env` 里至少要填 `MODEL`，以及 `MODEL` 所属 provider 的密钥
    （默认那行是 `DEEPSEEK_API_KEY`）。`MODEL` 是 litellm 的模型名，斜杠前面那段
    决定用 `providers.yaml` 里的哪个 provider：`deepseek/deepseek-chat` 读
    `DEEPSEEK_API_KEY`、走 `https://api.deepseek.com/v1`。换模型时密钥跟着换，
    不需要改别的。
 
-4. 写一个脚本跑一场对话（存成 `demo.py`）：
+3. 写一个脚本跑一场对话（存成 `demo.py`）：
 
    ```python
    import asyncio
+   import os
 
    from app.agent import load_agent_config
    from app.bootstrap import build_runtime
@@ -76,13 +72,14 @@ PostgreSQL，可以事后回看。
    async def main() -> None:
        runtime = await build_runtime()
        try:
-           result = await runtime.session.say(
-               session_id="demo",
-               text="用一句话说明这个仓库是做什么的",
+           session = await runtime.registry.create(agent="example", cwd=os.getcwd())
+           result = await session.say(
+               "用一句话说明这个仓库是做什么的",
                config=load_agent_config("agents/example.yaml"),
            )
            print(result.output)
            print(f"用了 {result.steps} 步，停止原因：{result.stop_reason}")
+           print(f"会话 id：{session.id}")
        finally:
            await runtime.close()
 
@@ -94,8 +91,20 @@ PostgreSQL，可以事后回看。
    uv run python demo.py
    ```
 
-`build_runtime()` 会打开数据库连接池、执行未应用的迁移、组装存储和事件写入器，
-并把上次进程没跑完的运行清理掉（返回值里的 `recovered`）。
+   会话文件会出现在 `~/.reuben-agent/sessions/<编码后的工作目录>/` 里；
+   设置 `SESSIONS_DIR` 可以换位置。
+
+4. 下次启动接着聊：
+
+   ```python
+   runtime = await build_runtime()
+   session = await runtime.registry.open(cwd=os.getcwd(), session_id="上一次打印的 id")
+   await session.say("继续", config=load_agent_config("agents/example.yaml"))
+   ```
+
+`registry.create(agent, cwd)` 只生成 id 和 header，第一条消息写进去时才建文件。
+`registry.open(cwd, session_id)` 只在 `cwd` 对应的目录里找，不会跨工作区搜索；
+找不到抛 `UnknownSession`。
 
 ## 配置
 
@@ -103,11 +112,10 @@ PostgreSQL，可以事后回看。
 
 | 变量 | 必填 | 说明 |
 | --- | --- | --- |
-| `DATABASE_URL` | 是 | 会话和事件所在的数据库，例如 `postgresql://dev:dev@127.0.0.1:5432/reuben_agent` |
 | `MODEL` | 是 | 默认模型名，交给 litellm；代理配置里也可以单独指定 |
 | `PROVIDERS_FILE` | 否 | provider 表的位置，默认 `providers.yaml` |
 | `SKILLS_DIR` | 否 | 技能目录；代理配置里声明了技能时必须设置 |
-| `TEST_DATABASE_URL` | 否 | 测试用数据库，默认 `postgresql://dev:dev@127.0.0.1:5432/reuben_agent_test` |
+| `SESSIONS_DIR` | 否 | 会话目录，默认 `~/.reuben-agent/sessions` |
 | `DEEPSEEK_API_KEY` 等 | 视服务而定 | `providers.yaml` 里 `api_key_env` 点名的变量，一个 provider 一个 |
 
 ### provider 和密钥
@@ -133,77 +141,97 @@ providers:
 每个代理自己的配置写在 YAML 里（见 `agents/example.yaml`），由
 `app/agent/config.py::load_agent_config` 读取，字段包括 `name`、`system_prompt`、
 `tools`、`skills`、`max_steps`、`model`、`temperature`、`max_tokens`、
-`context_window`、`reserve_tokens`、`keep_recent_tokens`。写错的键会直接报错，不会被忽略。
+`context_window`、`reserve_tokens`、`keep_recent_tokens`、`thinking_level`。
+写错的键会直接报错，不会被忽略。
 
 ## 常用操作
 
-下面的片段假设 `runtime` 已经建好，`config` 来自 `load_agent_config(...)`。
+下面的片段假设 `runtime` 已经建好，`session` 是 `registry.create` 或 `registry.open`
+返回的对象，`config` 来自 `load_agent_config(...)`。
 
-**继续同一场会话**：用同一个 `session_id` 再调一次 `say()`。程序会从当前分支的末尾接着聊。
+**继续同一场会话**：对同一个 `session` 再调一次 `say()`。程序会从当前分支的末尾接着聊。
 
 **切回旧位置并开新分支**：
 
 ```python
 config = load_agent_config("agents/example.yaml")
-entries = await runtime.store.path("demo")
-answers = [entry for entry in entries if entry.kind == "assistant"]
+entries = await runtime.store.path(session.id)
+answers = [
+    entry
+    for entry in entries
+    if entry.type == "message" and entry.message.role == "assistant"
+]
 
-forked = await runtime.session.fork(
-    session_id="demo",
-    from_entry_id=answers[-2].id,  # 只能从说完话的 assistant 消息 fork
+switched = await session.tree(
+    from_entry_id=answers[-2].id,  # 只能从说完话的 assistant 消息切
     text="换个角度再解释一次",
     config=config,
     summarize=True,  # 把离开的那段对话摘要后带回来；默认不摘要
 )
-print(forked.run.output)
-print(forked.summary_entry_id, forked.summary_error)
+print(switched.run.output)
+print(switched.summary_entry_id, switched.summary_error)
 ```
 
 两条拒绝规则都在写入之前生效，会话原封不动：
 
-- 只能从说完话的 assistant 消息 fork；用户消息、带 `tool_calls` 的回答、工具结果都会抛
-  `CannotFork`。
+- 只能从说完话的 assistant 消息切；用户消息、带 `tool_calls` 的回答、工具结果都会抛
+  `NotABranchPoint`。
 - 如果目标就是当前分支的末尾，那就没有“离开的分支”可摘要，`summarize=True` 会抛
   `NothingToSummarize`；这种情形本来就和 `say()` 一样，直接 `say()` 即可。
+
+`tree()` 只改内存里的叶子，不写 entry；`summarize=True` 时在下一次 `say()` 之前追加一条
+`branch_summary`。
 
 **手动压缩**（不等上下文超限）：
 
 ```python
-result = await runtime.session.compact(session_id="demo", config=config)
+result = await session.compact(config=config)
 print(result.tokens_before, "->", result.tokens_after)
 ```
 
 **在运行中插话**：`steer()` 让正在跑的对话在下一步之后看到你的消息；`follow_up()`
-让它在本来要停下来时再多做一轮。两者都写数据库，所以可以从另一个进程调用。
-它们返回这条消息的 id，之后可以用 `input_state()` 查它到底被答了没有：
+让它在本来要停下来时再多做一轮。队列只在当前进程的内存里，所以不能在另一个进程里
+给这场运行插话。
 
 ```python
-steer_id = await runtime.session.steer("demo", "顺便看一下 README 里有没有过时的命令")
-follow_up_id = await runtime.session.follow_up("demo", "最后用中文总结一下")
+steer_id = await session.steer("顺便看一下 README 里有没有过时的命令")
+follow_up_id = await session.follow_up("最后用中文总结一下")
 
 # 那场运行结束之后
-state = await runtime.session.input_state("demo", follow_up_id)
+state = await session.input_state(follow_up_id)
 print(state.status, state.reason)  # done None / unanswered max_steps
 ```
 
 `status` 依次是 `queued`（还在等）、`placed`（已经放进某一轮）、`done`（答了）、
-`unanswered`（没答，`reason` 说为什么）。
+`unanswered`（没答，`reason` 说为什么）。`input_state()` 只在本进程有效：进程重启后
+旧的 id 查不到，抛 `UnknownInput`。没有 run 时调用 `steer()` / `follow_up()` 抛
+`NotRunning`。
 
-**读出记录**（`result` 是 `say()` 的返回值）：
+**订阅运行事件**：`subscribe()` 把 `AgentEvent` 直接转给界面；事件不落盘。
 
 ```python
-entries = await runtime.store.path("demo")  # 当前分支的条目，按顺序
-events = await runtime.event_store.read_run(result.run_id)  # 这次运行的事件
+unsubscribe = session.subscribe(lambda event: print(event.type))
+try:
+    await session.say("继续", config=config)
+finally:
+    unsubscribe()
+```
+
+**读出记录**：
+
+```python
+entries = await runtime.store.path(session.id)  # 当前分支的条目，按顺序
+sessions = await runtime.store.list(cwd=os.getcwd())  # 这个工作区的会话
 ```
 
 ## 目录结构
 
 ```
 app/
-  core/           内核：消息、循环、工具、事件、时间与 id；不碰数据库和模型 SDK
+  core/           内核：消息、循环、工具、事件、时间与 id；不碰会话文件和模型 SDK
   llm/            模型访问：litellm 客户端、消息转换、token 估算、错误分类
-  store/          存储：会话条目、租约、插话队列、运行事件、数据库迁移
-  agent/          组合层：会话管理、压缩、分支摘要、技能、审计、崩溃恢复
+  store/          存储：会话文件、条目、投影
+  agent/          组合层：会话、注册表、压缩、分支摘要、技能、转录
   settings.py     环境变量
   bootstrap.py    唯一的组装点
 agents/           代理配置示例（YAML）
@@ -211,11 +239,30 @@ docs/             设计文档和入门讲解
 tests/            测试
 ```
 
+## Docker
+
+镜像把会话目录定在 `/sessions`，必须挂一个卷出来，否则容器一停会话就没了：
+
+```bash
+docker build -t reuben-agent .
+docker run --rm -it \
+  -e MODEL=deepseek/deepseek-chat \
+  -e DEEPSEEK_API_KEY \
+  -v "$HOME/.reuben-agent/sessions:/sessions" \
+  -v "$PWD/demo.py:/app/demo.py" \
+  reuben-agent python demo.py
+```
+
+`SESSIONS_DIR=/sessions` 已经写在镜像的 `ENV` 里；换成别的挂载点时用
+`-e SESSIONS_DIR=/你的路径` 覆盖。镜像入口会先把 `SKILLS_REPO` 指的技能仓库
+拉到 `SKILLS_DIR`，再执行你给的命令。
+
 ## 文档
 
 - [`docs/architecture.md`](docs/architecture.md)：面向第一次接触本项目的人，按“一次对话从头到尾”
   的顺序讲解每个文件和每个类的职责。**新人先读这个。**
 - [`docs/plan.md`](docs/plan.md)：结构设计、依赖规则、必须保持不变的行为清单。
+- [`docs/local-runtime.md`](docs/local-runtime.md)：本地会话文件的设计和迁移记录。
 - [`AGENTS.md`](AGENTS.md)：改这个仓库的代码时要遵守的规则。
 
 ## 开发
@@ -226,13 +273,7 @@ uv run ruff check                # 代码检查
 uv run ruff format --check       # 格式检查
 ```
 
-依赖数据库的测试在连不上 PostgreSQL 时会自动跳过，不会失败。想跑它们，先建好
-`reuben_agent_test` 数据库（或设置 `TEST_DATABASE_URL`）：
-
-```bash
-createdb reuben_agent_test
-uv run pytest -q tests/test_postgres_run.py
-```
+测试不需要数据库或网络；会话测试在 `tmp_path` 下建真文件。
 
 ## 贡献
 

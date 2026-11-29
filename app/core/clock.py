@@ -1,6 +1,6 @@
 """The clock every timestamp and duration is read from.
 
-Time is a dependency, not an ambient fact: a lease expiry and an entry
+Time is a dependency, not an ambient fact: a run timeout and an entry
 timestamp must be controllable in a test, and must agree inside one process.
 """
 

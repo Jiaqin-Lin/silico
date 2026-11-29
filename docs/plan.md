@@ -3,7 +3,8 @@
 > 存储部分已被 `docs/local-runtime.md` 取代：会话改用文件，租约表、reaper、`RunEvent`
 > 审计整套删除。本文的 §2、§3、§5.1、§6.2 里和存储相关的条目、§6.3 的不变量 10–12
 > 都作废；分层规则（§4）、钩子（§6.1）、内核行为（不变量 1–9）、分支摘要（13）和
-> 资源累积（14）仍然有效。
+> 资源累积（14）仍然有效。阶段 3 已删掉这些代码，下面的原文保留，只在相关行后面标注
+> “已作废”。
 
 目标：让 `reuben-agent` 的核心功能与细节和 pi 的 agent 层一致；结构、命名、职责边界都能和
 `~/Documents/pi` 一一对照。完成后，任何"pi 里这个行为怎么做"的问题，都能在我们的仓库里指出
@@ -27,8 +28,8 @@
 
 ## 1. 对齐原则
 
-1. **对齐边界和词汇，但也有我们不需要对齐的**：包怎么分、每个概念叫什么、谁依赖谁要对齐；存储用
-   Postgres 而不是 JSONL、没有 TUI、没有 extensions、不做并行工具调用，这些差异保留。
+1. **对齐边界和词汇，但也有我们不需要对齐的**：包怎么分、每个概念叫什么、谁依赖谁要对齐；没有 TUI、
+   没有 extensions、不做并行工具调用，这些差异保留。存储已改成 JSONL，和 pi 对齐。
 2. **一个概念一个文件，文件按概念命名**，不按大小拆。
 3. **依赖只能单向**：内层不知道外层。具体规则见 §4。
 
@@ -49,9 +50,9 @@
 - 分支摘要：**由调用方决定**（`fork(..., summarize=True)`），默认不摘要，见 §5.1
 - 文件操作累积：压缩摘要时扫一遍被压掉的工具调用，攒出"读过 / 改过"附在摘要末尾。
   不照抄 pi 的硬编码工具名，而是让工具声明 `Tool.resources(args) -> (reads, writes)`
-- 多实例互斥：会话租约表 + fencing epoch，**不留内存快速路径**（不变量 11、12）
-- 崩溃恢复：reaper 扫"`running` 但租约过期"的 run，标 `failed` 并补事件
-- 工具幂等：`unique (session_id, tool_call_id)`
+- 多实例互斥：会话租约表 + fencing epoch，**不留内存快速路径**（不变量 11、12）（已作废，见 docs/local-runtime.md）
+- 崩溃恢复：reaper 扫"`running` 但租约过期"的 run，标 `failed` 并补事件（已作废，见 docs/local-runtime.md）
+- 工具幂等：`unique (session_id, tool_call_id)`（已作废，见 docs/local-runtime.md）
 - 四个内置工具：`read` / `write` / `edit` / `bash`（pi 的默认集）
 
 ## 3. 目标结构
@@ -107,6 +108,10 @@ app/
     projection.py           # entry 树 -> 消息（纯函数）
     migrations/
 
+# 已作废（阶段 3）：上面 store/ 里的 db、session_postgres、lease*、input*、events*、
+# migrations 全部删除；现在是 session.py + session_file.py + projection.py。
+# 目标结构以 docs/local-runtime.md §7 为准。
+
   settings.py               # 原 config.py
   bootstrap.py              # 组装
 ```
@@ -157,7 +162,7 @@ bootstrap.py ->  全部
 
 | pi 命令 | 语义 | 我们的对应 |
 |---|---|---|
-| `/tree` | 同一个 session 内移动 head，在新位置继续 | `AgentSession.fork(from_entry_id, text)` |
+| `/tree` | 同一个 session 内移动 head，在新位置继续 | `AgentSession.fork(from_entry_id, text)`（已作废：现为 `tree(...)`） |
 | `/fork` | 从早期消息开一个新 session | 不做 |
 | `/clone` | 复制当前分支到新 session | 不做 |
 | `/compact` | 手动压缩 | `AgentSession.compact(instructions)` |
@@ -176,6 +181,10 @@ AgentSession.fork(
 
 ForkResult(run: RunResult, summary_entry_id: str | None, summary_error: str | None)
 ```
+
+> 已作废（阶段 3）：`AgentSession.fork` 改名为 `AgentSession.tree`，`ForkResult` 改名为
+> `TreeResult`，`CannotFork` 改名为 `NotABranchPoint`。参数和返回字段不变；
+> `tree` 只改内存叶子，不再有 `move_to`。见 `docs/local-runtime.md` §4。
 
 - `summarize=False`：不调模型，不产生任何额外 entry
 - `summarize=True`：先算"旧 leaf → 共同祖先"的差集，再摘要
@@ -231,10 +240,14 @@ class AgentOptions:
 事再接线——`TurnUpdate` 能往对话里**追加消息**（`prepare_request` 只能换上下文和参数），
 也能按这一轮的 `tool_results` 做剪辑（例如把过期的工具输出换成一句“需要重读”）。
 
-### 6.2 事件分两层
+### 6.2 事件分两层（已作废）
 
 这是当前最需要改的结构问题：`EventType` 里同时有流式事件（`message_delta`，被 sink 跳过）和
 审计事件（`run_finished`），导致内核绑死 Postgres。
+
+> 已作废（阶段 3）：`RunEvent`、`EventBus`、`BatchedEventSink`、`EventStore` 全部删除。
+> 现在只有 `core/events.py::AgentEvent`，只在进程内分发，不落盘。见
+> `docs/local-runtime.md` §2、§7。
 
 ```
 core/events.py   AgentEvent（内存，订阅者消费）
@@ -266,9 +279,9 @@ store/events.py  RunEvent（持久，审计）
 7. overflow / 截断：只做一次"压缩 + 重试"，第二次失败就结束
 8. 循环终止条件：无 tool_calls → 取 follow_up → 仍无 → `agent_end`
 9. 上下文只在 `transform_context` / `prepare_next_turn` / `prepare_request` 处变更
-10. 一次 run 的完整事件序列：golden 快照测试
-11. 租约：同一 session 只能有一个有效 epoch；过期持有者的任何写入被拒（`LeaseLost`）
-12. 跨进程插话：A 进程 `steer()`，B 进程跑的 run 能在下一个轮询点看到
+10. 一次 run 的完整事件序列：golden 快照测试（已作废：事件不落盘，见 docs/local-runtime.md）
+11. 租约：同一 session 只能有一个有效 epoch；过期持有者的任何写入被拒（`LeaseLost`）（已作废，见 docs/local-runtime.md）
+12. 跨进程插话：A 进程 `steer()`，B 进程跑的 run 能在下一个轮询点看到（已作废，见 docs/local-runtime.md）
 13. fork 摘要：`summarize=False` 时零模型调用；`summarize=True` 且差集为空时也零调用；
     摘要失败时导航正常完成
 14. 资源累积：摘要里的 reads/writes 来自工具声明的 `resources()`，不来自工具名硬编码
@@ -290,9 +303,9 @@ store/events.py  RunEvent（持久，审计）
 | 会话切换（`/tree`） | `session-manager.ts::branchWithSummary` | `AgentSession.fork()` | 不变量 13 |
 | 内置工具 | `core/tools/` | `core/tools/{read,write,edit,bash}.py` | 与 pi 默认集一致 |
 | 资源累积 | `compaction/utils.ts` | `core/tools/registry.py::resources`、`agent/compaction` | 不变量 14 |
-| 多实例互斥 | （pi 无对应） | `store/lease.py` | 不变量 11、12 |
+| 多实例互斥 | （pi 无对应） | `store/lease.py`（已作废，见 docs/local-runtime.md） | 不变量 11、12（已作废） |
 | Skill | `core/skills` | `agent/skills.py` | 现有测试保持绿 |
-| 审计事件 | （pi 无对应） | `agent/audit.py` | 事件序列快照 |
+| 审计事件 | （pi 无对应） | `agent/audit.py`（已作废，见 docs/local-runtime.md） | 事件序列快照（已作废） |
 
 ## 8. 阶段
 
@@ -317,10 +330,10 @@ store/events.py  RunEvent（持久，审计）
 ### P2 事件分层（2 天）
 
 - [x] 新增 `core/events.py::AgentEvent`（tagged union，pydantic）
-- [x] `store/events.py::RunEvent` 保留现有 13 种类型，payload 不变
-- [x] `agent/audit.py`：`AgentEvent → list[RunEvent]`，负责分配 entry id
-- [x] `Agent` 不再 import 任何 store 模块；`EventBus` 从 `core` 移除
-- [x] 验收：`Agent` 用一个假订阅者就能跑完一场 run（无数据库）；audit 有单测
+- [x] `store/events.py::RunEvent` 保留现有 13 种类型，payload 不变（已作废，见 docs/local-runtime.md）
+- [x] `agent/audit.py`：`AgentEvent → list[RunEvent]`，负责分配 entry id（已作废，见 docs/local-runtime.md）
+- [x] `Agent` 不再 import 任何 store 模块；`EventBus` 从 `core` 移除（已作废，见 docs/local-runtime.md）
+- [x] 验收：`Agent` 用一个假订阅者就能跑完一场 run（无数据库）；audit 有单测（已作废，见 docs/local-runtime.md）
 
 ### P3 内核化（3 天，本计划的核心）
 
@@ -336,17 +349,17 @@ store/events.py  RunEvent（持久，审计）
 ### P4 组合层（3 天）
 
 - [x] `agent/session.py::AgentSession`：`say()`、`compact()`、`fork()`、`steer()`、`follow_up()`，
-      内部只用 `Agent` + `store` + `queue`
-- [x] `store/lease.py`：获取 / 续租 / 释放，`epoch` 写入每个 store 写操作
-- [x] `store/input.py`：持久化的 `steer` / `follow_up` 队列，run 内轮询
-- [x] 删掉内存里的 `_exclusive` 与 `_runs` 字典（不保留快速路径）
-- [x] `agent/queue.py::InputQueue`（DB 之上的一层，不是内存真值）
+      内部只用 `Agent` + `store` + `queue`（`fork` 现名 `tree`）
+- [x] `store/lease.py`：获取 / 续租 / 释放，`epoch` 写入每个 store 写操作（已作废，见 docs/local-runtime.md）
+- [x] `store/input.py`：持久化的 `steer` / `follow_up` 队列，run 内轮询（已作废，见 docs/local-runtime.md）
+- [x] 删掉内存里的 `_exclusive` 与 `_runs` 字典（不保留快速路径）（已作废，见 docs/local-runtime.md）
+- [x] `agent/queue.py::InputQueue`（DB 之上的一层，不是内存真值）（已作废，见 docs/local-runtime.md）
 - [x] `agent/context.py::transform_context`：system prompt + skills 注入 + 半轮修复
 - [x] `agent/compaction/`：`prepare` / `summarize` / `entries` / `branch` 四文件
 - [x] 阈值压缩接到 `prepare_request`（每个请求前，此时待发的 prompt 已在上下文里）；
       overflow 恢复接到 `finish_turn`；`prepare_next_turn` 保留但不接线（见 §6.1）
 - [x] 删掉 `conversation.py`、`interjections.py`、`profile.py`、`compaction.py`
-- [x] 验收：现有会话/压缩/技能/插话测试全绿；不变量 11、12 有测试（两个连接互相抢租约）
+- [x] 验收：现有会话/压缩/技能/插话测试全绿；不变量 11、12 有测试（两个连接互相抢租约）（已作废，见 docs/local-runtime.md）
 
 ### P5 细节补齐（3–4 天）
 
@@ -354,14 +367,15 @@ store/events.py  RunEvent（持久，审计）
       `BranchSummaryMessage` + 迁移 0009（`entry_kind_check` 加 `branchSummary`）+ `fork()` 在
       `move_to` 之后 append + `convert_to_llm` 渲染。提示词、preamble、资源清单格式**照抄 pi**
       （`compaction/branch-summarization.ts`、`compaction/utils.ts`），不改写
+      （已作废：`fork` 改名 `tree`，`move_to` 和迁移都删除，见 docs/local-runtime.md §4、§7）
 - [x] 资源累积：`Tool.resources(args) -> (reads, writes)`，压缩时聚合后写在摘要末尾的
       `<read-files>` / `<modified-files>`（pi 的格式），并随下一次摘要继续累积
 - [x] reaper：启动时扫 `run.status='running'` 且租约过期 → 标 `failed`、补 `run_failed` 事件、
-      把半轮工具调用补成失败结果
-- [x] 工具幂等：`unique (session_id, tool_call_id)`
+      把半轮工具调用补成失败结果（已作废：改为下一次 `say()` 补工具结果，见 docs/local-runtime.md §6）
+- [x] 工具幂等：`unique (session_id, tool_call_id)`（已作废：约束随迁移删除）
 - [x] 截断由工具自己做：`read` / `bash` 在 handler 里调 `truncate_head` / `truncate_tail`
       并说明保留了哪些行；工具结果之上没有统一截断层
-- [x] `RunEvent` 增加 `queue_update`（队列可见）
+- [x] `RunEvent` 增加 `queue_update`（队列可见）（已作废：`RunEvent` 整套删除）
 - [x] 工具结果失败时的 `details` 与模型可见文本一致性测试
 - [x] `README`/`AGENTS.md` 补"如何新增一个工具 / 一个钩子"的例子
 - [x] 验收：全部 `pytest` + `ruff`；不变量 13、14 有测试；
@@ -378,7 +392,7 @@ store/events.py  RunEvent（持久，审计）
 1. 目录与 §3 一致；没有任何文件同时承担两种职责
 2. §4 的三条依赖规则由测试强制
 3. `Agent` 能在没有数据库、没有 `AgentSession` 的情况下被单测驱动（假 `stream_fn` + 假订阅者）
-4. §6.3 的 14 条不变量都有测试，且测试名能读懂（如 `test_length_with_tool_calls_synthesizes_failures`）
+4. §6.3 仍然有效的不变量都有测试，且测试名能读懂（如 `test_length_with_tool_calls_synthesizes_failures`）
 5. §7 的每一行都能在仓库里指出对应文件
-6. 现有 20 个测试文件保持绿；新增测试不少于 20 个
+6. 现有测试文件保持绿；新增测试不少于 20 个
 7. `AGENTS.md` 存在且被遵守（新文件按它的规则写）

@@ -1,4 +1,3 @@
-from .audit import Auditor
 from .compaction import (
     CompactionError,
     CompactionResult,
@@ -7,7 +6,6 @@ from .compaction import (
 )
 from .config import AgentConfig, load_agent_config
 from .queue import InputQueue, NotRunning, QueuedInput, UnknownInput
-from .reaper import ReapedRun, reap_dead_runs
 from .registry import SessionRegistry
 from .session import (
     AgentSession,
@@ -22,7 +20,6 @@ from .transcript import Transcript
 __all__ = [
     "AgentConfig",
     "AgentSession",
-    "Auditor",
     "CompactionError",
     "CompactionResult",
     "InputQueue",
@@ -31,7 +28,6 @@ __all__ = [
     "NothingToCompact",
     "NothingToSummarize",
     "QueuedInput",
-    "ReapedRun",
     "RunResult",
     "RunStopReason",
     "SessionBusy",
@@ -40,5 +36,4 @@ __all__ = [
     "TreeResult",
     "UnknownInput",
     "load_agent_config",
-    "reap_dead_runs",
 ]

@@ -22,8 +22,7 @@ uv run ruff format --check      # 格式检查
 uv run pytest -q && uv run ruff check
 ```
 
-依赖数据库的测试在连不上 PostgreSQL 时自动跳过，这是预期行为，不要为了“让测试跑过”
-把它们改成 mock。数据库测试统一用 `tests/pg.py` 里的辅助函数。
+会话测试在 `tmp_path` 下建真文件，不连数据库，也不需要 mock 文件系统。
 
 `ruff format --check` 也会检查 Markdown 里的 Python 代码块，所以改完 README 或
 `docs/` 里的示例也要跑一次。
@@ -50,12 +49,11 @@ bootstrap.py   依赖全部，是唯一的组装点
 
 另外：
 
-- 只有 `app/store` 能写 SQL、碰 psycopg。其它包通过 `SessionStore`、`EventStore`、
-  `LeaseStore`、`InputStore` 这四个协议访问数据库。
-- `app/core` 不连数据库。`Agent` 必须能用假 `stream_fn` 和假订阅者单独跑完一场 run。
+- 只有 `app/store` 能碰会话文件、`flock`、`fsync`。其它包通过 `SessionStore`
+  协议访问历史；`app/store/session_file.py` 是唯一实现。
+- `app/core` 不碰会话文件。`Agent` 必须能用假 `stream_fn` 和假订阅者单独跑完一场 run。
 - 一个概念一个文件，文件按概念命名，不按大小拆。同一个文件里出现第二个概念就拆出去。
-- 改表结构只能新增迁移：在 `app/store/migrations/` 加下一个编号的 `.sql`。已经应用过的
-  迁移改了内容会被校验和拦住，数据库会拒绝启动。
+- 会话文件格式版本是 1；要改格式就加新版本，并按 `version` 拒绝或升级，不改写已有行。
 
 ## 代码规则
 
@@ -74,8 +72,8 @@ bootstrap.py   依赖全部，是唯一的组装点
     参数不合法抛 `ValueError`，会被翻译成“拒绝了输入”。
   - 模型失败：编码在 `AssistantMessage.stop_reason`（`error` / `length` / `aborted`）里，
     不抛异常。
-  - 基础设施失败（数据库连不上、租约丢了）：往上抛，由 `AgentSession` 收尾成
-    `run_failed` 事件，再抛给调用方。
+  - 基础设施失败（文件写不进去、另一个进程占了文件）：往上抛，由调用方收尾；
+    写失败时 store 会截断回原 offset，不留半行。
 - 给模型看的文本要准确：`ToolFailure` 的 `content` 和 `details` 必须说同一件事。
 
 ## 测试规则
@@ -84,8 +82,7 @@ bootstrap.py   依赖全部，是唯一的组装点
   例如 `test_length_with_tool_calls_synthesizes_failures`。
 - 新增行为先加测试。修 bug 先写能复现的测试。
 - 时间用 `tests/fakes.py::FixedClock`，id 用 `SequenceIds`，模型用 `FakeLLM` /
-  `StreamingFakeLLM`，存储用 `InMemorySessionStore` 等假实现。
-- 需要真实数据库的测试用 `tests/pg.py`，表会先被清空；没有数据库时跳过。
+  `StreamingFakeLLM`，存储用 `tests/fakes.py::file_store` 在 `tmp_path` 下建真文件。
 - 测试里不要靠 `sleep` 等后台任务，用事件或显式的同步点。
 - 公共断言放 `tests/checks.py` 或 `tests/helpers.py`，不要在多个测试里重复写同一段遍历。
 
@@ -140,15 +137,16 @@ def word_count(args: WordCountArgs, ctx: ToolContext) -> str:
 
 - 不要在 `app/core` 里 `import app.store`、`app.agent`、`app.llm`。
 - 不要在 `app/agent` 里 `import app.llm.litellm`。要模型就收一个 `StreamFn`。
-- 不要绕过 store 直接写 SQL，也不要在 `app/store` 之外 import psycopg。
+- 不要在 `app/store/session_file.py` 之外碰会话文件、`flock` 或 `fsync`。
+- 不要在 `app/store` 之外拼 `Entry` 的 JSON 行，也不要在加载后改写已有行。
 - 不要在环境变量里放一个全局 `API_KEY` 再套给所有模型：凭证只能由 `providers.yaml`
   按 provider 声明，查不到就报错，不做回退。
 - 不要让工具名出现在压缩逻辑里（例如 `if call.name == "read"`）。用 `Tool.resources`。
 - 不要在工具外面再做一层统一截断，也不要让工具返回没有说明的截断文本。
 - 不要加并行工具调用：工具一次只跑一个，也不加“是否并行”这种开关参数。
-- 不要在内存里记录“这个会话正在跑”：租约表是唯一依据，不留快速路径。
-- 不要在队列里放不属于当前 epoch 的消息：上一场 run 没读走的消息不能喂给下一场。
-- 不要修改已应用的迁移文件，只加新的。
+- 不要用“这个会话正在跑”的内存标志代替 run 锁；跨进程由文件锁挡住，不留快速路径。
+- 不要在队列里放不属于当前 run token 的消息：上一场 run 没读走的消息不能喂给下一场。
+- 不要把 `AgentEvent` 或运行过程写进会话文件：文件里只有 entry，界面上看到的和文件里的一致。
 - 不要删掉或弱化现有测试，除非同时说明行为为什么变了。
 
 ## 提交
