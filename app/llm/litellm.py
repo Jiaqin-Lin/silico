@@ -56,6 +56,7 @@ class LLMClient:
         on_delta: DeltaHandler | None = None,
     ) -> AssistantMessage:
         requested_model = model or self._config.model
+        provider = self._config.provider_for(requested_model)
         started = time.perf_counter()
 
         request: dict[str, Any] = {
@@ -67,8 +68,8 @@ class LLMClient:
                 temperature if temperature is not None else self._config.temperature
             ),
             "max_tokens": max_tokens,
-            "api_key": self._config.api_key,
-            "base_url": self._config.base_url,
+            "api_key": provider.api_key,
+            "base_url": provider.base_url,
             "timeout": self._config.timeout_s,
             "num_retries": self._config.max_retries,
         }

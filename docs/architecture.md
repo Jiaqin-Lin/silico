@@ -79,7 +79,8 @@ app/agent/audit.py         内存事件怎么变成存档事件
    - 加载技能（`app/agent/skills.py`），拼出最终的 system prompt。
    - 从 `AgentConfig` 里选出这次允许使用的工具；有可被模型调用的技能时，
      即使配置里没写，也会自动补上 `read`。
-   - 确定模型名：代理配置里写了就用配置的，否则用客户端的默认模型。
+   - 确定模型名：代理配置里写了就用配置的，否则用客户端的默认模型。这个名字同时决定
+     后面用哪个 provider 的密钥。
 
 4. **读出当前对话**（`AgentSession._run`）
    - `store.path(session_id)`：从 `current_entry_id` 开始，沿 `parent_id` 一路往上，
@@ -140,6 +141,9 @@ app/agent/audit.py         内存事件怎么变成存档事件
 
 9. **请求模型**（`AgentSession` 里的 `stream_fn`，实际是 `app/llm/litellm.py::LLMClient`）
    - 收到 `StreamRequest`（消息、工具说明、参数）。
+   - 先按模型名的前缀查 `providers.yaml`（`LLMConfig.provider_for`），拿到这个 provider
+     自己的 `api_key` 和 `base_url`；前缀不在表里、或者声明的变量是空的，直接抛
+     `ConfigError`，请求不会发出去。
    - 逐块读流，每个文本或思考片段回调一次，变成 `message_update` 事件。
    - 返回一条 `AssistantMessage`，`stop_reason` 是下面五种之一：
      `stop`（正常说完）、`length`（撞到输出上限）、`tool_use`（要调工具）、
@@ -256,7 +260,7 @@ bootstrap.py                    唯一组装点：把上面全部接起来
 | `convert.py` | `to_openai_messages`、`from_litellm_response`、`from_litellm_chunks` | 我们的消息和 litellm/OpenAI 形状之间的互转，包括把流式片段拼成一条完整消息。 |
 | `estimate.py` | `estimate_message_tokens`、`context_tokens` | 估算 token 数。中文按一字一 token，其他字符按 3.5 字符一 token。 |
 | `errors.py` | `model_error`、`is_context_overflow` | 从异常里提取状态码和响应体；判断错误是不是“上下文太长”。 |
-| `config.py` | `LLMConfig` | 模型名、密钥、地址、超时、重试次数。 |
+| `config.py` | `LLMConfig`、`ProviderConfig`、`load_providers`、`provider_name` | 请求默认值（温度、超时、重试），以及“模型前缀 → 密钥和地址”的表，加查表和报错。 |
 
 ### 5.3 `app/store`：存储
 
@@ -301,6 +305,7 @@ bootstrap.py                    唯一组装点：把上面全部接起来
 | --- | --- |
 | `app/settings.py` | `Settings`：从 `.env` 和环境变量读配置，缺必填项时报错。 |
 | `app/bootstrap.py` | `build_runtime`：打开数据库、组装四个 store、事件总线、写入器、`AgentSession`，最后清理死运行。 |
+| `providers.yaml` | provider 表：每个模型前缀对应哪个环境变量里的密钥、走哪个地址。 |
 | `agents/example.yaml` | 一个代理配置的样例。 |
 
 ## 6. 类和它们的关系
@@ -587,7 +592,8 @@ user: 问题 A
 | 加一个模型能用的工具 | `app/core/tools/` 新文件 + `app/bootstrap.py` 注册 |
 | 改工具怎么执行、怎么处理失败 | `app/core/tool_execution.py` |
 | 改截断规则 | `app/core/truncate.py`（以及各工具里的说明文字） |
-| 换模型服务、改超时和重试 | `app/llm/litellm.py`、`app/llm/config.py` |
+| 换模型、换密钥、改地址 | `providers.yaml`、`app/llm/config.py` |
+| 改超时和重试 | `app/llm/config.py`、`app/llm/litellm.py` |
 | 改消息和模型格式之间的转换 | `app/llm/convert.py` |
 | 加一种新消息 | `app/core/messages.py`，再处理 `context.py`、`convert.py`、`audit.py`、迁移里的 `entry_kind_check` |
 | 改会话的对外操作 | `app/agent/session.py` |

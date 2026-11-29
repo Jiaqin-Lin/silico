@@ -15,16 +15,14 @@ from app.settings import Settings
 def test_from_env_reads_every_value(monkeypatch: Any) -> None:
     monkeypatch.setenv("DATABASE_URL", "postgresql://db/example")
     monkeypatch.setenv("MODEL", "openai/test-model")
-    monkeypatch.setenv("API_KEY", "secret")
-    monkeypatch.setenv("BASE_URL", "https://example.test/v1")
+    monkeypatch.setenv("PROVIDERS_FILE", "config/providers.yaml")
     monkeypatch.setenv("SKILLS_DIR", "./skills")
 
     settings = Settings.from_env()
 
     assert settings.database_url == "postgresql://db/example"
     assert settings.model == "openai/test-model"
-    assert settings.api_key == "secret"
-    assert settings.base_url == "https://example.test/v1"
+    assert settings.providers_file == "config/providers.yaml"
     assert settings.skills_dir == "./skills"
 
 

@@ -10,8 +10,7 @@ from dotenv import load_dotenv
 class Settings:
     database_url: str | None = None
     model: str | None = None
-    api_key: str | None = None
-    base_url: str | None = None
+    providers_file: str | None = None
     skills_dir: str | None = None
 
     @classmethod
@@ -20,8 +19,7 @@ class Settings:
         return cls(
             database_url=os.getenv("DATABASE_URL") or None,
             model=os.getenv("MODEL") or None,
-            api_key=os.getenv("API_KEY") or None,
-            base_url=os.getenv("BASE_URL") or None,
+            providers_file=os.getenv("PROVIDERS_FILE") or None,
             skills_dir=os.getenv("SKILLS_DIR") or None,
         )
 

@@ -58,8 +58,11 @@ PostgreSQL，可以事后回看。
    cp .env.example .env
    ```
 
-   `.env` 里至少要填 `DATABASE_URL` 和 `MODEL`。`MODEL` 用的是 litellm 的模型名，
-   例如 `openai/gpt-4o-mini`；接自建服务时再填 `BASE_URL`。
+   `.env` 里至少要填 `DATABASE_URL`、`MODEL`，以及 `MODEL` 所属 provider 的密钥
+   （默认那行是 `DEEPSEEK_API_KEY`）。`MODEL` 是 litellm 的模型名，斜杠前面那段
+   决定用 `providers.yaml` 里的哪个 provider：`deepseek/deepseek-chat` 读
+   `DEEPSEEK_API_KEY`、走 `https://api.deepseek.com/v1`。换模型时密钥跟着换，
+   不需要改别的。
 
 4. 写一个脚本跑一场对话（存成 `demo.py`）：
 
@@ -102,10 +105,30 @@ PostgreSQL，可以事后回看。
 | --- | --- | --- |
 | `DATABASE_URL` | 是 | 会话和事件所在的数据库，例如 `postgresql://dev:dev@127.0.0.1:5432/reuben_agent` |
 | `MODEL` | 是 | 默认模型名，交给 litellm；代理配置里也可以单独指定 |
-| `API_KEY` | 视服务而定 | 模型服务的密钥 |
-| `BASE_URL` | 否 | 自建或代理服务的地址 |
+| `PROVIDERS_FILE` | 否 | provider 表的位置，默认 `providers.yaml` |
 | `SKILLS_DIR` | 否 | 技能目录；代理配置里声明了技能时必须设置 |
 | `TEST_DATABASE_URL` | 否 | 测试用数据库，默认 `postgresql://dev:dev@127.0.0.1:5432/reuben_agent_test` |
+| `DEEPSEEK_API_KEY` 等 | 视服务而定 | `providers.yaml` 里 `api_key_env` 点名的变量，一个 provider 一个 |
+
+### provider 和密钥
+
+仓库里的 `providers.yaml` 是“模型前缀 → 密钥和地址”的表，`LLMClient` 按模型名的前缀
+查表：`deepseek/deepseek-chat` 用 `deepseek` 那一条，`openai/gpt-4o-mini` 用 `openai`
+那一条。所以改 YAML 里的 `model` 就等于连密钥一起换，不会出现“换了模型、还在用上一个
+模型的 key”。
+
+```yaml
+providers:
+  deepseek:
+    api_key_env: DEEPSEEK_API_KEY
+    base_url: https://api.deepseek.com/v1
+```
+
+- 密钥只写在环境变量里，`api_key_env` 只写变量名；表里直接写 `api_key` 会报错。
+- `api_key_env` 留空的 provider 不发密钥，给不用鉴权的本地服务用。
+- 模型前缀不在表里、或者表里声明了变量但变量是空的，都直接报错，不会退回到别的
+  provider 的 key。这种情况会在启动时（默认模型）或第一次请求时（YAML 指定的模型）
+  抛 `ConfigError`，不会静默发出签名错误的请求。
 
 每个代理自己的配置写在 YAML 里（见 `agents/example.yaml`），由
 `app/agent/config.py::load_agent_config` 读取，字段包括 `name`、`system_prompt`、

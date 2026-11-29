@@ -139,6 +139,8 @@ def word_count(args: WordCountArgs, ctx: ToolContext) -> str:
 - 不要在 `app/core` 里 `import app.store`、`app.agent`、`app.llm`。
 - 不要在 `app/agent` 里 `import app.llm.litellm`。要模型就收一个 `StreamFn`。
 - 不要绕过 store 直接写 SQL，也不要在 `app/store` 之外 import psycopg。
+- 不要在环境变量里放一个全局 `API_KEY` 再套给所有模型：凭证只能由 `providers.yaml`
+  按 provider 声明，查不到就报错，不做回退。
 - 不要让工具名出现在压缩逻辑里（例如 `if call.name == "read"`）。用 `Tool.resources`。
 - 不要在工具外面再做一层统一截断，也不要让工具返回没有说明的截断文本。
 - 不要加并行工具调用：工具一次只跑一个，也不加“是否并行”这种开关参数。

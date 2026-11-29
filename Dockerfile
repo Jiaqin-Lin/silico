@@ -15,7 +15,6 @@ RUN --mount=type=cache,target=/root/.cache/uv \
     uv sync --frozen --no-dev --no-install-project
 
 COPY app ./app
-COPY scripts ./scripts
 RUN --mount=type=cache,target=/root/.cache/uv \
     uv sync --frozen --no-dev
 
@@ -33,7 +32,7 @@ WORKDIR /app
 
 COPY --from=builder /app/.venv /app/.venv
 COPY --from=builder /app/app ./app
-COPY --from=builder /app/scripts ./scripts
+COPY providers.yaml ./providers.yaml
 COPY docker/skills-entrypoint.sh /usr/local/bin/skills-entrypoint
 RUN chmod +x /usr/local/bin/skills-entrypoint
 

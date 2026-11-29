@@ -3,12 +3,22 @@ from types import SimpleNamespace
 from typing import Any
 
 import litellm
+import pytest
 
 from app.core.messages import SystemMessage, UserMessage
 from app.llm import (
+    ConfigError,
     LLMClient,
     LLMConfig,
+    ProviderConfig,
 )
+
+PROVIDERS = {"fake": ProviderConfig(name="fake")}
+
+
+def fake_config(**overrides: Any) -> LLMConfig:
+    """A config for the keyless `fake` provider, so no test reaches the network."""
+    return LLMConfig(model="fake/configured-model", providers=PROVIDERS, **overrides)
 
 
 def fake_response() -> SimpleNamespace:
@@ -35,9 +45,14 @@ def test_complete_sends_the_expected_request(monkeypatch: Any) -> None:
 
     client = LLMClient(
         LLMConfig(
-            model="configured-model",
-            api_key="key",
-            base_url="https://example.invalid",
+            model="fake/configured-model",
+            providers={
+                "fake": ProviderConfig(
+                    name="fake",
+                    api_key="key",
+                    base_url="https://example.invalid",
+                )
+            },
             temperature=0.2,
             max_retries=0,
         )
@@ -52,7 +67,7 @@ def test_complete_sends_the_expected_request(monkeypatch: Any) -> None:
                     "function": {"name": "echo", "description": "", "parameters": {}},
                 }
             ],
-            model="configured-model",
+            model="fake/configured-model",
             temperature=0.5,
             max_tokens=100,
         )
@@ -63,7 +78,7 @@ def test_complete_sends_the_expected_request(monkeypatch: Any) -> None:
 
     asyncio.run(scenario())
 
-    assert captured["model"] == "configured-model"
+    assert captured["model"] == "fake/configured-model"
     assert captured["api_key"] == "key"
     assert captured["base_url"] == "https://example.invalid"
     assert captured["temperature"] == 0.5
@@ -83,7 +98,7 @@ def test_complete_without_tools_omits_tool_choice(monkeypatch: Any) -> None:
 
     monkeypatch.setattr(litellm, "acompletion", fake_acompletion)
 
-    client = LLMClient(LLMConfig(model="configured-model", max_retries=0))
+    client = LLMClient(fake_config(max_retries=0))
 
     async def scenario() -> None:
         await client.complete([UserMessage(content="hi")])
@@ -92,7 +107,7 @@ def test_complete_without_tools_omits_tool_choice(monkeypatch: Any) -> None:
 
     assert captured["tools"] is None
     assert captured["tool_choice"] is None
-    assert captured["model"] == "configured-model"
+    assert captured["model"] == "fake/configured-model"
 
 
 def test_complete_turns_exceptions_into_an_error_message(monkeypatch: Any) -> None:
@@ -101,7 +116,7 @@ def test_complete_turns_exceptions_into_an_error_message(monkeypatch: Any) -> No
 
     monkeypatch.setattr(litellm, "acompletion", fake_acompletion)
 
-    client = LLMClient(LLMConfig(model="configured-model", max_retries=0))
+    client = LLMClient(fake_config(max_retries=0))
 
     async def scenario() -> None:
         message = await client.complete([UserMessage(content="hi")])
@@ -157,7 +172,7 @@ def test_streaming_reports_deltas_and_returns_the_whole_message(
 
     monkeypatch.setattr(litellm, "acompletion", fake_acompletion)
 
-    client = LLMClient(LLMConfig(model="configured-model", max_retries=0))
+    client = LLMClient(fake_config(max_retries=0))
     seen: list[tuple[str, str]] = []
 
     async def on_delta(delta: Any) -> None:
@@ -197,7 +212,7 @@ def test_a_stream_that_breaks_keeps_what_arrived(monkeypatch: Any) -> None:
 
     monkeypatch.setattr(litellm, "acompletion", fake_acompletion)
 
-    client = LLMClient(LLMConfig(model="configured-model", max_retries=0))
+    client = LLMClient(fake_config(max_retries=0))
 
     async def scenario() -> None:
         message = await client.complete(
@@ -219,7 +234,7 @@ def test_a_stream_that_breaks_before_any_chunk_is_a_plain_error(
 
     monkeypatch.setattr(litellm, "acompletion", fake_acompletion)
 
-    client = LLMClient(LLMConfig(model="configured-model", max_retries=0))
+    client = LLMClient(fake_config(max_retries=0))
 
     async def scenario() -> None:
         message = await client.complete(
@@ -242,7 +257,7 @@ def test_without_a_delta_handler_the_request_does_not_stream(monkeypatch: Any) -
 
     monkeypatch.setattr(litellm, "acompletion", fake_acompletion)
 
-    client = LLMClient(LLMConfig(model="configured-model", max_retries=0))
+    client = LLMClient(fake_config(max_retries=0))
 
     async def scenario() -> None:
         await client.complete([UserMessage(content="hi")])
@@ -261,7 +276,7 @@ def test_missing_usage_is_estimated_and_marked(monkeypatch: Any) -> None:
 
     monkeypatch.setattr(litellm, "acompletion", fake_acompletion)
 
-    client = LLMClient(LLMConfig(model="configured-model", max_retries=0))
+    client = LLMClient(fake_config(max_retries=0))
 
     async def scenario() -> None:
         message = await client.complete([UserMessage(content="a" * 70)])
@@ -281,7 +296,7 @@ def test_reported_usage_is_never_replaced_by_an_estimate(monkeypatch: Any) -> No
 
     monkeypatch.setattr(litellm, "acompletion", fake_acompletion)
 
-    client = LLMClient(LLMConfig(model="configured-model", max_retries=0))
+    client = LLMClient(fake_config(max_retries=0))
 
     async def scenario() -> None:
         message = await client.complete([UserMessage(content="a" * 700)])
@@ -303,7 +318,8 @@ def test_reasoning_effort_drops_temperature(monkeypatch: Any) -> None:
 
     client = LLMClient(
         LLMConfig(
-            model="openai/o3",
+            model="fake/o3",
+            providers=PROVIDERS,
             temperature=0.7,
             extra={"reasoning_effort": "high"},
             max_retries=0,
@@ -317,3 +333,59 @@ def test_reasoning_effort_drops_temperature(monkeypatch: Any) -> None:
 
     assert captured["reasoning_effort"] == "high"
     assert captured["temperature"] is None
+
+
+def test_switching_model_switches_its_key_and_base_url(monkeypatch: Any) -> None:
+    sent: list[dict[str, Any]] = []
+
+    async def fake_acompletion(**kwargs: Any) -> Any:
+        sent.append(kwargs)
+        return fake_response()
+
+    monkeypatch.setattr(litellm, "acompletion", fake_acompletion)
+
+    client = LLMClient(
+        LLMConfig(
+            model="deepseek/deepseek-chat",
+            providers={
+                "deepseek": ProviderConfig(
+                    name="deepseek",
+                    api_key="deepseek-key",
+                    base_url="https://api.deepseek.com/v1",
+                ),
+                "openai": ProviderConfig(name="openai", api_key="openai-key"),
+            },
+            max_retries=0,
+        )
+    )
+
+    async def scenario() -> None:
+        await client.complete([UserMessage(content="hi")])
+        await client.complete([UserMessage(content="hi")], model="openai/gpt-4o-mini")
+
+    asyncio.run(scenario())
+
+    assert [request["model"] for request in sent] == [
+        "deepseek/deepseek-chat",
+        "openai/gpt-4o-mini",
+    ]
+    assert [request["api_key"] for request in sent] == ["deepseek-key", "openai-key"]
+    assert [request["base_url"] for request in sent] == [
+        "https://api.deepseek.com/v1",
+        None,
+    ]
+
+
+def test_an_unroutable_model_is_refused_before_the_request(monkeypatch: Any) -> None:
+    async def fake_acompletion(**kwargs: Any) -> Any:
+        raise AssertionError("the request must not be sent")
+
+    monkeypatch.setattr(litellm, "acompletion", fake_acompletion)
+
+    client = LLMClient(fake_config(max_retries=0))
+
+    async def scenario() -> None:
+        await client.complete([UserMessage(content="hi")], model="openai/gpt-4o-mini")
+
+    with pytest.raises(ConfigError, match="openai"):
+        asyncio.run(scenario())
