@@ -1,50 +1,104 @@
-# Development Rules
+# AGENTS.md
 
-本文件是写代码前的约束。结构目标见 `docs/plan.md` §3，依赖方向见 §4。
+给改这个仓库的人（包括 AI）的规则。先读一遍再动代码。
 
-## 结构
+## 先看什么
 
-- 一个概念一个文件，文件按概念命名，不按大小拆。同一个文件里出现第二个概念就拆。
-- 依赖只能单向：`core` 不知道 `store`、`agent`、`llm`；`store` 不知道 `agent`；
-  `agent` 只依赖 `core`、`llm`、`store`。`bootstrap.py` 是唯一组装点。
-- `app/core` 不连数据库。`Agent` 必须能用假 `stream_fn` + 假订阅者单独跑完一场 run。
-- 存储只有一层：`app/store`。其它包不拼 SQL，不碰 psycopg。
-- `app/agent` 只依赖 `core.llm.StreamFn` 协议，不 import `app.llm.litellm`。
-
-## 代码
-
-- 每个导出函数/类有一行 docstring，说明它做什么或保证什么；不写废话。
-- 不用布尔开关参数改变行为。要分支就拆成两个函数，或用 tagged union 表达意图。
-- 状态与结果用 tagged union：`type`/`stop_reason`/`kind` 字段决定分支，不用
-  `isinstance` 之外的可选字段瞎猜。`isinstance` 只用于消息联合类型。
-- 短函数单一职责。约 40 行需要理由；一个 `match` 分支覆盖 tagged union 不算长。
-- 上下文放最后：必填参数、`context`/`ctx`、可选参数。
-- 不重复写同样的几行。内联只有一处调用的单行 helper。
-- 注释只解释非显然的 why（成本、竞态、定下的规则），不复述下一行做了什么。
-- 错误：工具失败返回 `is_error=True` 的结果；模型错误编码在 `AssistantMessage.stop_reason`；
-  基础设施错误往上抛，由 `AgentSession` 收尾成 `run_failed`。
-
-## 测试
-
-- 一个源文件对应一个测试文件；不变量按 §6.3 命名，测试名能读懂。
-- 先跑 `pytest` 和 `ruff check`，再提交。每个阶段单独提交，不跨阶段混改。
-- 需要 Postgres 的测试用 `tests/pg.py`，数据库不在时 skip，不是 fail。
-- 现有测试是行为契约。重构可以改构造方式，不改被验证的行为。
+- `docs/architecture.md`：这个项目怎么运转，每个文件负责什么。
+- `docs/plan.md`：分层设计、依赖规则、必须保持的行为清单。
+- `tests/`：现有测试就是行为约定。重构可以改构造方式，不能改被验证的行为。
 
 ## 命令
 
 ```bash
-.venv/bin/python -m pytest -q
-.venv/bin/ruff check
-.venv/bin/ruff format --check
+uv run pytest -q                # 全部测试
+uv run ruff check               # 代码检查
+uv run ruff format --check      # 格式检查
 ```
+
+提交前至少这两条必须干净：
+
+```bash
+uv run pytest -q && uv run ruff check
+```
+
+依赖数据库的测试在连不上 PostgreSQL 时自动跳过，这是预期行为，不要为了“让测试跑过”
+把它们改成 mock。数据库测试统一用 `tests/pg.py` 里的辅助函数。
+
+`ruff format --check` 也会检查 Markdown 里的 Python 代码块，所以改完 README 或
+`docs/` 里的示例也要跑一次。
+
+## 结构规则
+
+依赖只能单向，外层可以依赖内层，反过来不行：
+
+```
+settings.py    只读环境变量，不 import 其它 app 模块
+core/          只依赖 core/ 自己
+llm/           依赖 core/
+store/         依赖 core/
+agent/         依赖 core/、llm/、store/
+bootstrap.py   依赖全部，是唯一的组装点
+```
+
+三条硬规则，由 `tests/test_layers.py` 扫描源码强制：
+
+1. `app/core` 不能 import `app.agent`、`app.store`、`app.llm`。
+2. `app/store` 不能 import `app.agent`。
+3. `app/agent` 不能 import `app.llm.litellm`，只能依赖 `app/core/llm.py` 里的
+   `StreamFn` 协议。
+
+另外：
+
+- 只有 `app/store` 能写 SQL、碰 psycopg。其它包通过 `SessionStore`、`EventStore`、
+  `LeaseStore`、`InputStore` 这四个协议访问数据库。
+- `app/core` 不连数据库。`Agent` 必须能用假 `stream_fn` 和假订阅者单独跑完一场 run。
+- 一个概念一个文件，文件按概念命名，不按大小拆。同一个文件里出现第二个概念就拆出去。
+- 改表结构只能新增迁移：在 `app/store/migrations/` 加下一个编号的 `.sql`。已经应用过的
+  迁移改了内容会被校验和拦住，数据库会拒绝启动。
+
+## 代码规则
+
+- 每个导出的函数、类、方法有一行 docstring，说明它做什么或保证什么。不复述函数名。
+- 不用布尔开关参数改变行为。要两种行为就写两个函数，或者用带标签的联合类型表达意图。
+- 状态和结果用带标签的联合类型：`type`、`role`、`stop_reason`、`kind` 这类字段决定分支。
+  `isinstance` 只用于判断消息和事件的联合类型，不要用可选字段去猜现在是什么状态。
+- 短函数，单一职责。大约 40 行就要有理由；一个 `match` 覆盖联合类型的所有分支不算长。
+- 参数顺序：必填的在前，`context` / `ctx` 在中，可选的在后。
+- 不复制粘贴同样几行。只被调用一次的 helper 直接内联。
+- 注释只写不显然的“为什么”（成本、竞态、已经定下的规则），不写下一行做了什么。
+- 运行逻辑里的时间和 id 从注入的 `Clock` / `IdSource` 取，这样测试能控制。
+  消息结构自身用的默认时间戳是例外。
+- 错误分三层处理：
+  - 工具自己失败：抛 `ToolFailure(content, details=...)`，模型会看到 `content`，运行继续。
+    参数不合法抛 `ValueError`，会被翻译成“拒绝了输入”。
+  - 模型失败：编码在 `AssistantMessage.stop_reason`（`error` / `length` / `aborted`）里，
+    不抛异常。
+  - 基础设施失败（数据库连不上、租约丢了）：往上抛，由 `AgentSession` 收尾成
+    `run_failed` 事件，再抛给调用方。
+- 给模型看的文本要准确：`ToolFailure` 的 `content` 和 `details` 必须说同一件事。
+
+## 测试规则
+
+- 一个源文件至少对应一个测试文件（行为多时可以拆成多个），测试名要能读成一句话，
+  例如 `test_length_with_tool_calls_synthesizes_failures`。
+- 新增行为先加测试。修 bug 先写能复现的测试。
+- 时间用 `tests/fakes.py::FixedClock`，id 用 `SequenceIds`，模型用 `FakeLLM` /
+  `StreamingFakeLLM`，存储用 `InMemorySessionStore` 等假实现。
+- 需要真实数据库的测试用 `tests/pg.py`，表会先被清空；没有数据库时跳过。
+- 测试里不要靠 `sleep` 等后台任务，用事件或显式的同步点。
+- 公共断言放 `tests/checks.py` 或 `tests/helpers.py`，不要在多个测试里重复写同一段遍历。
 
 ## 新增一个工具
 
 1. 在 `app/core/tools/` 下建文件，定义 `Args(BaseModel)` 和用 `@tool` 装饰的 handler。
-2. 声明 `truncate`（`"head"` / `"tail"` / `"none"`）和 `resources(args)`（读过/改过的文件）。
-3. 在 `app/bootstrap.py` 的默认注册表里加上它。
-4. 在 `tests/` 里加一个测试文件，覆盖成功、参数错误、截断三种情况。
+   handler 可以是同步函数（会在线程里跑）或 `async` 函数。
+2. 声明 `resources(args) -> (读过, 改过)`。这是压缩摘要里文件清单的唯一来源，
+   `agent/compaction` 不按工具名猜。`bash` 这种无法从参数推断的工具就留空。
+3. 输出可能很长时，在 handler 里自己用 `truncate_head` / `truncate_tail` 截断，
+   并在文本里说明保留了哪些行（见 `read.py`、`bash.py`）。外面没有第二道统一截断。
+4. 在 `app/bootstrap.py` 的默认工具里注册它。
+5. 在 `tests/` 加测试，覆盖成功、参数错误、执行失败三种情况。
 
 ```python
 class WordCountArgs(BaseModel):
@@ -56,7 +110,6 @@ class WordCountArgs(BaseModel):
     name="word_count",
     description="Count the words in a file",
     timeout_s=10.0,
-    truncate="head",
     resources=lambda args: ([args.path], []),
 )
 def word_count(args: WordCountArgs, ctx: ToolContext) -> str:
@@ -64,28 +117,38 @@ def word_count(args: WordCountArgs, ctx: ToolContext) -> str:
     return str(len(resolve_path(args.path, ctx.cwd).read_text().split()))
 ```
 
-`resources` 是摘要资源清单的唯一来源；`agent/compaction` 不按工具名猜读过什么。失败用
-`ToolFailure(content, details=...)`，让 `details` 与模型看到的文本说同一件事。
-
 ## 新增一个钩子
 
-1. 在 `app/core/agent.py` 的 `AgentOptions` 里加字段，docstring 写明调用点。
-2. 在 `app/core/agent_loop.py` 的对应位置调用它；钩子只能观察或替换上下文，不能改事件顺序。
-3. 会改变流程的钩子返回 tagged union（`TurnDecision` / `ToolCallDecision` / `TurnUpdate`）；
-   替换上下文的钩子返回新的 `list`。不加布尔开关参数。
-4. 在 `tests/test_agent_loop.py` 里锁住调用时机。
+钩子是“内核遇到不知道怎么处理的事，回头问组合层”的接口。位置在
+`app/core/agent.py::AgentOptions`，调用点在 `app/core/agent_loop.py`。
 
-```python
-# app/agent/context.py
-async def convert_to_llm(messages: list[Message]) -> list[Message]:
-    return [
-        UserMessage(content=render_branch_summary(message.summary))
-        if isinstance(message, BranchSummaryMessage)
-        else message
-        for message in messages
-    ]
+1. 在 `AgentOptions` 加字段，docstring 写明什么时候被调用。同时在
+   `AgentLoopConfig` 加同名字段，并在 `Agent._loop_config()` 里传下去。
+2. 在 `agent_loop.py` 对应位置调用。钩子只能观察或替换上下文，不能改事件顺序。
+3. 会改变流程的钩子返回带标签的联合类型（参考 `TurnDecision`、`ToolCallDecision`、
+   `TurnUpdate`），不要返回布尔值。替换上下文的钩子返回新的 `list[Message]`。
+4. 在 `tests/test_agent_loop.py` 锁住调用时机：用会记录顺序的假钩子，断言它和
+   `tool_execution_start`、`turn_end` 等事件的相对位置。
 
+已有的钩子：`convert_to_llm`、`transform_context`、`prepare_request`、
+`prepare_next_turn`、`finish_turn`、`get_steering_messages`、`get_follow_up_messages`、
+`before_tool_call`、`after_tool_call`。它们的调用时机见 `docs/plan.md` §6.1。
 
-# 组装点
-AgentOptions(..., convert_to_llm=convert_to_llm)
-```
+## 不要做的事
+
+- 不要在 `app/core` 里 `import app.store`、`app.agent`、`app.llm`。
+- 不要在 `app/agent` 里 `import app.llm.litellm`。要模型就收一个 `StreamFn`。
+- 不要绕过 store 直接写 SQL，也不要在 `app/store` 之外 import psycopg。
+- 不要让工具名出现在压缩逻辑里（例如 `if call.name == "read"`）。用 `Tool.resources`。
+- 不要在工具外面再做一层统一截断，也不要让工具返回没有说明的截断文本。
+- 不要加并行工具调用：工具一次只跑一个，也不加“是否并行”这种开关参数。
+- 不要在内存里记录“这个会话正在跑”：租约表是唯一依据，不留快速路径。
+- 不要在队列里放不属于当前 epoch 的消息：上一场 run 没读走的消息不能喂给下一场。
+- 不要修改已应用的迁移文件，只加新的。
+- 不要删掉或弱化现有测试，除非同时说明行为为什么变了。
+
+## 提交
+
+- 一个改动一个提交，提交信息说明“为什么”，不只说“改了什么”。
+- 提交前跑 `uv run pytest -q` 和 `uv run ruff check`；失败就不要提交。
+- 文档（`README.md`、`docs/`、本文件）用中文；代码注释与该文件已有风格保持一致。

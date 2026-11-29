@@ -19,7 +19,6 @@ class WriteArgs(BaseModel):
         "if it does. Automatically creates parent directories."
     ),
     timeout_s=30.0,
-    truncate="none",
     resources=lambda args: ([], [args.path]),
 )
 def write_tool(args: WriteArgs, ctx: ToolContext) -> str:

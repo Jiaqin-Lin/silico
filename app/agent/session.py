@@ -132,7 +132,6 @@ class AgentSession:
         tools: ToolRegistry,
         events: EventBus,
         skills_root: Path | None = None,
-        max_output_chars: int = 8000,
         lease_ttl_s: float = 60.0,
         clock: Clock = SYSTEM_CLOCK,
         ids: IdSource = DEFAULT_IDS,
@@ -146,7 +145,6 @@ class AgentSession:
         self._tools = tools
         self._events = events
         self._skills_root = skills_root
-        self._max_output_chars = max_output_chars
         self._lease_ttl_s = lease_ttl_s
         self._clock = clock
         self._ids = ids
@@ -501,7 +499,6 @@ class AgentSession:
                 finish_turn=finish_turn,
                 get_steering_messages=take_steering,
                 get_follow_up_messages=take_follow_up,
-                max_output_chars=self._max_output_chars,
             )
         )
         unsubscribe_audit = agent.subscribe(auditor.handle)

@@ -82,3 +82,12 @@ def test_a_config_file_must_be_a_mapping(tmp_path: Path) -> None:
 
     with pytest.raises(TypeError, match="YAML mapping"):
         load_agent_config(path)
+
+
+def test_the_example_agent_file_in_the_repo_loads() -> None:
+    path = Path(__file__).resolve().parents[1] / "agents" / "example.yaml"
+
+    config = load_agent_config(path)
+
+    assert config.name == "example"
+    assert config.tools == ["read", "bash"]

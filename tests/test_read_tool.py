@@ -3,12 +3,23 @@ from pathlib import Path
 
 import pytest
 
-from app.core.tools import ToolContext, ToolRegistry, read_tool
+from app.core.agent_loop import AgentContext
+from app.core.messages import AssistantMessage, ToolCallContent
+from app.core.tool_execution import execute_one
+from app.core.tools import ToolResult, read_tool
 
 
-async def read(path: Path | str, **kwargs: object):
-    registry = ToolRegistry([read_tool])
-    return await registry.call("read", {"path": str(path), **kwargs}, ToolContext())
+async def read(path: Path | str, **kwargs: object) -> ToolResult:
+    call = ToolCallContent(
+        id="call", name="read", arguments={"path": str(path), **kwargs}
+    )
+    return await execute_one(
+        call,
+        context=AgentContext(tools=[read_tool]),
+        assistant_message=AssistantMessage(model="test"),
+        before_tool_call=None,
+        after_tool_call=None,
+    )
 
 
 def test_reads_a_whole_file(tmp_path: Path) -> None:
@@ -103,15 +114,3 @@ def test_first_line_over_the_byte_limit_is_reported(tmp_path: Path) -> None:
 
     assert result.is_error is False
     assert "exceeds 50.0KB limit" in result.content
-
-
-def test_read_output_uses_the_tool_limit(tmp_path: Path) -> None:
-    path = tmp_path / "file.txt"
-    path.write_text("x" * 100, encoding="utf-8")
-    registry = ToolRegistry([read_tool], max_output_chars=10)
-
-    result = asyncio.run(registry.call("read", {"path": str(path)}, ToolContext()))
-
-    assert result.is_error is False
-    assert result.content == "x" * 100
-    assert "truncate" not in result.content

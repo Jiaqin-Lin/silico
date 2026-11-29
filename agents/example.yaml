@@ -1,0 +1,17 @@
+# One agent, as `app.agent.config.load_agent_config` reads it.
+#
+#   from app.agent import load_agent_config
+#   config = load_agent_config("agents/example.yaml")
+#   result = await runtime.session.say(session_id="...", text="...", config=config)
+#
+# Every key here is a field of `AgentConfig`; an unknown key is an error, not
+# something to ignore.
+name: example
+system_prompt: |
+  You answer in one short sentence.
+  Use a tool when the answer depends on something you cannot see.
+tools:
+  - read
+  - bash
+max_steps: 8
+temperature: 0.2

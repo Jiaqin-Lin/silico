@@ -10,7 +10,6 @@ from __future__ import annotations
 import asyncio
 from collections.abc import Awaitable, Callable
 from dataclasses import dataclass, field
-from typing import Literal
 
 from .agent_loop import (
     AgentContext,
@@ -70,8 +69,6 @@ class AgentOptions:
     get_follow_up_messages: GetMessages | None = None
     before_tool_call: BeforeToolCall | None = None
     after_tool_call: AfterToolCall | None = None
-    tool_execution: Literal["sequential"] = "sequential"
-    max_output_chars: int = 8000
 
 
 class Agent:
@@ -151,8 +148,6 @@ class Agent:
             get_follow_up_messages=options.get_follow_up_messages,
             before_tool_call=options.before_tool_call,
             after_tool_call=options.after_tool_call,
-            tool_execution=options.tool_execution,
-            max_output_chars=options.max_output_chars,
         )
 
     async def _process(self, event: AgentEvent) -> None:

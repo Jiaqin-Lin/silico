@@ -1,10 +1,15 @@
 import asyncio
 from pathlib import Path
+from typing import Any
 
+from app.core.agent_loop import AgentContext
+from app.core.messages import AssistantMessage, ToolCallContent
+from app.core.tool_execution import execute_one
 from app.core.tools import (
     Edit,
+    Tool,
     ToolContext,
-    ToolRegistry,
+    ToolResult,
     bash_tool,
     edit_tool,
     read_tool,
@@ -12,12 +17,18 @@ from app.core.tools import (
 )
 
 
-def run_tool(tool, arguments: dict, cwd: Path):
-    async def scenario():
-        registry = ToolRegistry([tool])
-        return await registry.call(tool.name, arguments, ToolContext(cwd=cwd))
-
-    return asyncio.run(scenario())
+def run_tool(tool: Tool, arguments: dict[str, Any], cwd: Path) -> ToolResult:
+    call = ToolCallContent(id="call", name=tool.name, arguments=arguments)
+    return asyncio.run(
+        execute_one(
+            call,
+            context=AgentContext(tools=[tool]),
+            assistant_message=AssistantMessage(model="test"),
+            before_tool_call=None,
+            after_tool_call=None,
+            tool_context=ToolContext(cwd=cwd),
+        )
+    )
 
 
 def test_write_creates_parents_and_replaces_content(tmp_path: Path) -> None:
@@ -191,19 +202,11 @@ def test_bash_timeout_kills_the_command(tmp_path: Path) -> None:
 
 
 def test_bash_truncation_keeps_the_tail(tmp_path: Path) -> None:
-    async def scenario():
-        registry = ToolRegistry([bash_tool], max_output_chars=100)
-        return await registry.call(
-            "bash",
-            {"command": "printf 'a%.0s' {1..300}"},
-            ToolContext(cwd=tmp_path),
-        )
-
-    result = asyncio.run(scenario())
+    result = run_tool(bash_tool, {"command": "seq 1 3000"}, tmp_path)
 
     assert result.is_error is False
-    assert result.content.startswith("a" * 100)
-    assert "truncate 200 chars" in result.content
+    assert result.content.startswith("1001\n")
+    assert "[Showing lines 1001-3000 of 3000.]" in result.content
 
 
 def test_builtin_tools_declare_the_paths_they_touch() -> None:

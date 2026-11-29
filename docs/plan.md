@@ -350,7 +350,8 @@ store/events.py  RunEvent（持久，审计）
 - [x] reaper：启动时扫 `run.status='running'` 且租约过期 → 标 `failed`、补 `run_failed` 事件、
       把半轮工具调用补成失败结果
 - [x] 工具幂等：`unique (session_id, tool_call_id)`
-- [x] 截断接到工具注册表：`Tool.truncate = "head" | "tail" | "none"`
+- [x] 截断由工具自己做：`read` / `bash` 在 handler 里调 `truncate_head` / `truncate_tail`
+      并说明保留了哪些行；工具结果之上没有统一截断层
 - [x] `RunEvent` 增加 `queue_update`（队列可见）
 - [x] 工具结果失败时的 `details` 与模型可见文本一致性测试
 - [x] `README`/`AGENTS.md` 补"如何新增一个工具 / 一个钩子"的例子

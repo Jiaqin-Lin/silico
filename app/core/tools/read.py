@@ -39,8 +39,6 @@ class ReadArgs(BaseModel):
         "continue with offset until complete."
     ),
     timeout_s=30.0,
-    max_output_chars=MAX_READ_BYTES + 1024,
-    truncate="none",
     resources=lambda args: ([args.path], []),
 )
 def read_tool(args: ReadArgs, ctx: ToolContext) -> str:

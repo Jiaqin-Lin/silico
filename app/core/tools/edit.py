@@ -70,7 +70,6 @@ def _apply(content: str, matches: list[_Match]) -> str:
         "regions just to connect distant changes."
     ),
     timeout_s=30.0,
-    truncate="none",
     resources=lambda args: ([], [args.path]),
 )
 def edit_tool(args: EditArgs, ctx: ToolContext) -> str:

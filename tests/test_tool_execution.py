@@ -5,6 +5,8 @@ from __future__ import annotations
 import asyncio
 from typing import Any
 
+from pydantic import BaseModel
+
 from app.core.agent_loop import AgentContext
 from app.core.events import AgentEvent
 from app.core.messages import (
@@ -19,11 +21,10 @@ from app.core.tool_execution import (
     ToolResultOverride,
     complete_tool_rounds,
     execute_one,
-    execute_tool,
     execute_tool_calls,
     fail_tool_calls_from_truncated_message,
 )
-from app.core.tools import ToolContext
+from app.core.tools import Tool, ToolContext, ToolFailure, ToolResult, tool
 from tests.fakes import assistant, make_tools
 
 
@@ -229,22 +230,122 @@ def test_execute_one_runs_a_single_call_for_a_caller_without_a_loop() -> None:
     asyncio.run(scenario())
 
 
-def test_execute_tool_honours_the_available_set() -> None:
-    async def scenario() -> None:
-        recorder: list[dict[str, Any]] = []
-        tools = make_tools(recorder)
+async def run_one(tool_item: Tool, arguments: dict[str, Any]) -> ToolResult:
+    call = ToolCallContent(id="c1", name=tool_item.name, arguments=arguments)
+    return await execute_one(
+        call,
+        context=AgentContext(tools=[tool_item]),
+        assistant_message=assistant(call, stop_reason="tool_use"),
+        before_tool_call=None,
+        after_tool_call=None,
+    )
 
-        result = await execute_tool(
-            "other",
-            {"text": "x"},
-            tools=tools,
-            tool_context=ToolContext(),
-            available=["echo"],
-        )
+
+class JsonArgs(BaseModel):
+    pass
+
+
+@tool(JsonArgs, name="sum", description="Return a dict", timeout_s=1.0)
+def sum_tool(args: JsonArgs, ctx: ToolContext) -> dict[str, int]:
+    return {"sum": 5}
+
+
+class TextArgs(BaseModel):
+    text: str
+
+
+@tool(TextArgs, name="echo", description="Echo text", timeout_s=1.0)
+async def echo_tool(args: TextArgs, ctx: ToolContext) -> str:
+    await asyncio.sleep(0)
+    return args.text
+
+
+@tool(JsonArgs, name="slow", description="Sleep", timeout_s=0.01)
+async def slow_tool(args: JsonArgs, ctx: ToolContext) -> str:
+    await asyncio.sleep(10)
+    return "never"
+
+
+@tool(JsonArgs, name="boom", description="Boom", timeout_s=1.0)
+def boom_tool(args: JsonArgs, ctx: ToolContext) -> str:
+    raise RuntimeError("boom")
+
+
+class ValueArgs(BaseModel):
+    value: int
+
+
+@tool(ValueArgs, name="reject", description="Reject", timeout_s=1.0)
+def reject_tool(args: ValueArgs, ctx: ToolContext) -> str:
+    raise ValueError("value must be positive")
+
+
+@tool(TextArgs, name="fail", description="Fail", timeout_s=1.0)
+def fail_tool(args: TextArgs, ctx: ToolContext) -> str:
+    raise ToolFailure("Command exited with code 3", details={"exit_code": 3})
+
+
+def test_a_dict_result_becomes_json_for_the_model_and_stays_bare_in_details() -> None:
+    async def scenario() -> None:
+        result = await run_one(sum_tool, {})
+
+        assert result.is_error is False
+        assert result.content == '{"sum": 5}'
+        assert result.details == {"sum": 5}
+        assert result.duration_ms >= 0
+
+    asyncio.run(scenario())
+
+
+def test_an_async_handler_is_awaited() -> None:
+    async def scenario() -> None:
+        result = await run_one(echo_tool, {"text": "hi"})
+
+        assert result.is_error is False
+        assert result.content == "hi"
+
+    asyncio.run(scenario())
+
+
+def test_a_timeout_is_reported_as_a_failed_result() -> None:
+    async def scenario() -> None:
+        result = await run_one(slow_tool, {})
 
         assert result.is_error is True
-        assert "unknown tool 'other'" in result.content
-        assert recorder == []
+        assert "timed out" in result.content
+
+    asyncio.run(scenario())
+
+
+def test_a_value_error_becomes_a_business_error() -> None:
+    async def scenario() -> None:
+        result = await run_one(reject_tool, {"value": -1})
+
+        assert result.is_error is True
+        assert "value must be positive" in result.content
+
+    asyncio.run(scenario())
+
+
+def test_an_unexpected_exception_names_its_type() -> None:
+    async def scenario() -> None:
+        result = await run_one(boom_tool, {})
+
+        assert result.is_error is True
+        assert "RuntimeError: boom" in result.content
+
+    asyncio.run(scenario())
+
+
+def test_a_failure_details_stay_visible_in_the_model_text() -> None:
+    async def scenario() -> None:
+        result = await run_one(fail_tool, {"text": "x"})
+
+        assert result.is_error is True
+        assert result.details == {"exit_code": 3}
+        # A failure's structured details must be in the text the model reads,
+        # or it cannot act on the same information a caller sees.
+        assert f"code {result.details['exit_code']}" in result.content
 
     asyncio.run(scenario())
 

@@ -110,8 +110,6 @@ class AgentLoopConfig:
     get_follow_up_messages: GetMessages | None = None
     before_tool_call: BeforeToolCall | None = None
     after_tool_call: AfterToolCall | None = None
-    tool_execution: Literal["sequential"] = "sequential"
-    max_output_chars: int = 8000
 
 
 async def run_agent_loop(
@@ -230,7 +228,6 @@ async def _run_loop(
                         message,
                         before_tool_call=config.before_tool_call,
                         after_tool_call=config.after_tool_call,
-                        max_output_chars=config.max_output_chars,
                         tool_context=config.tool_context,
                         emit=emit,
                     )

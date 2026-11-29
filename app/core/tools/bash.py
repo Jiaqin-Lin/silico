@@ -8,6 +8,7 @@ from pathlib import Path
 
 from pydantic import BaseModel, Field
 
+from ..truncate import DEFAULT_MAX_BYTES, DEFAULT_MAX_LINES, format_size, truncate_tail
 from .registry import ToolContext, ToolFailure, tool
 
 # The outer guard only exists so a wedged child cannot hold a run forever. The
@@ -29,10 +30,11 @@ class BashArgs(BaseModel):
     name="bash",
     description=(
         "Execute a bash command and return its combined stdout and stderr. "
+        f"Output is truncated to the last {DEFAULT_MAX_LINES} lines or "
+        f"{format_size(DEFAULT_MAX_BYTES)}, whichever is hit first. "
         "The working directory is the session's working directory."
     ),
     timeout_s=MAX_RUN_SECONDS,
-    truncate="tail",
 )
 async def bash_tool(args: BashArgs, ctx: ToolContext) -> str:
     cwd = ctx.cwd or Path.cwd()
@@ -59,11 +61,11 @@ async def bash_tool(args: BashArgs, ctx: ToolContext) -> str:
         with suppress(ProcessLookupError):
             os.killpg(process.pid, signal.SIGKILL)
         output, _ = await collector
-        text = _decode(output)
+        text = _bounded_tail(_decode(output))
         note = f"Command timed out after {args.timeout}s"
         raise ToolFailure(f"{text}\n\n{note}" if text else note) from None
 
-    text = _decode(output)
+    text = _bounded_tail(_decode(output))
     code = process.returncode
     if code is None:
         raise ToolFailure(f"{text}\n\nCommand terminated without an exit code")
@@ -74,6 +76,23 @@ async def bash_tool(args: BashArgs, ctx: ToolContext) -> str:
         content = f"{text}\n\n{note}" if text else note
         raise ToolFailure(content, details={"exit_code": code})
     return text
+
+
+def _bounded_tail(text: str) -> str:
+    """Keep the last 2000 lines or 50KB, and say which lines survived."""
+    output = truncate_tail(text)
+    if not output.truncated:
+        return text
+    start = output.total_lines - output.output_lines + 1
+    limit = (
+        f" ({format_size(DEFAULT_MAX_BYTES)} limit)"
+        if output.truncated_by == "bytes"
+        else ""
+    )
+    notice = (
+        f"[Showing lines {start}-{output.total_lines} of {output.total_lines}{limit}.]"
+    )
+    return f"{output.content}\n\n{notice}" if output.content else notice
 
 
 def _decode(output: bytes) -> str:

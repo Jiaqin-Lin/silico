@@ -25,11 +25,8 @@ from .events import (
 )
 from .messages import AssistantMessage, Message, ToolCallContent, ToolResultMessage
 from .tools.registry import Tool, ToolContext, ToolFailure, ToolResult
-from .truncate import DEFAULT_MAX_BYTES, truncate_head, truncate_tail
 
 logger = logging.getLogger(__name__)
-
-_MAX_OUTPUT_CHARS = DEFAULT_MAX_BYTES
 
 AgentEventSink = Callable[[AgentEvent], Awaitable[None]]
 
@@ -88,7 +85,6 @@ async def execute_tool_calls(
     *,
     before_tool_call: BeforeToolCall | None,
     after_tool_call: AfterToolCall | None,
-    max_output_chars: int = _MAX_OUTPUT_CHARS,
     tool_context: ToolContext | None = None,
     emit: AgentEventSink,
 ) -> ToolBatch:
@@ -108,7 +104,6 @@ async def execute_tool_calls(
             assistant_message=assistant_message,
             before_tool_call=before_tool_call,
             after_tool_call=after_tool_call,
-            max_output_chars=max_output_chars,
             tool_context=tool_context or ToolContext(),
         )
         await emit(
@@ -144,7 +139,6 @@ async def execute_one(
     assistant_message: AssistantMessage,
     before_tool_call: BeforeToolCall | None,
     after_tool_call: AfterToolCall | None,
-    max_output_chars: int = _MAX_OUTPUT_CHARS,
     tool_context: ToolContext | None = None,
 ) -> ToolResult:
     if call.arguments_error:
@@ -181,9 +175,7 @@ async def execute_one(
                 is_error=True,
             )
 
-    result = await _run_tool(
-        tool, arguments, tool_context or ToolContext(), max_output_chars
-    )
+    result = await _run_tool(tool, arguments, tool_context or ToolContext())
 
     if after_tool_call is not None:
         override = await after_tool_call(
@@ -215,31 +207,6 @@ async def execute_one(
             )
 
     return result
-
-
-async def execute_tool(
-    name: str,
-    args: dict[str, Any],
-    *,
-    tools: Sequence[Tool],
-    tool_context: ToolContext,
-    available: Iterable[str] | None = None,
-    max_output_chars: int = _MAX_OUTPUT_CHARS,
-) -> ToolResult:
-    """Run one named tool without the loop, for callers that already have a tool set."""
-    allowed = (
-        sorted(available) if available is not None else [item.name for item in tools]
-    )
-    tool = next((item for item in tools if item.name == name), None)
-    if tool is None or name not in allowed:
-        return _unknown_tool(name, allowed)
-
-    try:
-        arguments = tool.args_model.model_validate(args)
-    except ValidationError as exc:
-        return ToolResult(content=_invalid_arguments(name, exc), is_error=True)
-
-    return await _run_tool(tool, arguments, tool_context, max_output_chars)
 
 
 async def fail_tool_calls_from_truncated_message(
@@ -310,7 +277,6 @@ async def _run_tool(
     tool: Tool,
     arguments: BaseModel,
     context: ToolContext,
-    max_output_chars: int,
 ) -> ToolResult:
     started = time.perf_counter()
 
@@ -327,16 +293,13 @@ async def _run_tool(
         else:
             detail = "the sync handler runs in a worker thread and cannot be stopped"
         return ToolResult(
-            content=_truncate(
-                f"tool '{tool.name}' timed out after {tool.timeout_s}s: {detail}",
-                max_output_chars,
-            ),
+            content=f"tool '{tool.name}' timed out after {tool.timeout_s}s: {detail}",
             is_error=True,
             duration_ms=elapsed_ms(),
         )
     except ToolFailure as exc:
         return ToolResult(
-            content=_format_output(tool, exc.content, max_output_chars),
+            content=exc.content,
             is_error=True,
             details=exc.details,
             duration_ms=elapsed_ms(),
@@ -344,19 +307,14 @@ async def _run_tool(
     except ValueError as exc:
         logger.info("tool '%s' rejected the inputs: %s", tool.name, exc)
         return ToolResult(
-            content=_truncate(
-                f"tool '{tool.name}' rejected the inputs: {exc}", max_output_chars
-            ),
+            content=f"tool '{tool.name}' rejected the inputs: {exc}",
             is_error=True,
             duration_ms=elapsed_ms(),
         )
     except Exception as exc:
         logger.exception("tool '%s' raised", tool.name)
         return ToolResult(
-            content=_truncate(
-                f"tool '{tool.name}' failed: {type(exc).__name__}: {exc}",
-                max_output_chars,
-            ),
+            content=f"tool '{tool.name}' failed: {type(exc).__name__}: {exc}",
             is_error=True,
             duration_ms=elapsed_ms(),
         )
@@ -369,33 +327,15 @@ async def _run_tool(
         except Exception as exc:
             logger.exception("tool '%s' returned unserializable output", tool.name)
             return ToolResult(
-                content=_truncate(
+                content=(
                     f"tool '{tool.name}' returned unserializable output: "
-                    f"{type(exc).__name__}: {exc}",
-                    max_output_chars,
+                    f"{type(exc).__name__}: {exc}"
                 ),
                 is_error=True,
                 duration_ms=elapsed_ms(),
             )
 
-    return ToolResult(
-        content=_format_output(tool, content, max_output_chars),
-        details=output,
-        duration_ms=elapsed_ms(),
-    )
-
-
-def _format_output(tool: Tool, content: str, max_output_chars: int) -> str:
-    if tool.truncate == "head":
-        content = truncate_head(content).content
-    elif tool.truncate == "tail":
-        content = truncate_tail(content).content
-    limit = tool.max_output_chars or max_output_chars
-    if len(content) <= limit:
-        return content
-    dropped = len(content) - limit
-    kept = content[-limit:] if tool.truncate == "tail" else content[:limit]
-    return kept + f"\n...[truncate {dropped} chars]"
+    return ToolResult(content=content, details=output, duration_ms=elapsed_ms())
 
 
 def _unknown_tool(name: str, available: Iterable[str]) -> ToolResult:
@@ -414,13 +354,6 @@ def _invalid_arguments(name: str, error: ValidationError) -> str:
     )
 
 
-def _truncate(content: str, limit: int) -> str:
-    if len(content) <= limit:
-        return content
-    dropped = len(content) - limit
-    return content[:limit] + f"\n...[truncate {dropped} chars]"
-
-
 def _json_safe(value: Any) -> Any:
     try:
         json.dumps(value)
@@ -430,7 +363,6 @@ def _json_safe(value: Any) -> Any:
 
 
 __all__ = [
-    "UNSET",
     "AfterToolCall",
     "BeforeToolCall",
     "ToolBatch",
@@ -440,7 +372,6 @@ __all__ = [
     "ToolResultOverride",
     "complete_tool_rounds",
     "execute_one",
-    "execute_tool",
     "execute_tool_calls",
     "fail_tool_calls_from_truncated_message",
 ]

@@ -4,7 +4,7 @@ from .compaction import (
     CompactionResult,
     NothingToCompact,
 )
-from .config import AgentConfig
+from .config import AgentConfig, load_agent_config
 from .queue import InputQueue
 from .reaper import ReapedRun, reap_dead_runs
 from .session import (
@@ -32,5 +32,6 @@ __all__ = [
     "RunResult",
     "RunStopReason",
     "SessionBusy",
+    "load_agent_config",
     "reap_dead_runs",
 ]

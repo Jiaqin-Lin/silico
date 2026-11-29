@@ -1,136 +1,206 @@
 # reuben-agent
 
-A small agent runtime: a provider-agnostic turn loop, a session tree, a durable
-run trace, and four built-in tools. The design mirrors pi's agent layer; the
-storage is Postgres instead of JSONL.
+一个用 Python 写的小型对话代理（agent）运行环境。
 
-## Layout
+它负责跑完这样一件事：用户说一句话 → 模型回答 → 模型要求调用工具 → 程序执行工具 →
+把结果交回模型 → 模型继续回答，直到模型不再要求调用工具。对话内容和运行过程都写进
+PostgreSQL，可以事后回看。
+
+内核（`app/core`）不认识数据库，也不认识模型 SDK，可以用假模型单独跑完一场对话；
+存储、模型访问、会话管理分别放在另外三层。
+
+## 能力
+
+| 能力 | 说明 |
+| --- | --- |
+| 多轮工具调用 | 内置 `read`、`write`、`edit`、`bash` 四个工具，模型按需调用 |
+| 会话记录 | 对话按“条目”存进数据库，条目构成一棵树，可以在旧位置重开分支 |
+| 运行记录 | 每次运行的关键步骤都记成事件，按顺序入库，可回放 |
+| 单写者 | 同一个会话同一时间只允许一个进程写；租约和代次（epoch）保证旧进程写不进来 |
+| 跨进程插话 | `steer` / `follow_up` 两种消息存在数据库里，别的进程跑着的对话也能读到 |
+| 自动压缩 | 上下文接近模型上限时，先把旧对话摘要成一段，再继续 |
+| 失败重试 | 模型输出被截断或上下文超长时，压缩后只重试一次 |
+| 分支摘要 | 切回旧位置时，可以选择把离开的那段对话摘要成一段 |
+| 崩溃恢复 | 启动时扫描“记录里还在运行、但租约已过期”的运行，判为失败并补上缺失的工具结果 |
+| 技能 | 从目录加载 Markdown 技能说明，注入提示词；模型也可以自己读取技能文件 |
+
+## 不做什么
+
+- 不提供命令行界面、HTTP 服务或终端界面。目前它是一组可导入的库。
+- 不做并行工具调用。工具一次只跑一个。
+- 不接 MCP、插件、扩展。
+- 不做 YAML 工作流、流程图、节点编排。
+- 不保存逐字的流式片段。默认只把关键事件写进数据库（见 `bootstrap.py` 的 `event_skip`）。
+
+## 环境要求
+
+- Python 3.13 或更高版本
+- PostgreSQL 12 或更高版本（启动时自动执行 `app/store/migrations/` 里的建表脚本）
+- [uv](https://docs.astral.sh/uv/)（用来装依赖；也可以直接用 pip）
+
+## 快速开始
+
+1. 准备一个空数据库：
+
+   ```bash
+   createdb reuben_agent
+   ```
+
+2. 安装依赖：
+
+   ```bash
+   uv sync
+   ```
+
+3. 复制配置并填写：
+
+   ```bash
+   cp .env.example .env
+   ```
+
+   `.env` 里至少要填 `DATABASE_URL` 和 `MODEL`。`MODEL` 用的是 litellm 的模型名，
+   例如 `openai/gpt-4o-mini`；接自建服务时再填 `BASE_URL`。
+
+4. 写一个脚本跑一场对话（存成 `demo.py`）：
+
+   ```python
+   import asyncio
+
+   from app.agent import load_agent_config
+   from app.bootstrap import build_runtime
+
+
+   async def main() -> None:
+       runtime = await build_runtime()
+       try:
+           result = await runtime.session.say(
+               session_id="demo",
+               text="用一句话说明这个仓库是做什么的",
+               config=load_agent_config("agents/example.yaml"),
+           )
+           print(result.output)
+           print(f"用了 {result.steps} 步，停止原因：{result.stop_reason}")
+       finally:
+           await runtime.close()
+
+
+   asyncio.run(main())
+   ```
+
+   ```bash
+   uv run python demo.py
+   ```
+
+`build_runtime()` 会打开数据库连接池、执行未应用的迁移、组装存储和事件写入器，
+并把上次进程没跑完的运行清理掉（返回值里的 `recovered`）。
+
+## 配置
+
+`Settings`（`app/settings.py`）从环境变量读取配置：
+
+| 变量 | 必填 | 说明 |
+| --- | --- | --- |
+| `DATABASE_URL` | 是 | 会话和事件所在的数据库，例如 `postgresql://dev:dev@127.0.0.1:5432/reuben_agent` |
+| `MODEL` | 是 | 默认模型名，交给 litellm；代理配置里也可以单独指定 |
+| `API_KEY` | 视服务而定 | 模型服务的密钥 |
+| `BASE_URL` | 否 | 自建或代理服务的地址 |
+| `SKILLS_DIR` | 否 | 技能目录；代理配置里声明了技能时必须设置 |
+| `TEST_DATABASE_URL` | 否 | 测试用数据库，默认 `postgresql://dev:dev@127.0.0.1:5432/reuben_agent_test` |
+
+每个代理自己的配置写在 YAML 里（见 `agents/example.yaml`），由
+`app/agent/config.py::load_agent_config` 读取，字段包括 `name`、`system_prompt`、
+`tools`、`skills`、`max_steps`、`model`、`temperature`、`max_tokens`、
+`context_window`、`reserve_tokens`、`keep_recent_tokens`。写错的键会直接报错，不会被忽略。
+
+## 常用操作
+
+下面的片段假设 `runtime` 已经建好，`config` 来自 `load_agent_config(...)`。
+
+**继续同一场会话**：用同一个 `session_id` 再调一次 `say()`。程序会从当前分支的末尾接着聊。
+
+**切回旧位置并开新分支**：
+
+```python
+config = load_agent_config("agents/example.yaml")
+entries = await runtime.store.path("demo")
+last_answer = [entry for entry in entries if entry.kind == "assistant"][-1]
+
+forked = await runtime.session.fork(
+    session_id="demo",
+    from_entry_id=last_answer.id,
+    text="换个角度再解释一次",
+    config=config,
+    summarize=True,  # 把离开的那段对话摘要后带回来；默认不摘要
+)
+print(forked.run.output)
+print(forked.summary_entry_id, forked.summary_error)
+```
+
+**手动压缩**（不等上下文超限）：
+
+```python
+result = await runtime.session.compact(session_id="demo", config=config)
+print(result.tokens_before, "->", result.tokens_after)
+```
+
+**在运行中插话**：`steer()` 让正在跑的对话在下一步之后看到你的消息；`follow_up()`
+让它在本来要停下来时再多做一轮。两者都写数据库，所以可以从另一个进程调用：
+
+```python
+await runtime.session.steer("demo", "顺便看一下 README 里有没有过时的命令")
+await runtime.session.follow_up("demo", "最后用中文总结一下")
+```
+
+**读出记录**（`result` 是 `say()` 的返回值）：
+
+```python
+entries = await runtime.store.path("demo")  # 当前分支的条目，按顺序
+events = await runtime.event_store.read_run(result.run_id)  # 这次运行的事件
+```
+
+## 目录结构
 
 ```
-app/core/     pure kernel: messages, events, the loop, Agent, tools, truncation
-app/llm/      the StreamFn implementation: provider conversion, errors, estimates
-app/store/    the only persistence layer: sessions, run events, leases, queues
-app/agent/    composition: AgentSession, compaction, audit, reaper, skills
-app/bootstrap.py  the one place that wires the layers together
+app/
+  core/           内核：消息、循环、工具、事件、时间与 id；不碰数据库和模型 SDK
+  llm/            模型访问：litellm 客户端、消息转换、token 估算、错误分类
+  store/          存储：会话条目、租约、插话队列、运行事件、数据库迁移
+  agent/          组合层：会话管理、压缩、分支摘要、技能、审计、崩溃恢复
+  settings.py     环境变量
+  bootstrap.py    唯一的组装点
+agents/           代理配置示例（YAML）
+docs/             设计文档和入门讲解
+tests/            测试
 ```
 
-Dependency direction is one-way and enforced by `tests/test_layers.py`:
+## 文档
 
-```
-settings.py -> (nothing)
-core        -> core
-llm         -> core
-store       -> core
-agent       -> core, llm, store
-bootstrap   -> everything
-```
+- [`docs/architecture.md`](docs/architecture.md)：面向第一次接触本项目的人，按“一次对话从头到尾”
+  的顺序讲解每个文件和每个类的职责。**新人先读这个。**
+- [`docs/plan.md`](docs/plan.md)：结构设计、依赖规则、必须保持不变的行为清单。
+- [`AGENTS.md`](AGENTS.md)：改这个仓库的代码时要遵守的规则。
 
-## Run it
+## 开发
 
 ```bash
-.venv/bin/python -m pytest -q
-.venv/bin/ruff check
-.venv/bin/ruff format --check
+uv run pytest -q                 # 全部测试
+uv run ruff check                # 代码检查
+uv run ruff format --check       # 格式检查
 ```
 
-Postgres tests skip when the database is unreachable. Set `TEST_DATABASE_URL`
-to point somewhere else. `tests/pg.py` opens the database and truncates tables.
+依赖数据库的测试在连不上 PostgreSQL 时会自动跳过，不会失败。想跑它们，先建好
+`reuben_agent_test` 数据库（或设置 `TEST_DATABASE_URL`）：
 
-The smallest real run:
-
-```python
-from app.agent import AgentConfig
-from app.bootstrap import build_runtime
-
-runtime = await build_runtime()
-try:
-    result = await runtime.session.say(
-        session_id="demo",
-        text="hello",
-        config=AgentConfig(name="demo", system_prompt="Be brief."),
-    )
-    print(result.output)
-finally:
-    await runtime.close()
+```bash
+createdb reuben_agent_test
+uv run pytest -q tests/test_postgres_run.py
 ```
 
-## Add a tool
+## 贡献
 
-One concept per file, under `app/core/tools/`. The tool declares its arguments,
-how its output is truncated, and which files it touches. The last part is the
-only source of a summary's file list: `agent/compaction` never looks at tool
-names.
+改动前先读 `AGENTS.md`。核心要求：分层依赖不能反向，一个新概念一个新文件，
+测试先绿再提交。
 
-```python
-# app/core/tools/word_count.py
-from pydantic import BaseModel, Field
+## 许可证
 
-from .path import resolve_path
-from .registry import ToolContext, tool
-
-
-class WordCountArgs(BaseModel):
-    path: str = Field(description="File to count")
-
-
-@tool(
-    WordCountArgs,
-    name="word_count",
-    description="Count the words in a file",
-    timeout_s=10.0,
-    truncate="head",
-    resources=lambda args: ([args.path], []),
-)
-def word_count(args: WordCountArgs, ctx: ToolContext) -> str:
-    path = resolve_path(args.path, ctx.cwd)
-    return str(len(path.read_text(encoding="utf-8").split()))
-```
-
-Then export it from `app/core/tools/__init__.py`, add it to the default set in
-`app/bootstrap.py` (the tuple with `read_tool` and friends), and add a test that
-covers success, invalid arguments, and truncation.
-
-A tool failure is ordinary output:
-
-```python
-raise ToolFailure("could not parse the file", details={"line": 3})
-```
-
-The model sees `content`; callers may also read `details`. Keep the two saying
-the same thing.
-
-## Add a hook
-
-Hooks belong on `AgentOptions` (`app/core/agent.py`). Each one is called at one
-place in `app/core/agent_loop.py`, and the call site is the contract.
-
-Example: turn a custom message into provider input.
-
-```python
-# app/agent/context.py
-async def convert_to_llm(messages: list[Message]) -> list[Message]:
-    return [
-        UserMessage(content=render_branch_summary(message.summary))
-        if isinstance(message, BranchSummaryMessage)
-        else message
-        for message in messages
-    ]
-
-
-# app/agent/session.py (inside the Agent construction)
-AgentOptions(
-    ...,
-    convert_to_llm=convert_to_llm,
-)
-```
-
-Rules:
-
-1. Add the field to `AgentOptions` with a docstring naming the call site.
-2. Call it from `run_agent_loop`; it may observe or replace context, never
-   reorder events.
-3. Lock the timing in `tests/test_agent_loop.py`.
-4. A hook that decides a branch returns a tagged union (`TurnDecision`,
-   `ToolCallDecision`, `TurnUpdate`, ...); a hook that replaces context returns
-   a new list. No boolean switches in a hook parameter.
-
+仓库目前没有 `LICENSE` 文件。如果要对外使用，请先补一份。
