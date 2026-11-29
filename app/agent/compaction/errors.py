@@ -11,4 +11,8 @@ class NothingToCompact(CompactionError):
     """The session fits in the kept window, so there is nothing to cut."""
 
 
-__all__ = ["CompactionError", "NothingToCompact"]
+class NothingToSummarize(CompactionError):
+    """A fork asked for a branch summary while leaving no branch behind."""
+
+
+__all__ = ["CompactionError", "NothingToCompact", "NothingToSummarize"]

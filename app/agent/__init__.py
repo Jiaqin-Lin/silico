@@ -3,6 +3,7 @@ from .compaction import (
     CompactionError,
     CompactionResult,
     NothingToCompact,
+    NothingToSummarize,
 )
 from .config import AgentConfig, load_agent_config
 from .queue import InputQueue
@@ -28,6 +29,7 @@ __all__ = [
     "InputQueue",
     "NotRunning",
     "NothingToCompact",
+    "NothingToSummarize",
     "ReapedRun",
     "RunResult",
     "RunStopReason",

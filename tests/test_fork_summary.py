@@ -4,7 +4,9 @@ from __future__ import annotations
 
 import asyncio
 
-from app.agent.compaction import BRANCH_SUMMARY_PREAMBLE
+import pytest
+
+from app.agent.compaction import BRANCH_SUMMARY_PREAMBLE, NothingToSummarize
 from app.core.messages import (
     AssistantMessage,
     BranchSummaryMessage,
@@ -112,10 +114,43 @@ def test_fork_without_a_summary_makes_no_extra_model_call() -> None:
     asyncio.run(scenario())
 
 
-def test_fork_at_the_leaf_does_not_call_the_model_for_a_summary() -> None:
+def test_forking_at_the_leaf_with_summarize_is_a_caller_mistake() -> None:
     async def scenario() -> None:
         store = InMemorySessionStore()
         loop, llm = make_session(
+            store, [assistant(TextContent(text="the first answer"))]
+        )
+        config = make_config(tools=())
+
+        await loop.say(session_id="s1", text="the question", config=config)
+        leaf = (await store.path("s1"))[-1].id
+
+        # At the head there is no branch to leave, so the flag asked for a summary
+        # that cannot exist. That is a mistake, not a fork variant: report it
+        # before the cursor moves or a request is spent.
+        with pytest.raises(NothingToSummarize, match="nothing to summarize"):
+            await loop.fork(
+                session_id="s1",
+                from_entry_id=leaf,
+                text="same place",
+                config=config,
+                summarize=True,
+            )
+
+        assert len(llm.requests) == 1
+        assert (await store.get("s1")).current_entry_id == leaf
+        assert [entry.kind for entry in await store.path("s1")] == [
+            "user",
+            "assistant",
+        ]
+
+    asyncio.run(scenario())
+
+
+def test_forking_at_the_leaf_without_summarize_just_continues() -> None:
+    async def scenario() -> None:
+        store = InMemorySessionStore()
+        loop, _ = make_session(
             store,
             [
                 assistant(TextContent(text="the first answer")),
@@ -132,10 +167,9 @@ def test_fork_at_the_leaf_does_not_call_the_model_for_a_summary() -> None:
             from_entry_id=leaf,
             text="same place",
             config=config,
-            summarize=True,
         )
 
-        assert len(llm.requests) == 2
+        assert result.run.output == "the new answer"
         assert result.summary_entry_id is None
         assert result.summary_error is None
         assert [entry.kind for entry in await store.path("s1")] == [

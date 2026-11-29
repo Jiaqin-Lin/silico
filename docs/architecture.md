@@ -296,7 +296,7 @@ bootstrap.py                    唯一组装点：把上面全部接起来
 | `compaction/branch.py` | `collect_branch_entries`、`summarize_branch` | 算出 fork 离开了哪些条目，可选地给它们写摘要。 |
 | `compaction/serialize.py` | `serialize_conversation` | 把消息串成纯文本，放进摘要请求。 |
 | `compaction/resources.py` | `collect_resources`、`format_file_operations` | 问每个工具“这次调用读过/改过什么”，汇总成摘要末尾的文件清单。 |
-| `compaction/errors.py` | `CompactionError`、`NothingToCompact` | 压缩失败、没有可压缩内容。 |
+| `compaction/errors.py` | `CompactionError`、`NothingToCompact`、`NothingToSummarize` | 压缩失败、没有可压缩内容、fork 时没有可摘要的分支。 |
 | `reaper.py` | `reap_dead_runs`、`ReapedRun` | 启动时把死掉的运行判失败，补齐缺失的工具结果。 |
 
 ### 5.5 其它
@@ -466,6 +466,13 @@ user: 问题 A
 
 默认不摘要（`summarize=False`），因为摘要要花钱调模型。摘要失败也不影响切换：
 `ForkResult.summary_error` 会带回原因，对话照常继续。
+
+只能在**说完话的 assistant 消息**上 fork；用户消息、带 `tool_calls` 的回答、工具结果都会抛
+`CannotFork`，而且在动游标之前就拒绝，拒绝后会话原封不动。
+
+如果目标就是当前分支的末尾，那么“离开的分支”是空的，此时 `summarize=True` 会抛
+`NothingToSummarize`（和手动压缩空了抛 `NothingToCompact` 对称），游标不挪、不花模型调用；
+这种情形本来也只需要 `say()`。
 
 ### 7.8 崩溃恢复
 

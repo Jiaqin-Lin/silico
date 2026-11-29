@@ -10,7 +10,7 @@ from .branch import (
     summarize_branch,
 )
 from .entries import CompactionResult, compaction_entry
-from .errors import CompactionError, NothingToCompact
+from .errors import CompactionError, NothingToCompact, NothingToSummarize
 from .prepare import Preparation, prepare
 from .resources import FileOperations, collect_resources, format_file_operations
 from .serialize import serialize_conversation
@@ -31,6 +31,7 @@ __all__ = [
     "CompactionResult",
     "FileOperations",
     "NothingToCompact",
+    "NothingToSummarize",
     "Preparation",
     "Summary",
     "collect_branch_entries",

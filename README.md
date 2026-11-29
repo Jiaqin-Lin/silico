@@ -146,11 +146,11 @@ providers:
 ```python
 config = load_agent_config("agents/example.yaml")
 entries = await runtime.store.path("demo")
-last_answer = [entry for entry in entries if entry.kind == "assistant"][-1]
+answers = [entry for entry in entries if entry.kind == "assistant"]
 
 forked = await runtime.session.fork(
     session_id="demo",
-    from_entry_id=last_answer.id,
+    from_entry_id=answers[-2].id,  # 只能从说完话的 assistant 消息 fork
     text="换个角度再解释一次",
     config=config,
     summarize=True,  # 把离开的那段对话摘要后带回来；默认不摘要
@@ -158,6 +158,13 @@ forked = await runtime.session.fork(
 print(forked.run.output)
 print(forked.summary_entry_id, forked.summary_error)
 ```
+
+两条拒绝规则都在写入之前生效，会话原封不动：
+
+- 只能从说完话的 assistant 消息 fork；用户消息、带 `tool_calls` 的回答、工具结果都会抛
+  `CannotFork`。
+- 如果目标就是当前分支的末尾，那就没有“离开的分支”可摘要，`summarize=True` 会抛
+  `NothingToSummarize`；这种情形本来就和 `say()` 一样，直接 `say()` 即可。
 
 **手动压缩**（不等上下文超限）：
 

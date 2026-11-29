@@ -57,6 +57,7 @@ from .compaction import (
     CompactionError,
     CompactionResult,
     NothingToCompact,
+    NothingToSummarize,
     Summary,
     collect_branch_entries,
     compaction_entry,
@@ -173,7 +174,7 @@ class AgentSession:
         summarize: bool = False,
         summary_instructions: str | None = None,
     ) -> ForkResult:
-        """Move the session head below an answer, then answer on the new branch."""
+        """Move the head to a finished answer and answer again on a new branch."""
         # Read before taking the lease: asking for an unknown session must say
         # so, and taking a lease on it would create the row first.
         _require_forkable(await self._store.get_entry(session_id, from_entry_id))
@@ -182,11 +183,19 @@ class AgentSession:
             current_path = await store.path(session_id)
             target_path = await store.path(session_id, up_to=from_entry_id)
             branch = collect_branch_entries(current_path, target_path)
+            if summarize and not branch.entries:
+                # A fork at the head leaves nothing behind: the caller asked for a
+                # summary of an empty branch, which is a mistake worth reporting
+                # before the cursor moves or a model call is spent.
+                raise NothingToSummarize(
+                    f"entry {from_entry_id} ends the branch; there is nothing to "
+                    "summarize, so fork without summarize=True"
+                )
             await store.move_to(session_id, from_entry_id)
 
             summary_entry_id: str | None = None
             summary_error: str | None = None
-            if summarize and branch.entries:
+            if summarize:
                 try:
                     summary = await summarize_branch(
                         self._stream_fn,
@@ -700,7 +709,7 @@ def _branch_summary_message(
     )
 
 
-def _require_forkable(entry) -> None:  # type: ignore[no-untyped-def]
+def _require_forkable(entry: Entry) -> None:
     if entry.kind != "assistant":
         raise CannotFork(
             f"entry {entry.id} is a {entry.kind} message; a fork starts below "
