@@ -73,7 +73,7 @@ app/agent/transcript.py    内存事件怎么变成文件里的 entry
      这时历史仍能读，但不能继续跑。
    - 再拿 run 锁（`asyncio.Lock`）。已经有一场运行就抛 `SessionBusy`，错误里带
      上一场的开始时间。
-   - 锁在 `finally` 里释放，没有 TTL：卡住时由调用方 `abort()`。
+   - 锁在 `finally` 里释放，没有 TTL：卡住时由调用方 `cancel()` 正在等待的那个任务。
 
 2. **准备这一轮要用的东西**（`AgentSession._prepare`）
    - 加载技能（`app/agent/skills.py`），拼出最终的 system prompt。
@@ -269,7 +269,7 @@ bootstrap.py                    唯一组装点：把上面全部接起来
 | `messages.py` | `Message`、`UserMessage`、`AssistantMessage`、`ToolResultMessage`、`CompactionSummaryMessage`、`BranchSummaryMessage`、`Usage`、`TextContent`、`ImageContent` 等内容块 | 一条消息的完整形状。用户消息和工具结果可以有文字和图片两种块。全部不可变。 |
 | `events.py` | `AgentEvent` 的九种事件 | 运行中的流式事件：开始、结束、每轮、每条消息、每次工具执行。 |
 | `agent_loop.py` | `run_agent_loop`、`AgentLoopConfig`、`AgentContext`、`TurnContext`、`TurnDecision`、`TurnUpdate` | 真正的一轮一轮的循环。无状态，所有外部问题都通过回调问出去。 |
-| `agent.py` | `Agent`、`AgentOptions`、`AgentState` | 给循环套一个外壳：保存消息和工具、分发事件、提供 `prompt` / `abort` / `wait_for_idle`。 |
+| `agent.py` | `Agent`、`AgentOptions` | 给循环套一个外壳：把选项变成循环配置、把事件分发给订阅者。不保存对话。 |
 | `tool_execution.py` | `execute_tool_calls`、`execute_one`、`fail_tool_calls_from_truncated_message`、`complete_tool_rounds` | 调用工具：校验参数、执行钩子、处理超时和异常、保证“每个调用一条结果”。 |
 | `truncate.py` | `truncate_head`、`truncate_tail`、`Truncation` | 按行数和字节数截断长文本，不切半行。 |
 | `llm.py` | `StreamFn` 协议、`StreamRequest`、`StreamOptions`、`ThinkingLevel`、`ModelInfo`、`ModelCatalog` | 内核眼里的“模型”：给请求和回调，返回一条消息；`ModelInfo` 只声明模型能读什么。 |
@@ -416,7 +416,8 @@ user: 问题 A
 问题：两个窗口同时跑同一个会话，或者两个进程同时打开同一个文件，会互相覆盖。
 
 - **run 锁**（`asyncio.Lock`）：`say` / `tree` / `compact` 全程持有；拿不到抛
-  `SessionBusy`。没有 TTL，模型客户端自带请求超时，卡住时调用方 `abort()`。
+  `SessionBusy`。没有 TTL，模型客户端自带请求超时，卡住时调用方 `cancel()` 正在等
+  待的那个任务。
 - **文件锁**（`fcntl.flock`，非阻塞）：`FileSessionStore` 打开文件时持有，直到 `close`。
   第二个进程打开同一个文件抛 `SessionLocked`，不读也不写。
 - **append 锁**（每个会话一个 `asyncio.Lock`）：包住一次完整的 append，也包住

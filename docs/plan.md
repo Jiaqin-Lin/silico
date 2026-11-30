@@ -63,7 +63,7 @@ app/
     messages.py             # 内容块、消息类型（沿用现有命名）
     events.py               # AgentEvent（流式，内存态）
     agent_loop.py           # run_agent_loop(...)：一轮一轮的纯函数
-    agent.py                # Agent：状态 + 订阅 + abort + 队列
+    agent.py                # Agent：订阅 + 把选项交给循环
     tools/                  # 与 pi 的 core/tools/ 同构
       registry.py           # Tool / ToolResult / ToolContext / define_tool / ToolRegistry
       read.py
@@ -233,7 +233,9 @@ class AgentOptions:
 | `get_follow_up_messages` | 没有工具调用、也没有 steering 时 |
 | `before_tool_call` / `after_tool_call` | 每个工具调用的前后 |
 
-`Agent` 的公开方法：`prompt(text)`、`abort()`、`subscribe(handler)`、`wait_for_idle()`、`state`。
+`Agent` 的公开方法：`prompt(text)`、`subscribe(handler)`。它不保存对话：一轮 run 的 `messages`
+放在 `AgentEnd` 事件里，后续请求的上下文由 `prepare_request` 交给它；取消 run 靠取消正在
+`await` 的那个任务，`session.say()` 就是这么做的。
 
 `prepare_next_turn` 目前**没有被 `AgentSession` 接上**。它压缩的活由 `prepare_request` 承担：
 后者在每次请求前跑，看到的上下文是 `prepare_next_turn` 那份再加上之后 append 的消息（超集），
@@ -275,7 +277,7 @@ store/events.py  RunEvent（持久，审计）
 2. `stop_reason == "length"` 且带 tool_calls：不执行，合成失败结果（每个 call 一条）
 3. 工具参数非法：不执行，返回错误结果
 4. `stop_reason == "length"` 且无 tool_calls 且 `output_tokens < max_tokens`：判定截断
-5. abort：保留在途 assistant 片段，标记 `aborted`
+5. 取消：正在等待任务被 `cancel()` 时，保留在途 assistant 片段，标记 `aborted`
 6. 半轮工具（有 call 无 result）：`complete_tool_rounds` 丢弃，不发给模型
 7. overflow / 截断：只做一次"压缩 + 重试"，第二次失败就结束
 8. 循环终止条件：无 tool_calls → 取 follow_up → 仍无 → `agent_end`
@@ -339,7 +341,7 @@ store/events.py  RunEvent（持久，审计）
 ### P3 内核化（3 天，本计划的核心）
 
 - [x] `core/agent_loop.py::run_agent_loop`：纯循环，接收 `AgentLoopConfig`（7 个钩子的子集）
-- [x] `core/agent.py::Agent`：包装状态、订阅、abort、`prompt()`
+- [x] `core/agent.py::Agent`：订阅 + `prompt()`
 - [x] `core/tool_execution.py`：`execute_tool_calls` / `execute_one` / `complete_tool_rounds`
 - [x] `core/truncate.py`：`truncate_head` / `truncate_tail`（2000 行 / 50KB，不切半行）
 - [x] `core/tools/`：补齐 `read` / `write` / `edit` / `bash`（pi 默认集），统一走截断与资源声明

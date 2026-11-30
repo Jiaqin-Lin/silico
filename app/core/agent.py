@@ -1,8 +1,8 @@
-"""Stateful wrapper around the turn loop.
+"""One run of the turn loop, with events fanning out to subscribers.
 
-`Agent` owns the transcript and the streaming state, fans events out to
-subscribers, and exposes prompt/abort/wait. It knows nothing about sessions,
-stores, or the session file.
+`Agent` holds no conversation state: the loop keeps the transcript for the
+duration of a run and reports it through `AgentEnd`. Continuation comes from
+the caller through `prepare_request`, so an `Agent` can be created per run.
 """
 
 from __future__ import annotations
@@ -26,32 +26,13 @@ from .agent_loop import (
     run_agent_loop,
 )
 from .clock import SYSTEM_CLOCK, Clock
-from .events import (
-    AgentEnd,
-    AgentEvent,
-    MessageEnd,
-    MessageStart,
-    MessageUpdate,
-    ToolExecutionEnd,
-    ToolExecutionStart,
-    TurnEnd,
-)
+from .events import AgentEvent
 from .llm import StreamFn
-from .messages import AssistantMessage, Message, TextContent, UserMessage
+from .messages import Message, TextContent, UserMessage
 from .tool_execution import AfterToolCall, BeforeToolCall
 from .tools.registry import Tool, ToolContext
 
 AgentEventListener = Callable[[AgentEvent], Awaitable[None] | None]
-
-
-@dataclass(slots=True)
-class AgentState:
-    messages: list[Message] = field(default_factory=list)
-    tools: list[Tool] = field(default_factory=list)
-    is_streaming: bool = False
-    streaming_message: Message | None = None
-    pending_tool_calls: set[str] = field(default_factory=set)
-    error_message: str | None = None
 
 
 @dataclass(frozen=True, slots=True)
@@ -75,13 +56,7 @@ class AgentOptions:
 class Agent:
     def __init__(self, options: AgentOptions) -> None:
         self._options = options
-        self._state = AgentState(tools=list(options.tools))
         self._listeners: list[AgentEventListener] = []
-        self._task: asyncio.Task[None] | None = None
-
-    @property
-    def state(self) -> AgentState:
-        return self._state
 
     def subscribe(self, listener: AgentEventListener) -> Callable[[], None]:
         """Add a listener; every event is awaited before the next one is emitted."""
@@ -95,47 +70,20 @@ class Agent:
 
     async def prompt(self, message: str | Message | list[Message]) -> None:
         """Run until the agent would stop and no follow-up remains."""
-        if self._task is not None:
-            raise RuntimeError(
-                "agent is already running; use a queue or wait for completion"
-            )
         prompts = _normalize(message, self._options.clock)
-        self._state.is_streaming = True
-        self._state.streaming_message = None
-        self._state.error_message = None
-        self._task = asyncio.current_task()
-        try:
-            await run_agent_loop(
-                prompts,
-                AgentContext(
-                    messages=list(self._state.messages),
-                    tools=list(self._state.tools),
-                ),
-                self._loop_config(),
-                self._process,
-            )
-        finally:
-            self._state.is_streaming = False
-            self._state.streaming_message = None
-            self._state.pending_tool_calls = set()
-            self._task = None
-
-    def abort(self) -> None:
-        """Cancel the current run; the loop keeps the partial answer."""
-        if self._task is not None:
-            self._task.cancel()
-
-    async def wait_for_idle(self) -> None:
-        task = self._task
-        if task is not None and task is not asyncio.current_task():
-            await asyncio.gather(task, return_exceptions=True)
+        await run_agent_loop(
+            prompts,
+            AgentContext(messages=[], tools=list(self._options.tools)),
+            self._loop_config(),
+            self._process,
+        )
 
     def _loop_config(self) -> AgentLoopConfig:
         options = self._options
         return AgentLoopConfig(
             stream_fn=options.stream_fn,
             get_request_options=options.get_request_options,
-            tools=self._state.tools,
+            tools=options.tools,
             tool_context=options.tool_context,
             convert_to_llm=options.convert_to_llm,
             transform_context=options.transform_context,
@@ -149,30 +97,10 @@ class Agent:
         )
 
     async def _process(self, event: AgentEvent) -> None:
-        self._reduce(event)
         for listener in list(self._listeners):
             result = listener(event)
             if asyncio.iscoroutine(result):
                 await result
-
-    def _reduce(self, event: AgentEvent) -> None:
-        if isinstance(event, (MessageStart, MessageUpdate)):
-            self._state.streaming_message = event.message
-        elif isinstance(event, MessageEnd):
-            self._state.streaming_message = None
-            self._state.messages.append(event.message)
-        elif isinstance(event, ToolExecutionStart):
-            self._state.pending_tool_calls.add(event.tool_call_id)
-        elif isinstance(event, ToolExecutionEnd):
-            self._state.pending_tool_calls.discard(event.tool_call_id)
-        elif isinstance(event, TurnEnd):
-            if (
-                isinstance(event.message, AssistantMessage)
-                and event.message.error_message
-            ):
-                self._state.error_message = event.message.error_message
-        elif isinstance(event, AgentEnd):
-            self._state.streaming_message = None
 
 
 def _normalize(message: str | Message | list[Message], clock: Clock) -> list[Message]:
@@ -187,5 +115,4 @@ __all__ = [
     "Agent",
     "AgentEventListener",
     "AgentOptions",
-    "AgentState",
 ]

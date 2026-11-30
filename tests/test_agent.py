@@ -13,9 +13,10 @@ import pytest
 
 from app.core.agent import Agent, AgentOptions
 from app.core.agent_loop import TurnDecision
-from app.core.events import AgentEvent
+from app.core.events import AgentEvent, MessageEnd
 from app.core.messages import (
     Delta,
+    Message,
     TextContent,
     ToolCallContent,
     ToolResultMessage,
@@ -26,7 +27,6 @@ from app.core.messages import (
 from tests.fakes import (
     FakeLLM,
     FixedClock,
-    GatedLLM,
     assistant,
     make_tools,
 )
@@ -39,6 +39,11 @@ def build(llm, **options: object) -> tuple[Agent, list[AgentEvent]]:  # type: ig
     return agent, events
 
 
+def run_messages(events: list[AgentEvent]) -> list[Message]:
+    """Every message the run emitted, in the order it appeared."""
+    return [event.message for event in events if isinstance(event, MessageEnd)]
+
+
 def test_an_agent_runs_a_whole_turn_without_any_storage() -> None:
     async def scenario() -> None:
         llm = FakeLLM([assistant(TextContent(text="hello"))])
@@ -46,13 +51,11 @@ def test_an_agent_runs_a_whole_turn_without_any_storage() -> None:
 
         await agent.prompt("hi")
 
-        assert [message.role for message in agent.state.messages] == [
+        assert [message.role for message in run_messages(events)] == [
             "user",
             "assistant",
         ]
-        assert agent.state.messages[-1].text == "hello"
-        assert agent.state.is_streaming is False
-        assert agent.state.error_message is None
+        assert run_messages(events)[-1].text == "hello"
         assert [event.type for event in events] == [
             "agent_start",
             "message_start",
@@ -63,7 +66,7 @@ def test_an_agent_runs_a_whole_turn_without_any_storage() -> None:
             "turn_end",
             "agent_end",
         ]
-        assert events[-1].messages == agent.state.messages
+        assert events[-1].messages == run_messages(events)
 
     asyncio.run(scenario())
 
@@ -71,13 +74,13 @@ def test_an_agent_runs_a_whole_turn_without_any_storage() -> None:
 def test_the_prompt_timestamp_comes_from_the_injected_clock() -> None:
     async def scenario() -> None:
         moment = datetime(2020, 5, 4, 3, 2, 1, tzinfo=UTC)
-        agent, _ = build(
+        agent, events = build(
             FakeLLM([assistant(TextContent(text="ok"))]), clock=FixedClock(moment)
         )
 
         await agent.prompt("hi")
 
-        assert agent.state.messages[0].timestamp == moment
+        assert run_messages(events)[0].timestamp == moment
 
     asyncio.run(scenario())
 
@@ -96,12 +99,14 @@ def test_tool_results_keep_the_order_of_the_calls() -> None:
             ]
         )
         agent = Agent(AgentOptions(stream_fn=llm, tools=make_tools(recorder)))
+        events: list[AgentEvent] = []
+        agent.subscribe(events.append)
 
         await agent.prompt("both")
 
         results = [
             message
-            for message in agent.state.messages
+            for message in run_messages(events)
             if isinstance(message, ToolResultMessage)
         ]
         assert [result.tool_call_id for result in results] == ["c1", "c2"]
@@ -133,15 +138,13 @@ def test_abort_keeps_the_partial_answer_and_marks_it_aborted() -> None:
         task = asyncio.create_task(agent.prompt("go"))
         await asyncio.wait_for(started.wait(), timeout=1)
 
-        agent.abort()
+        task.cancel()
         with pytest.raises(asyncio.CancelledError):
             await task
 
-        assert agent.state.is_streaming is False
-        last = agent.state.messages[-1]
+        last = run_messages(events)[-1]
         assert is_aborted(last)
         assert last.text == "half"
-        assert any(event.type == "message_end" for event in events)
 
     asyncio.run(scenario())
 
@@ -155,7 +158,7 @@ def test_a_follow_up_keeps_the_run_alive_after_a_plain_answer() -> None:
                 assistant(TextContent(text="second")),
             ]
         )
-        agent, _ = build(llm, get_follow_up_messages=lambda: _drain(queue))
+        agent, events = build(llm, get_follow_up_messages=lambda: _drain(queue))
 
         await agent.prompt("go")
 
@@ -163,13 +166,13 @@ def test_a_follow_up_keeps_the_run_alive_after_a_plain_answer() -> None:
             content_text(llm.requests[1]["messages"][-1].content)
             == "say one more thing"
         )
-        assert [message.role for message in agent.state.messages] == [
+        assert [message.role for message in run_messages(events)] == [
             "user",
             "assistant",
             "user",
             "assistant",
         ]
-        assert agent.state.messages[-1].text == "second"
+        assert run_messages(events)[-1].text == "second"
 
     asyncio.run(scenario())
 
@@ -191,51 +194,13 @@ def test_finish_turn_can_end_the_run_before_another_request() -> None:
                 )
             ]
         )
-        agent, _ = build(llm, finish_turn=finish_turn)
+        agent, events = build(llm, finish_turn=finish_turn)
 
         await agent.prompt("go")
 
         assert calls == 1
         assert len(llm.requests) == 1
-        assert agent.state.messages[-1].role == "toolResult"
-
-    asyncio.run(scenario())
-
-
-def test_a_second_prompt_while_streaming_is_refused() -> None:
-    async def scenario() -> None:
-        started = asyncio.Event()
-        release = asyncio.Event()
-        llm = GatedLLM([assistant(TextContent(text="one"))], started, release)
-        agent, _ = build(llm)
-
-        task = asyncio.create_task(agent.prompt("first"))
-        await started.wait()
-
-        with pytest.raises(RuntimeError, match="already running"):
-            await agent.prompt("second")
-
-        release.set()
-        await task
-        assert content_text(agent.state.messages[0].content) == "first"
-
-    asyncio.run(scenario())
-
-
-def test_wait_for_idle_returns_only_after_the_run_finished() -> None:
-    async def scenario() -> None:
-        started = asyncio.Event()
-        release = asyncio.Event()
-        llm = GatedLLM([assistant(TextContent(text="done"))], started, release)
-        agent, _ = build(llm)
-
-        task = asyncio.create_task(agent.prompt("go"))
-        await started.wait()
-        release.set()
-        await agent.wait_for_idle()
-
-        assert task.done()
-        assert agent.state.is_streaming is False
+        assert run_messages(events)[-1].role == "toolResult"
 
     asyncio.run(scenario())
 
