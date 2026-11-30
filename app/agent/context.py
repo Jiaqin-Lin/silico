@@ -41,14 +41,18 @@ def compose_system_prompt(base: str, skills: Sequence[Skill]) -> str:
     return base + format_skills_for_prompt(visible_skills(skills))
 
 
+def with_system_prompt(
+    system_prompt: str, messages: Sequence[Message]
+) -> list[Message]:
+    """The request as the model reads it: the current prompt, then the messages."""
+    return [SystemMessage(content=system_prompt), *messages]
+
+
 def transform_context(system_prompt: str) -> TransformContext:
     """Build the default context transform: prompt first, then whole tool rounds."""
 
     async def transform(messages: list[Message]) -> list[Message]:
-        return [
-            SystemMessage(content=system_prompt),
-            *context_messages(messages),
-        ]
+        return with_system_prompt(system_prompt, context_messages(messages))
 
     return transform
 
@@ -128,4 +132,5 @@ __all__ = [
     "render_branch_summary",
     "transform_context",
     "visible_skills",
+    "with_system_prompt",
 ]

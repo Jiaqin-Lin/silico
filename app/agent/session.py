@@ -86,6 +86,7 @@ from .context import (
     convert_to_llm,
     transform_context,
     visible_skills,
+    with_system_prompt,
 )
 from .prompt import prepare_attachments, user_content
 from .queue import InputQueue, InputReason, NotRunning, QueuedInput, UnknownInput
@@ -426,14 +427,15 @@ class AgentSession:
         self._queue.start_run()
         tool_specs = [tool.spec() for tool in selected_tools]
 
-        async def context() -> list[Message]:
+        async def history() -> list[Message]:
+            """The stored conversation as the model may see it, without the prompt."""
             return context_messages(project(await self._store.path(self.id)))
 
         def over_threshold(messages: list[Message]) -> bool:
             if config.context_window is None:
                 return False
             tokens = context_tokens(
-                [SystemMessage(content=system_prompt), *messages], tool_specs
+                with_system_prompt(system_prompt, messages), tool_specs
             )
             return tokens > config.context_window - config.reserve_tokens
 
@@ -478,7 +480,7 @@ class AgentSession:
                 return TurnDecision(
                     "continue",
                     context=AgentContext(
-                        messages=await context(), tools=selected_tools
+                        messages=await history(), tools=selected_tools
                     ),
                 )
 
@@ -493,12 +495,12 @@ class AgentSession:
             # the prompt being asked about is already in the context. The check
             # measures the same projection the request will send, system prompt
             # included by `over_threshold`; compaction rewrites the file, so the
-            # context is read again for the request itself.
-            messages = await context()
+            # history is read again for the request itself.
+            messages = await history()
             compacted = await compact_threshold(messages)
             return RequestOverrides(
                 context=AgentContext(
-                    messages=await context() if compacted else messages,
+                    messages=await history() if compacted else messages,
                     tools=selected_tools,
                 ),
                 options=await self._request_options(config),
