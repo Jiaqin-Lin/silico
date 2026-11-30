@@ -563,12 +563,6 @@ class AgentSession:
             raise
 
         error_message = state.final_error
-        if (
-            error_message is None
-            and state.last is not None
-            and state.last.stop_reason == "error"
-        ):
-            error_message = state.last.error_message or "model request failed"
 
         stop_reason: RunStopReason
         if error_message is not None:

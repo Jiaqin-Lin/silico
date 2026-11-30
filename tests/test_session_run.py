@@ -397,6 +397,23 @@ def test_model_error_fails_the_run(tmp_path: Path) -> None:
     asyncio.run(scenario())
 
 
+def test_an_error_without_a_reason_still_reports_one(tmp_path: Path) -> None:
+    async def scenario() -> None:
+        session, _, _ = await new_session(
+            tmp_path,
+            [assistant(stop_reason="error")],
+            tools=make_registry([]),
+            config=make_config(),
+        )
+
+        result = await session.say("hi")
+
+        assert result.stop_reason == "error"
+        assert result.error_message == "model request failed"
+
+    asyncio.run(scenario())
+
+
 def test_truncated_reply_does_not_execute_tool_calls(tmp_path: Path) -> None:
     async def scenario() -> None:
         recorder: list[dict[str, Any]] = []
