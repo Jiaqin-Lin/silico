@@ -56,7 +56,7 @@ def test_the_id_in_memory_the_header_and_the_file_name_agree(tmp_path: Path) -> 
         assert files[0].name.endswith(f"_{session.id}.jsonl")
         header = json.loads(files[0].read_text(encoding="utf-8").splitlines()[0])
         assert header["type"] == "session"
-        assert header["version"] == 2
+        assert header["version"] == 3
         assert header["id"] == session.id
         assert header["cwd"] == str(tmp_path)
         assert header["agent"] == "test"

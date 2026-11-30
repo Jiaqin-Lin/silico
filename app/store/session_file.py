@@ -22,7 +22,7 @@ from collections.abc import Sequence
 from dataclasses import dataclass, field, replace
 from datetime import UTC, datetime
 from pathlib import Path
-from typing import IO, Any
+from typing import IO, Any, get_args
 
 from pydantic import TypeAdapter, ValidationError
 
@@ -34,6 +34,7 @@ from app.core.messages import Message
 from .session import (
     BranchSummaryEntry,
     CompactionEntry,
+    CompactionReason,
     ContextEditEntry,
     Entry,
     EntryConflict,
@@ -512,11 +513,12 @@ def _header_from_bytes(line: bytes, path: Path) -> SessionHeader:
     version = record.get("version")
     if not isinstance(version, int):
         raise BrokenSession(f"{path} header has no version")
-    if version > 2:
+    if version > 3:
         raise IncompatibleSession(
-            f"{path} uses session format {version}; this program reads versions 1 and 2"
+            f"{path} uses session format {version}; this program reads versions "
+            "1, 2 and 3"
         )
-    if version not in (1, 2):
+    if version not in (1, 2, 3):
         raise BrokenSession(f"{path} header has an unknown version {version!r}")
     identifier = record.get("id")
     cwd = record.get("cwd")
@@ -594,6 +596,8 @@ def _entry_from_record(record: dict[str, Any], path: Path) -> Entry:
             summary=_string(record, "summary"),
             first_kept_entry_id=_string(record, "first_kept_entry_id"),
             tokens_before=_integer(record, "tokens_before"),
+            tokens_after=_optional_integer(record, "tokens_after"),
+            reason=_compaction_reason(record.get("reason")),
             read_files=_strings(record.get("read_files")),
             modified_files=_strings(record.get("modified_files")),
         )
@@ -657,6 +661,23 @@ def _integer(record: dict[str, Any], key: str) -> int:
     value = record.get(key)
     if not isinstance(value, int) or isinstance(value, bool):
         raise ValueError(f"entry field {key!r} is not an integer")
+    return value
+
+
+def _optional_integer(record: dict[str, Any], key: str) -> int | None:
+    value = record.get(key)
+    if value is None:
+        return None
+    if not isinstance(value, int) or isinstance(value, bool):
+        raise ValueError(f"entry field {key!r} is not an integer")
+    return value
+
+
+def _compaction_reason(value: Any) -> CompactionReason | None:
+    if value is None:
+        return None
+    if value not in get_args(CompactionReason):
+        raise ValueError(f"unknown compaction reason {value!r}")
     return value
 
 

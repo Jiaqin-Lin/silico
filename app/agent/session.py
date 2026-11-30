@@ -12,7 +12,7 @@ import asyncio
 import logging
 from collections.abc import Callable, Sequence
 from contextlib import asynccontextmanager
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 from datetime import datetime
 from pathlib import Path
 from typing import Literal
@@ -49,6 +49,7 @@ from app.llm.estimate import context_tokens, conversation_tokens
 from app.store.projection import project
 from app.store.session import (
     BranchSummaryEntry,
+    CompactionReason,
     Entry,
     MessageEntry,
     ModelChangeEntry,
@@ -95,7 +96,6 @@ from .transcript import Transcript
 logger = logging.getLogger(__name__)
 
 RunStopReason = Literal["completed", "max_steps", "error"]
-CompactionReason = Literal["manual", "threshold", "overflow"]
 
 INTERRUPTED_TOOL_RESULT = (
     "The tool call was interrupted before its result was recorded. It may have "
@@ -677,21 +677,20 @@ class AgentSession:
             raise CompactionError(str(exc)) from exc
 
         entry_id = self._ids.new_id()
-        await self._store.append(
-            self.id,
-            [
-                compaction_entry(
-                    preparation,
-                    summary.text,
-                    entry_id=entry_id,
-                    read_files=summary.read_files,
-                    modified_files=summary.modified_files,
-                    timestamp=self._clock.now(),
-                )
-            ],
+        entry = compaction_entry(
+            preparation,
+            summary.text,
+            entry_id=entry_id,
+            read_files=summary.read_files,
+            modified_files=summary.modified_files,
+            reason=reason,
+            timestamp=self._clock.now(),
         )
+        # Measure what the next request will read before writing the line: the
+        # entry records it, and nothing already written can be rewritten.
+        tokens_after = conversation_tokens(project([*entries, entry]))
+        await self._store.append(self.id, [replace(entry, tokens_after=tokens_after)])
 
-        tokens_after = conversation_tokens(project(await self._store.path(self.id)))
         return CompactionResult(
             entry_id=entry_id,
             summary=summary.text,
@@ -827,7 +826,6 @@ class _RunState:
 
 __all__ = [
     "AgentSession",
-    "CompactionReason",
     "INTERRUPTED_TOOL_RESULT",
     "NotABranchPoint",
     "NotRunning",

@@ -296,6 +296,50 @@ def test_appending_an_existing_entry_changes_nothing(tmp_path: Path) -> None:
     asyncio.run(scenario())
 
 
+def test_the_same_compaction_id_with_another_reason_is_a_conflict(
+    tmp_path: Path,
+) -> None:
+    async def scenario() -> None:
+        store = file_store(tmp_path / "sessions")
+        record = await store.create(agent="tester", cwd=CWD)
+        await store.append(
+            record.id,
+            entries(UserMessage(content=[TextContent(text="hi")]), ids=["u1"]),
+        )
+        compaction = CompactionEntry(
+            id="c1",
+            parent_id=None,
+            timestamp=sequence_timestamp(),
+            summary="the summary",
+            first_kept_entry_id="u1",
+            tokens_before=100,
+            tokens_after=20,
+            reason="manual",
+        )
+        await store.append(record.id, [compaction])
+
+        assert await store.append(record.id, [compaction]) == []
+        with pytest.raises(EntryConflict):
+            await store.append(
+                record.id,
+                [
+                    CompactionEntry(
+                        id="c1",
+                        parent_id=None,
+                        timestamp=sequence_timestamp(),
+                        summary="the summary",
+                        first_kept_entry_id="u1",
+                        tokens_before=100,
+                        tokens_after=20,
+                        reason="threshold",
+                    )
+                ],
+            )
+        await store.close()
+
+    asyncio.run(scenario())
+
+
 def test_a_tool_result_is_an_ordinary_entry(tmp_path: Path) -> None:
     async def scenario() -> None:
         store = file_store(tmp_path / "sessions")

@@ -78,7 +78,7 @@ def test_create_writes_nothing_until_the_first_append(tmp_path: Path) -> None:
         header = json.loads(lines[0])
         assert header == {
             "type": "session",
-            "version": 2,
+            "version": 3,
             "id": record.id,
             "timestamp": "2024-01-01T12:00:00Z",
             "cwd": CWD,
@@ -275,7 +275,7 @@ def test_a_repeated_id_keeps_the_first_entry(tmp_path: Path) -> None:
 @pytest.mark.parametrize(
     ("header", "error"),
     [
-        ({"type": "session", "version": 3}, IncompatibleSession),
+        ({"type": "session", "version": 4}, IncompatibleSession),
         ({"type": "session"}, BrokenSession),
         ({"type": "entry", "version": 1}, BrokenSession),
         ({"type": "session", "version": 1, "id": "s1"}, BrokenSession),
@@ -432,6 +432,8 @@ def test_every_entry_type_round_trips(tmp_path: Path) -> None:
                     summary="the compacted part",
                     first_kept_entry_id="u1",
                     tokens_before=100,
+                    tokens_after=40,
+                    reason="threshold",
                     read_files=["a.txt"],
                     modified_files=["b.txt"],
                 ),
@@ -541,6 +543,55 @@ def test_compaction_and_context_edits_project_after_a_reload(tmp_path: Path) -> 
     asyncio.run(scenario())
 
 
+def test_a_compaction_written_before_the_audit_fields_still_reads(
+    tmp_path: Path,
+) -> None:
+    async def scenario() -> None:
+        cwd = "/work"
+        directory = tmp_path / encode_cwd(cwd)
+        directory.mkdir(parents=True)
+        (directory / "20240101T000000000Z_s1.jsonl").write_text(
+            "\n".join(
+                [
+                    json.dumps(
+                        {
+                            "type": "session",
+                            "version": 2,
+                            "id": "s1",
+                            "timestamp": "2024-01-01T12:00:00Z",
+                            "cwd": cwd,
+                            "agent": "tester",
+                        }
+                    ),
+                    json.dumps(
+                        {
+                            "type": "compaction",
+                            "id": "c1",
+                            "parent_id": None,
+                            "timestamp": "2024-01-01T12:00:01Z",
+                            "summary": "the summary",
+                            "first_kept_entry_id": "u1",
+                            "tokens_before": 100,
+                        }
+                    ),
+                ]
+            )
+            + "\n"
+        )
+        store = FileSessionStore(tmp_path)
+        found = await store.find(cwd=cwd, session_id="s1")
+
+        assert found is not None
+        entry = (await store.path("s1"))[0]
+        assert isinstance(entry, CompactionEntry)
+        # Written before the fields existed, so nobody knows why it happened.
+        assert entry.reason is None
+        assert entry.tokens_after is None
+        await store.close()
+
+    asyncio.run(scenario())
+
+
 def test_a_context_edit_that_replaces_content_is_refused(tmp_path: Path) -> None:
     async def scenario() -> None:
         store = FileSessionStore(tmp_path)
@@ -643,7 +694,7 @@ def test_entries_get_the_store_clock_and_the_current_leaf(tmp_path: Path) -> Non
     asyncio.run(scenario())
 
 
-@pytest.mark.parametrize("version", [1, 2])
+@pytest.mark.parametrize("version", [1, 2, 3])
 def test_a_session_with_only_a_header_opens_empty(tmp_path: Path, version: int) -> None:
     async def scenario() -> None:
         cwd = "/work"
@@ -672,7 +723,7 @@ def test_a_session_with_only_a_header_opens_empty(tmp_path: Path, version: int) 
     asyncio.run(scenario())
 
 
-@pytest.mark.parametrize("version", [1, 2])
+@pytest.mark.parametrize("version", [1, 2, 3])
 def test_a_text_only_message_written_as_a_string_reads_as_one_block(
     tmp_path: Path, version: int
 ) -> None:

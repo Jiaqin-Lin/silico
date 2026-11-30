@@ -66,7 +66,8 @@ def test_manual_compaction_writes_a_summary_entry(tmp_path: Path) -> None:
         assert entry.summary == SUMMARY
         assert entry.first_kept_entry_id in {item.id for item in path}
         assert entry.tokens_before == result.tokens_before == 412
-        assert result.tokens_after < result.tokens_before
+        assert entry.tokens_after == result.tokens_after < result.tokens_before
+        assert entry.reason == "manual"
 
     asyncio.run(scenario())
 
@@ -299,11 +300,14 @@ def test_going_over_the_threshold_compacts_before_the_request(tmp_path: Path) ->
         assert isinstance(sent[1], CompactionSummaryMessage)
         assert content_text(sent[2].content) == "third question"
 
-        assert [message.role for message in project(await store.path(record.id))] == [
+        path = await store.path(record.id)
+        assert [message.role for message in project(path)] == [
             "compactionSummary",
             "user",
             "assistant",
         ]
+        compaction = next(entry for entry in path if entry.type == "compaction")
+        assert compaction.reason == "threshold"
 
     asyncio.run(scenario())
 
@@ -416,6 +420,7 @@ def test_an_overflow_error_is_compacted_and_retried_once(tmp_path: Path) -> None
         path = await store.path(record.id)
         assert isinstance(path[-2], CompactionEntry)
         assert isinstance(path[-3], ContextEditEntry)
+        assert path[-2].reason == "overflow"
         # The failed answer is still in the file, but no longer in context.
         assert any(
             entry.type == "message"

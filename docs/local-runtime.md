@@ -95,13 +95,13 @@ AgentSession.tree(*, from_entry_id, text, skill=None,
 第一行是 header：
 
 ```json
-{"type":"session","version":2,"id":"01a1dda0-9b73-74b2-9e64-ec90c7a7a1c0","timestamp":"2026-11-15T05:14:12.724Z","cwd":"/Users/reuben/Documents/科研","agent":"example"}
+{"type":"session","version":3,"id":"01a1dda0-9b73-74b2-9e64-ec90c7a7a1c0","timestamp":"2026-11-15T05:14:12.724Z","cwd":"/Users/reuben/Documents/科研","agent":"example"}
 ```
 
 | 字段 | 用途 |
 | --- | --- |
 | `type` | 加载时确认第一行是 header，不是 entry |
-| `version` | 文件格式版本。新文件写 `2`；读取接受 `1` 和 `2`，`> 2` 抛 `IncompatibleSession`，缺了当文件损坏 |
+| `version` | 文件格式版本。新文件写 `3`；读取接受 `1`、`2` 和 `3`，`> 3` 抛 `IncompatibleSession`，缺了当文件损坏 |
 | `id` | 会话 id，查找会话时以它为准 |
 | `timestamp` | 创建时间，UTC |
 | `cwd` | 工具解析相对路径、界面显示、按目录列会话都要用。目录名不能反解，所以单独存 |
@@ -117,7 +117,7 @@ pi 的 header 多一个 `parentSession`，用于 `/fork` 生成新会话文件�
 | `type` | 额外字段 | 投影成 |
 | --- | --- | --- |
 | `message` | `message`（现有的消息结构） | 原消息 |
-| `compaction` | `summary`、`first_kept_entry_id`、`tokens_before`、`read_files`、`modified_files` | `CompactionSummaryMessage` |
+| `compaction` | `summary`、`first_kept_entry_id`、`tokens_before`、`tokens_after`、`reason`、`read_files`、`modified_files` | `CompactionSummaryMessage` |
 | `branch_summary` | `summary`、`from_id`、`read_files`、`modified_files` | `BranchSummaryMessage` |
 | `model_change` | `model` | 不进上下文；决定下一次请求用的模型 |
 | `thinking_level_change` | `level` | 不进上下文；决定下一次请求的思考强度 |
@@ -146,10 +146,13 @@ entry 的 `type` 和消息的 `role` 是两套词：`compaction` / `branch_summa
 目录；写文件、读文件、投影和发送走的是同一份数据，不会出现“文件里有、界面没看到”的
 第二套记录。压缩摘要的序列化只取文字块，图片不会进摘要请求。
 
+`version 3` 给 `compaction` 加了 `tokens_after` 和 `reason`（`manual` / `threshold` /
+`overflow`），只给读文件的人看，不投影成消息；没有它们的旧条目读成 `None`，不猜。
+
 **compaction**：`first_kept_entry_id` 指向开始保留原文的那条。
 
 ```json
-{"type":"compaction","id":"c1","parent_id":"a3","timestamp":"...","summary":"...","first_kept_entry_id":"u2","tokens_before":120000,"read_files":[],"modified_files":[]}
+{"type":"compaction","id":"c1","parent_id":"a3","timestamp":"...","summary":"...","first_kept_entry_id":"u2","tokens_before":120000,"tokens_after":2100,"reason":"threshold","read_files":[],"modified_files":[]}
 ```
 
 **branch_summary**：
@@ -214,7 +217,7 @@ entry 的 `type` 和消息的 `role` 是两套词：`compaction` / `branch_summa
 1. 打开文件，拿独占文件锁（`fcntl.flock`，非阻塞）。拿不到说明另一个进程在用，抛
    `SessionLocked`，不读也不写。
 2. 第一行必须是合法的 session header：`type` 是 `session`、`id` 是字符串、`version` 是
-   `1` 或 `2`、`cwd` 是绝对路径。`version > 2` 抛 `IncompatibleSession`；缺字段或不是 header 抛
+   `1`、`2` 或 `3`、`cwd` 是绝对路径。`version > 3` 抛 `IncompatibleSession`；缺字段或不是 header 抛
    `BrokenSession`。
 3. 逐行解析。空行跳过；JSON 坏了、缺 `type` / `id`、`type` 不认识，跳过并记一条 warning。
    `id` 重复时保留先出现的那条，后面的丢弃并记 warning。
@@ -382,8 +385,6 @@ app/agent/reaper.py
 psycopg 依赖
 ```
 
-`CompactionReason` 从 `store/events.py` 挪到 `agent/session.py`，和 `RunStopReason` 放一起。
-
 `AgentSession` 对外的方法：
 
 ```text
@@ -437,7 +438,7 @@ close() -> None
 验收：
 
 - [x] 既有行为测试通过。断言可以随 `Entry` 的构造方式调整，但被验证的行为不变。
-- [x] 新测试覆盖：目录布局（含长路径回退）、header 校验、`version > 2` 拒绝、首次写建文件、
+- [x] 新测试覆盖：目录布局（含长路径回退）、header 校验、`version > 3` 拒绝、首次写建文件、
       追加后重新加载、尾部半行、中间坏行、缺 `parent_id`、重复 id、叶子、compaction 投影、
       `context_edit` 投影、`find` / `list` / `delete`、`find` 只扫给定 `cwd` 的目录
       （别的目录里的同 id 文件找不到）、写失败后文件仍以 `\n` 结尾且下一条可读、
@@ -460,8 +461,7 @@ close() -> None
       `ToolContext.cwd` 用 header 的 `cwd`；`prepare_request` 从路径重算模型和强度。
 - [x] `agent/session.py`：`fork` 改名 `tree`，`ForkResult` 改名 `TreeResult`，
       `CannotFork` 改名 `NotABranchPoint`，测试文件改名 `tests/test_tree.py`。
-- [x] `agent/session.py`：`set_model`、`set_thinking_level`、`rename`、`subscribe`；
-      `CompactionReason` 搬进来。
+- [x] `agent/session.py`：`set_model`、`set_thinking_level`、`rename`、`subscribe`。
 - [x] `core/llm.py`：`ThinkingLevel` 和 `StreamOptions.thinking_level`；
       `llm/litellm.py`：把级别翻成 `reasoning_effort`（`off` 不传）；
       `agent/config.py`：不加模型或 `thinking_level`。
@@ -546,7 +546,7 @@ close() -> None
 | 目录名超长时加 hash 后缀 | pi 的纯路径编码可能超过文件系统 255 字节上限 |
 | 字段用 snake_case | Python 侧直接序列化；语义不变 |
 | 坏行记 warning | pi 静默跳过；桌面端要能发现"前提被破坏" |
-| header 必须有 `version` | pi 把缺失当 1；我们只写 `version: 2`，读取接受 1 和 2，缺了说明文件被改坏了 |
+| header 必须有 `version` | pi 把缺失当 1；我们只写 `version: 3`，读取接受 1、2、3，缺了说明文件被改坏了 |
 | 不做已有 PostgreSQL 会话的迁移 | 还没有真实用户数据；导出脚本的成本不值得 |
 
 ## 10. 作废的旧约定

@@ -305,7 +305,7 @@ bootstrap.py                    唯一组装点：把上面全部接起来
 
 | 文件 | 里面有什么 | 职责 |
 | --- | --- | --- |
-| `session.py` | `AgentSession`、`RunResult`、`TreeResult`、`SessionBusy`、`NotABranchPoint`、`CompactionReason` | 对外的主入口：`say`、`tree`、`compact`、`steer`、`follow_up`、`set_model`、`set_thinking_level`、`rename`、`subscribe`。负责修复、初始上下文、各个钩子、收尾。 |
+| `session.py` | `AgentSession`、`RunResult`、`TreeResult`、`SessionBusy`、`NotABranchPoint` | 对外的主入口：`say`、`tree`、`compact`、`steer`、`follow_up`、`set_model`、`set_thinking_level`、`rename`、`subscribe`。负责修复、初始上下文、各个钩子、收尾。 |
 | `registry.py` | `SessionRegistry` | 一个会话一个对象，按 `(cwd, session_id)` 复用；`create(agent_id, cwd)` 先查清单，`open` 按文件里的 id 找回配置。 |
 | `transcript.py` | `Transcript` | 订阅 `message_end` 写 `message` entry；`hide(entry_id)` 写 `context_edit`；记住最后一条 assistant 的 entry id。 |
 | `queue.py` | `InputQueue`、`QueuedInput` | 内存队列：每次只取一条，按 run token 隔离，收尾时标下每一条的下场；一条插话可以带图片。 |
@@ -584,7 +584,7 @@ system prompt 不落盘：它每次都从配置和技能清单重建，所以改
 | 字段 | 用途 |
 | --- | --- |
 | `type` | 必须是 `session`，用来确认第一行不是 entry |
-| `version` | 文件格式版本。新文件写 `2`；读取仍接受 `1` 和 `2`，`> 2` 拒绝打开 |
+| `version` | 文件格式版本。新文件写 `3`；读取仍接受 `1`、`2` 和 `3`，`> 3` 拒绝打开 |
 | `id` | 会话 id，查找会话时以它为准 |
 | `timestamp` | 创建时间，UTC |
 | `cwd` | 工具解析相对路径、界面显示、按目录列会话都用它 |
@@ -595,7 +595,7 @@ system prompt 不落盘：它每次都从配置和技能清单重建，所以改
 | `type` | 额外字段 | 投影成 |
 | --- | --- | --- |
 | `message` | `message` | 原消息 |
-| `compaction` | `summary`、`first_kept_entry_id`、`tokens_before`、`read_files`、`modified_files` | `CompactionSummaryMessage` |
+| `compaction` | `summary`、`first_kept_entry_id`、`tokens_before`、`tokens_after`、`reason`、`read_files`、`modified_files` | `CompactionSummaryMessage` |
 | `branch_summary` | `summary`、`from_id`、`read_files`、`modified_files` | `BranchSummaryMessage` |
 | `model_change` | `model` | 不进上下文；决定下一次请求用的模型 |
 | `thinking_level_change` | `level` | 不进上下文；决定下一次请求的思考强度 |
@@ -611,9 +611,13 @@ system prompt 不落盘：它每次都从配置和技能清单重建，所以改
 - 写失败截断回 append 之前的 offset，半行不会留在文件里。
 - 文件路径上的目录被删了，工具自己报错；会话仍然能打开看历史。
 
-`version 2` 与 `1` 的唯一区别是消息里的 `content` 可以是内容块列表（文字和图片），
+`version 2` 与 `1` 的区别是消息里的 `content` 可以是内容块列表（文字和图片），
 不再只是字符串。图片的 base64 直接内联在 message entry 里，没有单独的图片目录；
 旧文件不用迁移，header 不改写，仍按旧版本读取；新消息照常追加。
+
+`version 3` 给 `compaction` entry 加了 `tokens_after` 和 `reason`（`manual` /
+`threshold` / `overflow`）：这两个字段只给读文件的人看，不投影成消息，旧文件里没有
+它们就读成 `None`，不猜。
 
 内存里的 `Content` 只有一种形状（`list[ContentBlock]`）：读到旧版本写下的字符串
 `content` 时，`session_file` 把它升级成一个 `TextContent`；新写的永远是块列表。

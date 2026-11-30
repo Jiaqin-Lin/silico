@@ -2,6 +2,7 @@ from .projection import entry_message, project, project_entries
 from .session import (
     BranchSummaryEntry,
     CompactionEntry,
+    CompactionReason,
     ContextEditEntry,
     Entry,
     EntryConflict,
@@ -34,6 +35,7 @@ __all__ = [
     "BranchSummaryEntry",
     "BrokenSession",
     "CompactionEntry",
+    "CompactionReason",
     "ContextEditEntry",
     "Entry",
     "EntryConflict",

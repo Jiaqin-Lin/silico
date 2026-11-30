@@ -6,7 +6,7 @@ from collections.abc import Sequence
 from dataclasses import dataclass
 from datetime import UTC, datetime
 
-from app.store.session import CompactionEntry
+from app.store.session import CompactionEntry, CompactionReason
 
 from .prepare import Preparation
 
@@ -26,6 +26,8 @@ def compaction_entry(
     entry_id: str,
     read_files: Sequence[str] = (),
     modified_files: Sequence[str] = (),
+    reason: CompactionReason | None = None,
+    tokens_after: int | None = None,
     timestamp: datetime | None = None,
 ) -> CompactionEntry:
     """The entry that replaces the summarized turns in the model context."""
@@ -35,6 +37,8 @@ def compaction_entry(
         timestamp=timestamp or datetime.now(UTC),
         summary=summary,
         tokens_before=preparation.tokens_before,
+        tokens_after=tokens_after,
+        reason=reason,
         first_kept_entry_id=preparation.first_kept_entry_id,
         read_files=list(read_files),
         modified_files=list(modified_files),

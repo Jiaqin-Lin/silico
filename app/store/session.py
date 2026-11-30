@@ -65,9 +65,16 @@ class MessageEntry:
         )
 
 
+CompactionReason = Literal["manual", "threshold", "overflow"]
+
+
 @dataclass(frozen=True, slots=True)
 class CompactionEntry:
-    """A summary that replaces the turns before `first_kept_entry_id`."""
+    """A summary that replaces the turns before `first_kept_entry_id`.
+
+    `reason` and `tokens_after` are for whoever reads the file: files written
+    before they existed load them as None, and the model never sees them.
+    """
 
     id: str
     parent_id: str | None
@@ -75,6 +82,8 @@ class CompactionEntry:
     summary: str
     first_kept_entry_id: str
     tokens_before: int
+    tokens_after: int | None = None
+    reason: CompactionReason | None = None
     read_files: list[str] = field(default_factory=list)
     modified_files: list[str] = field(default_factory=list)
     type: Literal["compaction"] = "compaction"
@@ -181,6 +190,8 @@ def entry_payload(entry: Entry) -> dict[str, Any]:
                 "summary": entry.summary,
                 "first_kept_entry_id": entry.first_kept_entry_id,
                 "tokens_before": entry.tokens_before,
+                "tokens_after": entry.tokens_after,
+                "reason": entry.reason,
                 "read_files": list(entry.read_files),
                 "modified_files": list(entry.modified_files),
             }
@@ -218,7 +229,7 @@ class SessionHeader:
     timestamp: datetime
     cwd: str
     agent: str
-    version: Literal[1, 2] = 2
+    version: Literal[1, 2, 3] = 3
     type: Literal["session"] = "session"
 
 
