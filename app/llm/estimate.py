@@ -85,6 +85,13 @@ def estimate_messages_tokens(messages: list[Message]) -> int:
     return sum(estimate_message_tokens(message) for message in messages)
 
 
+def conversation_tokens(messages: list[Message]) -> int:
+    """Tokens in the conversation; system messages are prompt state."""
+    return estimate_messages_tokens(
+        [message for message in messages if not isinstance(message, SystemMessage)]
+    )
+
+
 def estimate_tools_tokens(tools: list[dict[str, Any]] | None) -> int:
     if not tools:
         return 0

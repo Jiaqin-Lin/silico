@@ -6,8 +6,8 @@ import asyncio
 from pathlib import Path
 
 from app.agent.compaction import prepare
-from app.core.messages import CompactionSummaryMessage
-from tests.fakes import compaction_row, file_store
+from app.core.messages import CompactionSummaryMessage, SystemMessage
+from tests.fakes import compaction_row, entries, file_store
 from tests.helpers import SUMMARY, seed
 
 
@@ -31,6 +31,27 @@ def test_the_cut_keeps_the_newest_turns_that_fit(tmp_path: Path) -> None:
         ]
         assert preparation.previous_summary is None
         assert preparation.tokens_before == 515
+        await store.close()
+
+    asyncio.run(scenario())
+
+
+def test_system_messages_are_prompt_state_not_conversation(tmp_path: Path) -> None:
+    async def scenario() -> None:
+        store = file_store(tmp_path / "sessions")
+        record = await store.create(agent="test", cwd=str(tmp_path))
+        await store.append(record.id, entries(SystemMessage(content="x" * 100)))
+        await seed(store, record.id, turns=2)
+        path = await store.path(record.id)
+
+        preparation = prepare(path, keep_recent_tokens=1)
+
+        assert preparation is not None
+        assert [message.role for message in preparation.messages] == [
+            "user",
+            "assistant",
+        ]
+        assert preparation.tokens_before == 206
         await store.close()
 
     asyncio.run(scenario())

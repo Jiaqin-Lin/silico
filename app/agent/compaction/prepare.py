@@ -2,7 +2,9 @@
 
 The cut lands on a user message so the model never receives the second half of
 a turn without its start. Newer turns are kept up to a token budget. Entries
-that carry no message (model changes, renames, edits) are stepped over.
+that carry no message (model changes, renames, edits) are stepped over, and
+system messages are prompt state rather than conversation, so they are left out
+of both the summary input and the token count.
 """
 
 from __future__ import annotations
@@ -11,10 +13,11 @@ from dataclasses import dataclass
 
 from app.core.messages import (
     Message,
+    SystemMessage,
     UserMessage,
     is_aborted,
 )
-from app.llm.estimate import estimate_message_tokens, estimate_messages_tokens
+from app.llm.estimate import conversation_tokens, estimate_message_tokens
 from app.store import Entry, project_entries
 from app.store.projection import entry_message
 from app.store.session import CompactionEntry, MessageEntry
@@ -46,7 +49,9 @@ def prepare(entries: list[Entry], *, keep_recent_tokens: int) -> Preparation | N
     messages = [
         entry.message
         for entry in projected[start:first_kept]
-        if isinstance(entry, MessageEntry) and not is_aborted(entry.message)
+        if isinstance(entry, MessageEntry)
+        and not isinstance(entry.message, SystemMessage)
+        and not is_aborted(entry.message)
     ]
     if not messages:
         return None
@@ -64,7 +69,7 @@ def prepare(entries: list[Entry], *, keep_recent_tokens: int) -> Preparation | N
 
 
 def _tokens(entries: list[Entry]) -> int:
-    return estimate_messages_tokens(
+    return conversation_tokens(
         [message for entry in entries if (message := entry_message(entry)) is not None]
     )
 
@@ -84,7 +89,9 @@ def _first_kept(
     total = 0
     for index in range(len(entries) - 1, start - 1, -1):
         entry = entries[index]
-        if isinstance(entry, MessageEntry):
+        if isinstance(entry, MessageEntry) and not isinstance(
+            entry.message, SystemMessage
+        ):
             total += estimate_message_tokens(entry.message)
         if total >= keep_recent_tokens:
             kept = next((c for c in candidates if c >= index), candidates[-1])

@@ -51,7 +51,7 @@ from app.core.messages import (
     UserMessage,
 )
 from app.core.tools import Tool, ToolContext, ToolRegistry
-from app.llm.estimate import context_tokens, estimate_messages_tokens
+from app.llm.estimate import context_tokens, conversation_tokens
 from app.store.projection import project
 from app.store.session import (
     BranchSummaryEntry,
@@ -720,9 +720,7 @@ class AgentSession:
             ],
         )
 
-        tokens_after = estimate_messages_tokens(
-            project(await self._store.path(self.id))
-        )
+        tokens_after = conversation_tokens(project(await self._store.path(self.id)))
         return CompactionResult(
             entry_id=entry_id,
             summary=summary.text,
