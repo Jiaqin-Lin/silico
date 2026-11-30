@@ -271,7 +271,7 @@ bootstrap.py                    唯一组装点：把上面全部接起来
 | `agent_loop.py` | `run_agent_loop`、`AgentLoopConfig`、`AgentContext`、`TurnContext`、`TurnDecision`、`TurnUpdate` | 真正的一轮一轮的循环。无状态，所有外部问题都通过回调问出去。 |
 | `agent.py` | `Agent`、`AgentOptions` | 给循环套一个外壳：把选项变成循环配置、把事件分发给订阅者。不保存对话。 |
 | `tool_execution.py` | `execute_tool_calls`、`execute_one`、`fail_tool_calls_from_truncated_message`、`complete_tool_rounds` | 调用工具：校验参数、执行钩子、处理超时和异常、保证“每个调用一条结果”。 |
-| `truncate.py` | `truncate_head`、`truncate_tail`、`Truncation` | 按行数和字节数截断长文本，不切半行。 |
+| `truncate.py` | `truncate_head`、`truncate_tail`、`Truncation` | 按行数和字节数截断长文本，不切半行；只报告调用方要用的那几个数。 |
 | `llm.py` | `StreamFn` 协议、`StreamRequest`、`StreamOptions`、`ThinkingLevel`、`ModelInfo`、`ModelCatalog` | 内核眼里的“模型”：给请求和回调，返回一条消息；`ModelInfo` 只声明模型能读什么。 |
 | `images.py` | `detect_image_mime`、`process_image`、`ImageOk`、`ImageFailed` | 把任意图片字节整理成可内联的 PNG/JPEG/GIF/WebP：格式转换、最长边 2000、base64 4.5MB，并生成给模型看的尺寸提示。 |
 | `ids.py` | `IdSource`、`Uuid7Ids`、`new_id` | 生成可按时间排序的 id。测试里可以换成递增 id。 |
