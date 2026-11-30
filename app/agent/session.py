@@ -84,7 +84,7 @@ from .context import (
     with_system_prompt,
 )
 from .prompt import prepare_attachments, user_content
-from .queue import InputQueue, InputCloseReason, NotRunning, QueuedInput, UnknownInput
+from .queue import InputCloseReason, InputQueue, NotRunning, QueuedInput, UnknownInput
 from .skills import (
     LoadedSkills,
     find_skill,
