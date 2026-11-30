@@ -84,7 +84,7 @@ from .context import (
     with_system_prompt,
 )
 from .prompt import prepare_attachments, user_content
-from .queue import InputQueue, InputReason, NotRunning, QueuedInput, UnknownInput
+from .queue import InputQueue, InputCloseReason, NotRunning, QueuedInput, UnknownInput
 from .skills import (
     LoadedSkills,
     find_skill,
@@ -692,7 +692,7 @@ class AgentSession:
         )
 
 
-def _input_reason(stop_reason: RunStopReason) -> InputReason | None:
+def _input_reason(stop_reason: RunStopReason) -> InputCloseReason | None:
     """Why a run's queue closes, in the queue's words; None means answered."""
     match stop_reason:
         case "completed":

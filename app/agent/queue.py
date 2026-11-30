@@ -22,7 +22,7 @@ from .prompt import user_content
 
 InputKind = Literal["steering", "follow_up"]
 InputStatus = Literal["queued", "placed", "done", "unanswered"]
-InputReason = Literal["aborted", "max_steps", "error", "run_ended"]
+InputCloseReason = Literal["aborted", "max_steps", "error", "run_ended"]
 
 
 class NotRunning(Exception):
@@ -45,7 +45,7 @@ class QueuedInput:
     token: int
     status: InputStatus = "queued"
     taken_at: datetime | None = None
-    reason: InputReason | None = None
+    reason: InputCloseReason | None = None
     settled_at: datetime | None = None
 
 
@@ -68,7 +68,7 @@ class InputQueue:
         self._token = self._next_token
         return self._token
 
-    def finish_run(self, reason: InputReason | None) -> None:
+    def finish_run(self, reason: InputCloseReason | None) -> None:
         """Close this run: delivered messages are done, the rest say why not."""
         token = self._token
         if token is None:
@@ -152,7 +152,7 @@ class InputQueue:
 __all__ = [
     "InputKind",
     "InputQueue",
-    "InputReason",
+    "InputCloseReason",
     "InputStatus",
     "NotRunning",
     "QueuedInput",
