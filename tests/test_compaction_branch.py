@@ -25,7 +25,6 @@ def test_a_system_message_does_not_take_the_branch_token_budget() -> None:
                 *entries(UserMessage(content=[TextContent(text="new question")])),
                 *entries(assistant(TextContent(text="new answer"))),
             ],
-            common_ancestor_id=None,
         )
         llm = FakeLLM([assistant(TextContent(text=SUMMARY))])
 
@@ -47,7 +46,6 @@ def test_the_branch_is_everything_the_new_path_does_not_share(tmp_path: Path) ->
 
         branch = collect_branch_entries(path, path[:4])
 
-        assert branch.common_ancestor_id == path[3].id
         assert [entry.id for entry in branch.entries] == [path[4].id, path[5].id]
         await store.close()
 
@@ -63,7 +61,6 @@ def test_a_branch_point_at_the_leaf_has_nothing_to_summarize(tmp_path: Path) -> 
         branch = collect_branch_entries(path, path)
 
         assert branch.entries == []
-        assert branch.common_ancestor_id == path[-1].id
         await store.close()
 
     asyncio.run(scenario())
@@ -82,7 +79,6 @@ def test_a_branch_point_after_the_first_turn_shares_only_the_question(
 
         branch = collect_branch_entries(await store.path(record.id), first)
 
-        assert branch.common_ancestor_id == first[0].id
         assert [entry.id for entry in branch.entries] == [second[0].id]
         await store.close()
 

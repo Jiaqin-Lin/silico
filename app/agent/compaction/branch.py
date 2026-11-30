@@ -60,25 +60,18 @@ BRANCH_SUMMARY_PROMPT = (
 
 @dataclass(frozen=True, slots=True)
 class BranchPreparation:
-    """The entries a tree leaves behind and the point both paths share."""
+    """The entries a tree leaves behind, oldest first."""
 
     entries: list[Entry]
-    common_ancestor_id: str | None
 
 
 def collect_branch_entries(
     current_path: list[Entry], target_path: list[Entry]
 ) -> BranchPreparation:
     """Entries on the current path that the target path does not share, oldest first."""
-    current_ids = {entry.id for entry in current_path}
     target_ids = {entry.id for entry in target_path}
-    common_ancestor_id = next(
-        (entry.id for entry in reversed(target_path) if entry.id in current_ids),
-        None,
-    )
     return BranchPreparation(
         entries=[entry for entry in current_path if entry.id not in target_ids],
-        common_ancestor_id=common_ancestor_id,
     )
 
 
