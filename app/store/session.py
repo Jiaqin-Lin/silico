@@ -73,7 +73,9 @@ class CompactionEntry:
     """A summary that replaces the turns before `first_kept_entry_id`.
 
     `reason` and `tokens_after` are for whoever reads the file: files written
-    before they existed load them as None, and the model never sees them.
+    before they existed load them as None, and the model never sees them. Both
+    token counts cover the conversation only -- no system prompt, no tool
+    definitions -- and both are estimates, not provider usage.
     """
 
     id: str

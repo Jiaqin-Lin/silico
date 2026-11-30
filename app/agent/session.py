@@ -686,8 +686,9 @@ class AgentSession:
             reason=reason,
             timestamp=self._clock.now(),
         )
-        # Measure what the next request will read before writing the line: the
-        # entry records it, and nothing already written can be rewritten.
+        # Same measure as `tokens_before`: conversation only, no prompt and no
+        # tool specs. The entry must exist first because the number describes
+        # the projection that contains it, and a written line cannot be fixed.
         tokens_after = conversation_tokens(project([*entries, entry]))
         await self._store.append(self.id, [replace(entry, tokens_after=tokens_after)])
 

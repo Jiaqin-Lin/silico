@@ -604,6 +604,9 @@ system prompt 不落盘：它每次都从配置和技能清单重建，所以改
 
 几条文件规则：
 
+- `compaction` 的 `tokens_before` / `tokens_after` 只算对话消息（不含系统提示词和工具
+  定义），和阈值判断的 `context_tokens` 不是同一个口径；两个都是估算，不是 provider
+  报的用量。
 - 只追加。删除、替换、改名都表示成新的 entry。
 - 一行解析不了（JSON 坏、缺字段、类型不认识）就跳过并记 warning。
 - `id` 重复时保留先出现的那条，后面的丢弃并记 warning。

@@ -155,6 +155,10 @@ entry 的 `type` 和消息的 `role` 是两套词：`compaction` / `branch_summa
 {"type":"compaction","id":"c1","parent_id":"a3","timestamp":"...","summary":"...","first_kept_entry_id":"u2","tokens_before":120000,"tokens_after":2100,"reason":"threshold","read_files":[],"modified_files":[]}
 ```
 
+`tokens_before` 和 `tokens_after` 只算对话消息（`conversation_tokens`），不含系统提示词和
+工具定义，和阈值判断用的 `context_tokens` 不是同一个口径；两个都是估算，不是 provider
+报的用量。
+
 **branch_summary**：
 
 ```json
