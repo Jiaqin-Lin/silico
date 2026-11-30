@@ -44,14 +44,14 @@ async def run_calls(
     **hooks: Any,  # type: ignore[type-arg]
 ) -> tuple[list[ToolResultMessage], Sink]:
     sink = Sink()
-    batch = await execute_tool_calls(
+    results = await execute_tool_calls(
         AgentContext(tools=list(tools or []), messages=[message]),
         message,
         before_tool_call=hooks.get("before_tool_call"),
         after_tool_call=hooks.get("after_tool_call"),
         emit=sink,
     )
-    return batch.messages, sink
+    return results, sink
 
 
 def test_results_come_back_in_the_order_the_calls_were_written() -> None:
@@ -154,14 +154,14 @@ def test_a_truncated_message_fails_every_call_without_running_any() -> None:
         )
         sink = Sink()
 
-        batch = await fail_tool_calls_from_truncated_message(
+        results = await fail_tool_calls_from_truncated_message(
             message.tool_calls, emit=sink
         )
 
         assert recorder == []
-        assert [result.tool_call_id for result in batch.messages] == ["c1", "c2"]
-        assert all(result.is_error for result in batch.messages)
-        assert "output token limit" in content_text(batch.messages[0].content)
+        assert [result.tool_call_id for result in results] == ["c1", "c2"]
+        assert all(result.is_error for result in results)
+        assert "output token limit" in content_text(results[0].content)
         assert [event.type for event in sink.events].count("tool_execution_end") == 2
 
     asyncio.run(scenario())

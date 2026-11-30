@@ -76,11 +76,6 @@ class ToolResultOverride:
     is_error: bool | None = UNSET
 
 
-@dataclass(frozen=True, slots=True)
-class ToolBatch:
-    messages: list[ToolResultMessage]
-
-
 BeforeToolCall = Callable[[ToolCallContext], Awaitable[ToolCallDecision | None]]
 AfterToolCall = Callable[[ToolResultContext], Awaitable[ToolResultOverride | None]]
 
@@ -93,7 +88,7 @@ async def execute_tool_calls(
     after_tool_call: AfterToolCall | None,
     tool_context: ToolContext | None = None,
     emit: AgentEventSink,
-) -> ToolBatch:
+) -> list[ToolResultMessage]:
     results: list[ToolResultMessage] = []
 
     for call in assistant_message.tool_calls:
@@ -135,7 +130,7 @@ async def execute_tool_calls(
         await emit(MessageStart(message=message))
         await emit(MessageEnd(message=message))
 
-    return ToolBatch(messages=results)
+    return results
 
 
 async def execute_one(
@@ -218,7 +213,7 @@ async def execute_one(
 
 async def fail_tool_calls_from_truncated_message(
     tool_calls: Sequence[ToolCallContent], *, emit: AgentEventSink
-) -> ToolBatch:
+) -> list[ToolResultMessage]:
     """Report every call of a truncated message as failed instead of running it."""
     results: list[ToolResultMessage] = []
 
@@ -256,7 +251,7 @@ async def fail_tool_calls_from_truncated_message(
         await emit(MessageStart(message=message))
         await emit(MessageEnd(message=message))
 
-    return ToolBatch(messages=results)
+    return results
 
 
 def complete_tool_rounds(messages: Sequence[Message]) -> list[Message]:
@@ -405,7 +400,6 @@ def _json_safe(value: Any) -> Any:
 __all__ = [
     "AfterToolCall",
     "BeforeToolCall",
-    "ToolBatch",
     "ToolCallContext",
     "ToolCallDecision",
     "ToolResultContext",

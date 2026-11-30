@@ -35,7 +35,6 @@ from .messages import (
 from .tool_execution import (
     AfterToolCall,
     BeforeToolCall,
-    ToolBatch,
     execute_tool_calls,
     fail_tool_calls_from_truncated_message,
 )
@@ -186,13 +185,12 @@ async def _run_loop(
             has_more_tool_calls = False
 
             if tool_calls:
-                batch: ToolBatch
                 if message.stop_reason == "length":
-                    batch = await fail_tool_calls_from_truncated_message(
+                    tool_results = await fail_tool_calls_from_truncated_message(
                         tool_calls, emit=emit
                     )
                 else:
-                    batch = await execute_tool_calls(
+                    tool_results = await execute_tool_calls(
                         current,
                         message,
                         before_tool_call=config.before_tool_call,
@@ -200,7 +198,6 @@ async def _run_loop(
                         tool_context=config.tool_context,
                         emit=emit,
                     )
-                tool_results = batch.messages
                 has_more_tool_calls = True
                 for result in tool_results:
                     current.messages.append(result)
