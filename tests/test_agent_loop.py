@@ -43,7 +43,6 @@ class Recorder:
 async def drive(
     llm: FakeLLM,
     *,
-    messages: list[Message] | None = None,
     prompts: list[Message] | None = None,
     tools: list | None = None,  # type: ignore[type-arg]
     config: dict[str, Any] | None = None,
@@ -53,10 +52,9 @@ async def drive(
     async def emit(event: AgentEvent) -> None:
         events.append(event)
 
-    context = AgentContext(messages=list(messages or []), tools=list(tools or []))
     produced = await run_agent_loop(
         list(prompts or [UserMessage(content=[TextContent(text="go")])]),
-        context,
+        list(tools or []),
         AgentLoopConfig(stream_fn=llm, **(config or {})),
         emit,
     )
@@ -156,7 +154,7 @@ def test_prepare_request_runs_after_the_prompt_is_appended() -> None:
 
         await run_agent_loop(
             [UserMessage(content=[TextContent(text="go")])],
-            AgentContext(),
+            [],
             AgentLoopConfig(
                 stream_fn=FakeLLM([assistant(TextContent(text="ok"))]),
                 prepare_request=prepare_request,
@@ -207,21 +205,28 @@ def test_transform_context_runs_before_conversion_on_every_request() -> None:
     asyncio.run(scenario())
 
 
-def test_a_half_written_tool_round_in_the_seed_is_dropped_before_the_request() -> None:
+def test_a_half_written_tool_round_in_the_prepared_context_is_dropped() -> None:
     async def scenario() -> None:
         llm = FakeLLM([assistant(TextContent(text="ok"))])
 
+        async def prepare_request() -> AgentContext:
+            return AgentContext(
+                messages=[
+                    UserMessage(content=[TextContent(text="go")]),
+                    assistant(
+                        ToolCallContent(id="c9", name="echo", arguments={"text": "x"}),
+                        stop_reason="tool_use",
+                    ),
+                    UserMessage(content=[TextContent(text="again")]),
+                ]
+            )
+
         await drive(
             llm,
-            messages=[
-                UserMessage(content=[TextContent(text="go")]),
-                assistant(
-                    ToolCallContent(id="c9", name="echo", arguments={"text": "x"}),
-                    stop_reason="tool_use",
-                ),
-            ],
-            prompts=[UserMessage(content=[TextContent(text="again")])],
-            config={"convert_to_llm": _whole_rounds},
+            config={
+                "convert_to_llm": _whole_rounds,
+                "prepare_request": prepare_request,
+            },
         )
 
         sent = llm.requests[0]["messages"]

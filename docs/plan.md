@@ -223,8 +223,12 @@ class AgentOptions(AgentLoopConfig):  # app/core/agent.py
     tools: list[Tool]  # 只用来建第一轮的 `AgentContext`，循环不读
 ```
 
-工具不在 `AgentLoopConfig` 里：循环从 `AgentContext.tools` 拿工具，而 context 在
-`prepare_request` 里可以被整个换掉。`AgentOptions.tools` 只是第一轮的初值。
+工具不在 `AgentLoopConfig` 里：`run_agent_loop(prompts, tools, config, emit)` 用这组工具
+建第一轮的 `AgentContext`，之后 context 在 `prepare_request` / `prepare_next_turn` /
+`finish_turn` 里可以被整个换掉。`AgentOptions.tools` 也只是第一轮的初值。
+
+循环的起点只有本次的 `prompts`：历史不通过 `run_agent_loop` 的参数传，而由
+`prepare_request` 在第一次请求前给回来。
 
 调用点必须与 pi 一致：
 

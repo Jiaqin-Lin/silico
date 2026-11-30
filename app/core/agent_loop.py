@@ -103,16 +103,13 @@ class AgentLoopConfig:
 
 async def run_agent_loop(
     prompts: list[Message],
-    context: AgentContext,
+    tools: list[Tool],
     config: AgentLoopConfig,
     emit: AgentEventSink,
 ) -> list[Message]:
     """Run until no tool call, steering message, or follow-up remains."""
     new_messages = list(prompts)
-    current = AgentContext(
-        messages=[*context.messages, *prompts],
-        tools=context.tools,
-    )
+    current = AgentContext(messages=list(prompts), tools=list(tools))
 
     await emit(AgentStart())
     for message in prompts:

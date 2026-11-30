@@ -11,7 +11,7 @@ import asyncio
 from collections.abc import Awaitable, Callable
 from dataclasses import dataclass, field
 
-from .agent_loop import AgentContext, AgentLoopConfig, run_agent_loop
+from .agent_loop import AgentLoopConfig, run_agent_loop
 from .events import AgentEvent
 from .messages import Message
 from .tools.registry import Tool
@@ -45,7 +45,7 @@ class Agent:
         """Run until the agent would stop and no follow-up remains."""
         await run_agent_loop(
             [message],
-            AgentContext(messages=[], tools=list(self._options.tools)),
+            self._options.tools,
             self._options,
             self._process,
         )
