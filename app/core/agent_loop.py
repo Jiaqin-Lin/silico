@@ -80,15 +80,10 @@ async def default_convert_to_llm(messages: list[Message]) -> list[Message]:
     return messages
 
 
-async def default_request_options() -> StreamOptions:
-    """Ask for nothing, leaving every setting to the stream function."""
-    return StreamOptions()
-
-
 @dataclass(frozen=True, slots=True)
 class AgentLoopConfig:
     stream_fn: StreamFn
-    get_request_options: GetRequestOptions = default_request_options
+    get_request_options: GetRequestOptions
     tool_context: ToolContext = field(default_factory=ToolContext)
     convert_to_llm: ConvertToLlm = default_convert_to_llm
     transform_context: TransformContext | None = None
@@ -266,7 +261,7 @@ async def _stream_assistant(
         tools=[tool.spec() for tool in context.tools],
         options=options,
     )
-    model = options.model or config.stream_fn.model
+    model = options.model
 
     text: list[str] = []
     thinking: list[str] = []

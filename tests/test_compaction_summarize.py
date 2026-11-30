@@ -43,7 +43,7 @@ def test_the_summary_prompt_serializes_the_conversation() -> None:
         )
         llm = FakeLLM([assistant(TextContent(text=SUMMARY))])
 
-        await summarize(llm, preparation)
+        await summarize(llm, preparation, model=llm.model)
 
         request = llm.requests[0]
         assert request["tools"] is None
@@ -70,7 +70,9 @@ def test_custom_instructions_focus_an_update() -> None:
         )
         llm = FakeLLM([assistant(TextContent(text="## Goal\nstill shipping"))])
 
-        await summarize(llm, preparation, instructions="the failing tests")
+        await summarize(
+            llm, preparation, model=llm.model, instructions="the failing tests"
+        )
 
         prompt = content_text(llm.requests[0]["messages"][1].content)
         assert "<previous-summary>" in prompt
@@ -104,7 +106,10 @@ def test_the_summary_lists_the_files_the_dropped_tools_touched() -> None:
         llm = FakeLLM([assistant(TextContent(text=SUMMARY))])
 
         result = await summarize(
-            llm, preparation, tools=declared_registry().select(["look", "change"])
+            llm,
+            preparation,
+            model=llm.model,
+            tools=declared_registry().select(["look", "change"]),
         )
 
         assert result.text == (
@@ -142,7 +147,10 @@ def test_file_tracking_comes_from_the_declaration_not_the_tool_name() -> None:
         llm = FakeLLM([assistant(TextContent(text=SUMMARY))])
 
         result = await summarize(
-            llm, preparation, tools=declared_registry().select(["look"])
+            llm,
+            preparation,
+            model=llm.model,
+            tools=declared_registry().select(["look"]),
         )
 
         assert result.read_files == ("declared.txt",)
@@ -163,7 +171,7 @@ def test_a_second_summary_carries_the_first_ones_files() -> None:
         )
         llm = FakeLLM([assistant(TextContent(text="## Goal\nstill shipping"))])
 
-        result = await summarize(llm, preparation)
+        result = await summarize(llm, preparation, model=llm.model)
 
         assert result.read_files == ("old.txt",)
         assert result.modified_files == ("changed.txt",)
@@ -213,7 +221,7 @@ def test_the_summary_prompt_does_not_carry_image_payloads() -> None:
         )
         llm = FakeLLM([assistant(TextContent(text=SUMMARY))])
 
-        await summarize(llm, preparation)
+        await summarize(llm, preparation, model=llm.model)
 
         prompt = content_text(llm.requests[0]["messages"][1].content)
         assert "what is this" in prompt

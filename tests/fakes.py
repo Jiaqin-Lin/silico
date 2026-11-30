@@ -4,7 +4,7 @@ and file stores under the test's temporary directory."""
 from __future__ import annotations
 
 import asyncio
-from collections.abc import Sequence
+from collections.abc import Awaitable, Callable, Sequence
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
 from typing import Any
@@ -14,7 +14,7 @@ from pydantic import BaseModel
 from app.agent.config import AgentConfig
 from app.core.clock import SYSTEM_CLOCK, Clock
 from app.core.ids import DEFAULT_IDS, IdSource
-from app.core.llm import ModelCatalog
+from app.core.llm import ModelCatalog, StreamOptions
 from app.core.messages import (
     AssistantMessage,
     CompactionSummaryMessage,
@@ -63,6 +63,15 @@ class SequenceIds:
     def new_id(self) -> str:
         self._next += 1
         return f"{self._prefix}-{self._next}"
+
+
+def request_options(model: str) -> Callable[[], Awaitable[StreamOptions]]:
+    """A request-options hook that names `model` on every request."""
+
+    async def options() -> StreamOptions:
+        return StreamOptions(model=model)
+
+    return options
 
 
 def make_registry(recorder: list[dict[str, Any]]) -> ToolRegistry:

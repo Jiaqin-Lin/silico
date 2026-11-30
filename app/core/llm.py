@@ -1,7 +1,7 @@
 from __future__ import annotations
 
 from collections.abc import Awaitable, Callable
-from dataclasses import dataclass, field
+from dataclasses import dataclass
 from typing import Any, Literal, Protocol
 
 from .messages import AssistantMessage, Delta, Message
@@ -45,9 +45,9 @@ class ModelCatalog(Protocol):
 
 @dataclass(frozen=True, slots=True)
 class StreamOptions:
-    """Model settings for one request; the stream function may ignore any of them."""
+    """One request's model plus the settings the provider may ignore."""
 
-    model: str | None = None
+    model: str
     temperature: float | None = None
     max_tokens: int | None = None
     thinking_level: ThinkingLevel | None = None
@@ -57,9 +57,9 @@ class StreamOptions:
 class StreamRequest:
     """Everything one provider call needs, already converted for the provider."""
 
-    messages: list[Message] = field(default_factory=list)
+    messages: list[Message]
+    options: StreamOptions
     tools: list[dict[str, Any]] | None = None
-    options: StreamOptions = field(default_factory=StreamOptions)
 
 
 class StreamFn(Protocol):
@@ -71,7 +71,9 @@ class StreamFn(Protocol):
     """
 
     @property
-    def model(self) -> str: ...
+    def model(self) -> str:
+        """The model this function uses when a request does not name one."""
+        ...
 
     async def __call__(
         self,

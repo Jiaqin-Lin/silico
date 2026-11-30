@@ -43,7 +43,7 @@ async def summarize(
     preparation: Preparation,
     *,
     tools: Sequence[Tool] = (),
-    model: str | None = None,
+    model: str,
     instructions: str | None = None,
 ) -> Summary:
     """One summary request; raises `CompactionError` when it does not produce text."""
@@ -78,9 +78,7 @@ async def summarize(
     )
 
 
-async def complete_summary(
-    llm: StreamFn, prompt: str, *, model: str | None, what: str
-) -> str:
+async def complete_summary(llm: StreamFn, prompt: str, *, model: str, what: str) -> str:
     """Send one summarization request and return its text, or raise."""
     reply = await llm(
         StreamRequest(

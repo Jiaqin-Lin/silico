@@ -28,7 +28,7 @@ def test_a_system_message_does_not_take_the_branch_token_budget() -> None:
         )
         llm = FakeLLM([assistant(TextContent(text=SUMMARY))])
 
-        await summarize_branch(llm, branch, token_budget=250)
+        await summarize_branch(llm, branch, model=llm.model, token_budget=250)
 
         prompt = content_text(llm.requests[0]["messages"][1].content)
         assert "old question" in prompt

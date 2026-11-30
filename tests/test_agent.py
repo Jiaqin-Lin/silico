@@ -13,7 +13,7 @@ import pytest
 
 from app.core.agent import Agent, AgentOptions
 from app.core.agent_loop import TurnDecision
-from app.core.events import AgentEvent, MessageEnd
+from app.core.events import AgentEvent, MessageEnd, MessageUpdate
 from app.core.messages import (
     Delta,
     Message,
@@ -26,8 +26,10 @@ from app.core.messages import (
 )
 from tests.fakes import (
     FakeLLM,
+    StreamingFakeLLM,
     assistant,
     make_tools,
+    request_options,
 )
 
 
@@ -37,7 +39,11 @@ def user_message(text: str) -> UserMessage:
 
 
 def build(llm, **options: object) -> tuple[Agent, list[AgentEvent]]:  # type: ignore[no-untyped-def]
-    agent = Agent(AgentOptions(stream_fn=llm, tools=make_tools([]), **options))  # type: ignore[arg-type]
+    defaults = {
+        "tools": make_tools([]),
+        "get_request_options": request_options(llm.model),
+    }
+    agent = Agent(AgentOptions(stream_fn=llm, **{**defaults, **options}))  # type: ignore[arg-type]
     events: list[AgentEvent] = []
     agent.subscribe(events.append)
     return agent, events
@@ -90,6 +96,25 @@ def test_the_prompt_message_reaches_the_run_unchanged() -> None:
     asyncio.run(scenario())
 
 
+def test_the_request_and_its_streamed_messages_share_the_named_model() -> None:
+    async def scenario() -> None:
+        llm = StreamingFakeLLM(
+            [assistant(TextContent(text="ok"))],
+            [Delta(kind="text", text="o")],
+        )
+        agent, events = build(llm, get_request_options=request_options("named-model"))
+
+        await agent.prompt(user_message("hi"))
+
+        assert llm.requests[0]["model"] == "named-model"
+        partials = [
+            event.message.model for event in events if isinstance(event, MessageUpdate)
+        ]
+        assert partials == ["named-model"]
+
+    asyncio.run(scenario())
+
+
 def test_tool_results_keep_the_order_of_the_calls() -> None:
     async def scenario() -> None:
         recorder: list[dict[str, object]] = []
@@ -103,7 +128,13 @@ def test_tool_results_keep_the_order_of_the_calls() -> None:
                 assistant(TextContent(text="done")),
             ]
         )
-        agent = Agent(AgentOptions(stream_fn=llm, tools=make_tools(recorder)))
+        agent = Agent(
+            AgentOptions(
+                stream_fn=llm,
+                get_request_options=request_options(llm.model),
+                tools=make_tools(recorder),
+            )
+        )
         events: list[AgentEvent] = []
         agent.subscribe(events.append)
 
@@ -223,6 +254,7 @@ def test_every_subscriber_sees_every_event() -> None:
         agent = Agent(
             AgentOptions(
                 stream_fn=FakeLLM([assistant(TextContent(text="ok"))]),
+                get_request_options=request_options("fake-model"),
                 tools=make_tools([]),
             )
         )

@@ -27,7 +27,7 @@ from app.core.messages import (
     content_text,
 )
 from app.core.tool_execution import complete_tool_rounds
-from tests.fakes import FakeLLM, assistant, make_tools
+from tests.fakes import FakeLLM, assistant, make_tools, request_options
 
 
 class Recorder:
@@ -52,10 +52,14 @@ async def drive(
     async def emit(event: AgentEvent) -> None:
         events.append(event)
 
+    options = {
+        "get_request_options": request_options(llm.model),
+        **(config or {}),
+    }
     produced = await run_agent_loop(
         list(prompts or [UserMessage(content=[TextContent(text="go")])]),
         list(tools or []),
-        AgentLoopConfig(stream_fn=llm, **(config or {})),
+        AgentLoopConfig(stream_fn=llm, **options),
         emit,
     )
     return produced, events
@@ -157,6 +161,7 @@ def test_prepare_request_runs_after_the_prompt_is_appended() -> None:
             [],
             AgentLoopConfig(
                 stream_fn=FakeLLM([assistant(TextContent(text="ok"))]),
+                get_request_options=request_options("fake-model"),
                 prepare_request=prepare_request,
             ),
             emit,

@@ -80,7 +80,7 @@ async def summarize_branch(
     preparation: BranchPreparation,
     *,
     tools: Sequence[Tool] = (),
-    model: str | None = None,
+    model: str,
     instructions: str | None = None,
     token_budget: int = 0,
 ) -> Summary:

@@ -230,6 +230,9 @@ class AgentOptions(AgentLoopConfig):  # app/core/agent.py
 循环的起点只有本次的 `prompts`：历史不通过 `run_agent_loop` 的参数传，而由
 `prepare_request` 在第一次请求前给回来。
 
+`get_request_options` 没有默认实现，`StreamOptions.model` 是必填字段：每次请求都必须点名
+模型，内核不替调用方猜。裸跑 `Agent` 也要接这个钩子；默认模型在组合层（`LLMConfig.model`）。
+
 调用点必须与 pi 一致：
 
 | 钩子 | 何时调用 |
