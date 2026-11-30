@@ -199,6 +199,37 @@ def test_streaming_answer_emits_deltas_between_start_and_end(tmp_path: Path) -> 
     asyncio.run(scenario())
 
 
+def test_close_stops_forwarding_to_windows_and_keeps_writing_the_file(
+    tmp_path: Path,
+) -> None:
+    async def scenario() -> None:
+        events: list[Any] = []
+        store = file_store(tmp_path / "sessions")
+        record = await store.create(agent="test", cwd=str(tmp_path))
+        session = session_for(
+            store,
+            record,
+            FakeLLM([assistant(TextContent(text="hello"))]),
+            tools=make_registry([]),
+            config=make_config(tools=()),
+        )
+        session.subscribe(events.append)
+
+        await session.close()
+        await session.say("hi")
+
+        assert events == []
+        stored = [
+            entry.message
+            for entry in await store.path(record.id)
+            if entry.type == "message"
+        ]
+        assert [message.role for message in stored] == ["user", "assistant"]
+        await store.close()
+
+    asyncio.run(scenario())
+
+
 def test_tool_call_runs_and_feeds_result_back(tmp_path: Path) -> None:
     async def scenario() -> None:
         recorder: list[dict[str, Any]] = []

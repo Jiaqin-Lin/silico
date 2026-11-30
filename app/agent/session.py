@@ -170,7 +170,10 @@ class AgentSession:
         self._transcript = Transcript(
             store=store, session_id=record.id, clock=clock, ids=ids
         )
-        self._listeners: list[AgentEventListener] = []
+        # Index 0 is always the transcript: every message reaches the file
+        # before any window hears about it. `close()` rebuilds this list to
+        # that single entry instead of emptying it.
+        self._listeners: list[AgentEventListener] = [self._transcript.handle]
         self._run_lock = asyncio.Lock()
         self._run_started_at: datetime | None = None
 
@@ -351,8 +354,8 @@ class AgentSession:
         )
 
     async def close(self) -> None:
-        """Stop forwarding events and give back anything this run never read."""
-        self._listeners.clear()
+        """Stop forwarding events to windows; the file keeps being written."""
+        self._listeners = [self._transcript.handle]
         self._queue.finish_run("aborted")
 
     async def _append(self, entry: Entry) -> None:
@@ -543,11 +546,9 @@ class AgentSession:
                 get_follow_up_messages=take_follow_up,
             )
         )
-        unsubscribers = [
-            agent.subscribe(self._transcript.handle),
-            agent.subscribe(record),
-        ]
-        unsubscribers.extend(agent.subscribe(listener) for listener in self._listeners)
+        agent.subscribe(record)
+        for listener in self._listeners:
+            agent.subscribe(listener)
 
         def elapsed_ms() -> float:
             return (self._clock.monotonic_s() - started) * 1000
@@ -560,9 +561,6 @@ class AgentSession:
         except Exception:
             self._queue.finish_run("error")
             raise
-        finally:
-            for unsubscribe in unsubscribers:
-                unsubscribe()
 
         error_message = state.final_error
         if (
