@@ -47,7 +47,7 @@
 | 12 | 模型和用量 | 存在每条 `AssistantMessage` 上 | 同 | 不用重复记 |
 | 13 | 模型切换 | `model_change` entry；下一次请求生效 | 同 | 可以在没有消息的情况下换模型 |
 | 14 | 思考强度 | `thinking_level_change` entry；下一次请求生效 | 同 | 级别取值和 pi 一致；`off` 表示不传推理参数 |
-| 15 | system prompt | 文本变化时追加一条 `message`（role 是 system） | 存 system message | 工具定义不在 system prompt 里，不存 |
+| 15 | system prompt | 不落盘；每次请求前按配置和技能清单算 | 存 system message | 请求里的 prompt 永远是最新配置；旧文件里的 system entry 当历史忽略 |
 | 16 | entry 类型 | `message`、`compaction`、`branch_summary`、`model_change`、`thinking_level_change`、`session_info`、`context_edit` | 还多 `usage`、`label`、`custom`、`custom_message` | 界面没用到；加类型之前先有消费者 |
 | 17 | 当前模型和强度 | 模型：最后一条 `model_change`，否则最后一条 assistant 的 `model`，否则 `stream_fn.model`；强度：最后一条 `thinking_level_change`，否则不传 | 同 | 不重复存；智能体 YAML 不能固定它们 |
 | 18 | run 记录 | 不落盘；`run_id` 只在内存，进日志和界面 | 没有 run 概念 | 保留是为了把一次运行串起来 |
@@ -269,8 +269,7 @@ entry 的 `type` 和消息的 `role` 是两套词：`compaction` / `branch_summa
     `thinking_level_change` 是当前强度，没有就不传；`None` 表示不覆盖
     `LLMConfig.extra` 里的全局设置。模型和强度只由 `set_model` / `set_thinking_level`
     写 entry 选择，智能体 YAML 不能固定它们；选择记在会话里，之后不传也仍然生效。
-17. 定 system prompt：算一遍，和路径上最近一条 `message`（role 是 system）比较，不同就
-    追加。工具定义不参与比较。
+17. system prompt 不写文件：每次请求前由 `transform_context` 现算，放在消息最前面。
 18. 然后进循环。user 消息由它自己的 `message_end` 写入，不在循环前单独写。
 
 ### 并发
@@ -406,8 +405,8 @@ close() -> None
 没有 `EventBus`：`subscribe` 把每个 run 的 `AgentEvent` 直接转给调用方；`RunResult.run_id`
 只用来关联日志。
 
-`say()` 不是只发一句话：它先按 §6 修补文件尾部的半轮工具调用，再定模型和 system prompt，
-然后才进模型循环。修复是会话层的职责，调用方不用调额外方法。
+`say()` 不是只发一句话：它先按 §6 修补文件尾部的半轮工具调用，再定模型，然后才进模型
+循环。修复是会话层的职责，调用方不用调额外方法。
 
 ## 8. 三个阶段
 
@@ -457,9 +456,8 @@ close() -> None
       提供 `hide(entry_id)` 写 `context_edit`，以及 `last_assistant_entry_id`。
 - [x] `agent/session.py`：去掉 `_leased` / `_keep` / `epoch` / auditor / `InputStore`；
       一个对象绑定一个会话，方法不再带 `session_id`；接入 registry、transcript、内存队列。
-- [x] `agent/session.py`：每次 `say()` 开始时按 §6 的顺序补工具结果、定模型和思考强度、追
-      system prompt；`ToolContext.cwd` 用 header 的 `cwd`；`prepare_request` 从路径重算
-      模型和强度。
+- [x] `agent/session.py`：每次 `say()` 开始时按 §6 的顺序补工具结果、定模型和思考强度；
+      `ToolContext.cwd` 用 header 的 `cwd`；`prepare_request` 从路径重算模型和强度。
 - [x] `agent/session.py`：`fork` 改名 `tree`，`ForkResult` 改名 `TreeResult`，
       `CannotFork` 改名 `NotABranchPoint`，测试文件改名 `tests/test_tree.py`。
 - [x] `agent/session.py`：`set_model`、`set_thinking_level`、`rename`、`subscribe`；

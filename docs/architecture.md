@@ -91,8 +91,8 @@ app/agent/transcript.py    内存事件怎么变成文件里的 entry
    - 当前模型：路径上最后一条 `model_change`，否则最后一条 assistant 的 `model`，
      最后 `stream_fn.model`。智能体 YAML 不能固定模型。
    - 当前强度：路径上最后一条 `thinking_level_change`，没有就不传。
-   - system prompt 由 `_sync_system_prompt` 处理：和路径上最近一条 system 消息不同时，
-     追加一条 `message` entry。工具定义不参与比较。
+   - system prompt 不在这里定，也不写进文件：每次请求前由 `transform_context` 从配置和
+     技能清单算，见 §7.11。
 
 5. **读出当前对话**（`prepare_request`，每次请求前）
    - `store.path(session.id)`：从叶子沿 `parent_id` 往上走，拿到这条分支的全部条目。
@@ -562,8 +562,9 @@ user: 问题 A
 3. 每次请求前，`convert_to_llm`：把 `BranchSummaryMessage` 渲染成用户消息，
    其他消息原样通过。
 
-为什么 system prompt 不从一开始就存在文件里：它每次都从配置重建，改了配置立刻生效。
-但配置变化时会追加一条 system `message` entry，让文件里也能看到当时用的提示词。
+system prompt 不落盘：它每次都从配置和技能清单重建，所以改了配置或换了发布版本，
+下一次请求就生效。旧文件里可能还留着早期版本写下的 system `message` entry，它们只会被
+`context_messages` 过滤掉，不参与请求，也不会被改写。
 
 ### 7.12 错误分三层
 

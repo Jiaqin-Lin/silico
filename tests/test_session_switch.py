@@ -37,13 +37,12 @@ def test_say_extends_the_path_it_is_on(tmp_path: Path) -> None:
 
         path = await store.path(session.id)
         assert [entry.message.role for entry in path] == [
-            "system",
             "user",
             "assistant",
             "user",
             "assistant",
         ]
-        assert [path[-2].parent_id, path[-1].parent_id] == [path[2].id, path[3].id]
+        assert [path[-2].parent_id, path[-1].parent_id] == [path[1].id, path[2].id]
 
     asyncio.run(scenario())
 
@@ -77,7 +76,6 @@ def test_tree_puts_the_new_question_beside_the_path_it_leaves(tmp_path: Path) ->
         both = {entry.id: entry for entry in [*abandoned, *path]}
         assert len([entry for entry in both.values() if entry.parent_id == answer]) == 2
         assert [entry.message.role for entry in path] == [
-            "system",
             "user",
             "assistant",
             "user",
@@ -103,7 +101,7 @@ def test_tree_refuses_to_start_below_a_question(tmp_path: Path) -> None:
         )
 
         await session.say("the question")
-        question = (await store.path(session.id))[1].id
+        question = (await store.path(session.id))[0].id
         leaf = await store.leaf(session.id)
 
         with pytest.raises(NotABranchPoint, match="user message"):
@@ -114,7 +112,7 @@ def test_tree_refuses_to_start_below_a_question(tmp_path: Path) -> None:
 
         # Refusing changed nothing: the leaf is where it was.
         assert await store.leaf(session.id) == leaf
-        assert len(await store.path(session.id)) == 3
+        assert len(await store.path(session.id)) == 2
 
     asyncio.run(scenario())
 

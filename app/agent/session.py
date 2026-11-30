@@ -39,7 +39,6 @@ from app.core.messages import (
     AssistantMessage,
     ImageContent,
     Message,
-    SystemMessage,
     TextContent,
     ToolResultMessage,
     Usage,
@@ -415,7 +414,6 @@ class AgentSession:
         )
 
         await self._repair_trailing_tool_round()
-        await self._sync_system_prompt(system_prompt)
 
         state = _RunState(run_id=self._ids.new_id())
         self._queue.start_run()
@@ -652,17 +650,6 @@ class AgentSession:
         if entry_id is not None:
             await self._transcript.hide(entry_id)
 
-    async def _sync_system_prompt(self, system_prompt: str) -> None:
-        path = await self._store.path(self.id)
-        if _latest_system_prompt(path) != system_prompt:
-            await self._append(
-                MessageEntry.of(
-                    SystemMessage(content=system_prompt),
-                    entry_id=self._ids.new_id(),
-                    timestamp=self._clock.now(),
-                )
-            )
-
     async def _compact(
         self,
         *,
@@ -744,14 +731,6 @@ def _level_on_path(path: Sequence[Entry]) -> ThinkingLevel | None:
     for entry in reversed(path):
         if isinstance(entry, ThinkingLevelChangeEntry):
             return entry.level  # type: ignore[return-value]
-    return None
-
-
-def _latest_system_prompt(path: Sequence[Entry]) -> str | None:
-    """The newest stored system prompt, which the current one is compared to."""
-    for entry in reversed(path):
-        if isinstance(entry, MessageEntry) and isinstance(entry.message, SystemMessage):
-            return entry.message.content
     return None
 
 

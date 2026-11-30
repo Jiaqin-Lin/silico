@@ -174,7 +174,7 @@ def test_treeing_at_the_leaf_with_summarize_is_a_caller_mistake(
                     if entry.type == "message"
                 ]
             )
-            == 3
+            == 2
         )
 
     asyncio.run(scenario())
@@ -208,7 +208,7 @@ def test_treeing_at_the_leaf_without_summarize_just_continues(
             entry.message.role
             for entry in await store.path(record.id)
             if entry.type == "message"
-        ] == ["system", "user", "assistant", "user", "assistant"]
+        ] == ["user", "assistant", "user", "assistant"]
 
     asyncio.run(scenario())
 
@@ -243,7 +243,6 @@ def test_the_summary_lands_under_the_target_and_before_the_new_question(
             "message",
             "message",
             "branch_summary",
-            "message",
             "message",
             "message",
         ]
@@ -301,7 +300,7 @@ def test_a_failed_summary_does_not_block_the_tree(tmp_path: Path) -> None:
             entry.message.role
             for entry in await store.path(record.id)
             if entry.type == "message"
-        ] == ["user", "assistant", "system", "user", "assistant"]
+        ] == ["user", "assistant", "user", "assistant"]
 
     asyncio.run(scenario())
 

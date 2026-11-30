@@ -168,8 +168,8 @@ def test_a_disabled_skill_is_hidden_but_can_be_invoked(tmp_path: Path) -> None:
         assert content_text(user.content).endswith("do the thing")
 
         path = await store.path(record.id)
-        assert isinstance(path[1].message, UserMessage)
-        assert path[1].message.content == user.content
+        assert isinstance(path[0].message, UserMessage)
+        assert path[0].message.content == user.content
 
     asyncio.run(scenario())
 

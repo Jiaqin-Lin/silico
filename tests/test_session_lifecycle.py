@@ -101,7 +101,6 @@ def test_a_restart_reopens_the_session_and_continues_it(tmp_path: Path) -> None:
         assert [
             entry.message.role for entry in await reopened_store.path(session_id)
         ] == [
-            "system",
             "user",
             "assistant",
             "user",

@@ -18,6 +18,7 @@ from app.core.messages import (
     Delta,
     ImageContent,
     ModelError,
+    SystemMessage,
     TextContent,
     ThinkingContent,
     ToolCallContent,
@@ -78,14 +79,10 @@ def test_plain_answer_completes_and_writes_the_transcript(tmp_path: Path) -> Non
         assert llm.requests[0]["tools"] == []
 
         path = await store.path(session.id)
-        assert [entry.message.role for entry in path] == [
-            "system",
-            "user",
-            "assistant",
-        ]
+        assert [entry.message.role for entry in path] == ["user", "assistant"]
         assert result.messages == [
+            path[0].message,
             path[1].message,
-            path[2].message,
         ]
 
         assert [type(event).__name__ for event in events] == [
@@ -99,7 +96,55 @@ def test_plain_answer_completes_and_writes_the_transcript(tmp_path: Path) -> Non
             "AgentEnd",
         ]
         # The transcript is written before the window hears about the message.
-        assert path[2].message is not None
+        assert path[1].message is not None
+
+    asyncio.run(scenario())
+
+
+def test_a_prompt_stored_by_an_old_session_never_reaches_the_model(
+    tmp_path: Path,
+) -> None:
+    """The request is built from the config; a stored prompt is only history."""
+
+    async def scenario() -> None:
+        store = file_store(tmp_path / "sessions")
+        record = await store.create(agent="test", cwd=str(tmp_path))
+        # Files written before the prompt stopped being stored still hold one.
+        # It stays on disk, because existing lines are never rewritten.
+        await store.append(record.id, entries(SystemMessage(content="an older prompt")))
+        await store.append(
+            record.id,
+            entries(
+                UserMessage(content=[TextContent(text="old question")]),
+                assistant(TextContent(text="old answer")),
+            ),
+        )
+
+        llm = FakeLLM([assistant(TextContent(text="new answer"))])
+        await session_for(
+            store,
+            record,
+            llm,
+            tools=make_registry([]),
+            config=make_config(tools=()),
+        ).say("new question")
+
+        sent = llm.requests[0]["messages"]
+        assert [message.role for message in sent] == [
+            "system",
+            "user",
+            "assistant",
+            "user",
+        ]
+        assert sent[0].content == "You are a test agent."
+        # No second prompt was added, and the old one is not in the request.
+        assert [entry.message.role for entry in await store.path(record.id)] == [
+            "system",
+            "user",
+            "assistant",
+            "user",
+            "assistant",
+        ]
 
     asyncio.run(scenario())
 
@@ -191,20 +236,19 @@ def test_tool_call_runs_and_feeds_result_back(tmp_path: Path) -> None:
 
         path = await store.path(record.id)
         assert [entry.message.role for entry in path] == [
-            "system",
             "user",
             "assistant",
             "toolResult",
             "assistant",
         ]
-        tool_message = path[3].message
+        tool_message = path[2].message
         assert isinstance(tool_message, ToolResultMessage)
         assert content_text(tool_message.content) == "echo: hi"
         assert tool_message.details == "echo: hi"
         assert tool_message.is_error is False
 
-        # What the run reports is exactly what this run wrote after the prompt.
-        assert [entry.message for entry in path[1:]] == result.messages
+        # What the run reports is exactly what it wrote.
+        assert [entry.message for entry in path] == result.messages
 
         types = [type(event).__name__ for event in events]
         assert types.count("ToolExecutionStart") == 1
@@ -239,7 +283,7 @@ def test_registered_but_unselected_tool_is_rejected(tmp_path: Path) -> None:
 
         assert result.stop_reason == "completed"
         assert recorder == []
-        tool_message = (await store.path(session.id))[3].message
+        tool_message = (await store.path(session.id))[2].message
         assert isinstance(tool_message, ToolResultMessage)
         assert tool_message.is_error is True
         assert "unknown tool 'other'" in content_text(tool_message.content)
@@ -317,11 +361,7 @@ def test_model_error_fails_the_run(tmp_path: Path) -> None:
 
         # The failed assistant message is still stored for inspection.
         path = await store.path(session.id)
-        assert [entry.message.role for entry in path] == [
-            "system",
-            "user",
-            "assistant",
-        ]
+        assert [entry.message.role for entry in path] == ["user", "assistant"]
 
     asyncio.run(scenario())
 
@@ -346,7 +386,7 @@ def test_truncated_reply_does_not_execute_tool_calls(tmp_path: Path) -> None:
 
         assert result.stop_reason == "completed"
         assert recorder == []
-        tool_message = (await store.path(session.id))[3].message
+        tool_message = (await store.path(session.id))[2].message
         assert isinstance(tool_message, ToolResultMessage)
         assert tool_message.is_error is True
         assert "output token limit" in content_text(tool_message.content)
@@ -379,7 +419,7 @@ def test_bad_tool_arguments_are_reported_without_running(tmp_path: Path) -> None
 
         assert result.stop_reason == "completed"
         assert recorder == []
-        tool_message = (await store.path(session.id))[3].message
+        tool_message = (await store.path(session.id))[2].message
         assert isinstance(tool_message, ToolResultMessage)
         assert tool_message.is_error is True
         assert "bad json" in content_text(tool_message.content)
@@ -421,7 +461,7 @@ def test_cancellation_stores_an_aborted_answer(tmp_path: Path) -> None:
             for entry in await store.path(record.id)
             if entry.type == "message"
         ]
-        assert [message.role for message in stored] == ["system", "user", "assistant"]
+        assert [message.role for message in stored] == ["user", "assistant"]
         assert is_aborted(stored[-1])
         assert stored[-1].content == []
 
@@ -511,14 +551,13 @@ def test_the_turn_after_a_cancellation_merges_the_questions(
         # question. The model reads the two questions as one message.
         path = await store.path(record.id)
         assert [entry.message.role for entry in path] == [
-            "system",
             "user",
             "assistant",
             "user",
             "assistant",
         ]
-        assert is_aborted(path[2].message)
-        assert path[4].message.text == "second answer"
+        assert is_aborted(path[1].message)
+        assert path[3].message.text == "second answer"
         sent = llm.requests[0]["messages"]
         assert [message.role for message in sent] == ["system", "user"]
         assert content_text(sent[1].content) == "first\n\nsecond"
@@ -675,7 +714,7 @@ def test_a_store_failure_ends_the_run_and_still_raises(tmp_path: Path) -> None:
 
         async def append(self, session_id, entries):
             self.appends += 1
-            if self.appends == 3:
+            if self.appends == 2:
                 raise RuntimeError("disk on fire")
             return await super().append(session_id, entries)
 
@@ -699,7 +738,7 @@ def test_a_store_failure_ends_the_run_and_still_raises(tmp_path: Path) -> None:
         reopened = await normal.find(cwd=str(tmp_path), session_id=record.id)
         assert reopened is not None
         path = await normal.path(record.id)
-        assert [entry.message.role for entry in path] == ["system", "user"]
+        assert [entry.message.role for entry in path] == ["user"]
         files = list((tmp_path / "sessions").rglob("*.jsonl"))
         assert files[0].read_bytes().endswith(b"\n")
 

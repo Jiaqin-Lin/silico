@@ -79,13 +79,12 @@ def test_a_steer_message_is_delivered_after_the_current_turn(
             "assistant",
         ]
         assert [entry.message.role for entry in await store.path(record.id)] == [
-            "system",
             "user",
             "assistant",
             "user",
             "assistant",
         ]
-        stored = (await store.path(record.id))[3]
+        stored = (await store.path(record.id))[2]
         assert isinstance(stored, MessageEntry)
         assert content_text(stored.message.content) == "change of plan"
 
@@ -167,7 +166,6 @@ def test_a_follow_up_waits_until_the_agent_would_stop(tmp_path: Path) -> None:
             if message.role == "user"
         ] == ["go", "and then say goodbye"]
         assert [entry.message.role for entry in await store.path(record.id)] == [
-            "system",
             "user",
             "assistant",
             "toolResult",

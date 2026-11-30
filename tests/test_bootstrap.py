@@ -41,7 +41,7 @@ def test_a_runtime_answers_and_writes_a_session_file(tmp_path: Path) -> None:
             assert result.output == "hello back"
             assert [
                 entry.message.role for entry in await runtime.store.path(session.id)
-            ] == ["system", "user", "assistant"]
+            ] == ["user", "assistant"]
             assert len(list((tmp_path / "sessions").rglob("*.jsonl"))) == 1
         finally:
             await runtime.close()
