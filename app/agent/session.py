@@ -472,6 +472,8 @@ class AgentSession:
                         or "the response was truncated before its output limit"
                     )
                     return TurnDecision("end")
+                # `continue` is the kernel's only way to re-send a turn: the
+                # compacted history replaces the one the failed request used.
                 return TurnDecision(
                     "continue",
                     context=AgentContext(

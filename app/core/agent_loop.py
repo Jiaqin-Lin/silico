@@ -120,6 +120,13 @@ async def _run_loop(
     initial_config: AgentLoopConfig,
     emit: AgentEventSink,
 ) -> None:
+    """Drive turns until nothing asks for another one.
+
+    A turn ends one of two ways: the request failed (`error` / `aborted`), which
+    only the hook can turn into a retry, or the model produced a message, after
+    which tool results, steering messages, follow-ups, or the hook's `continue`
+    keep the loop going.
+    """
     current = initial
     config = initial_config
     last_turn: TurnContext | None = None
@@ -127,9 +134,9 @@ async def _run_loop(
     pending = await _take(config.get_steering_messages)
 
     while True:
-        has_more_tool_calls = True
+        needs_another_request = True
 
-        while has_more_tool_calls or pending:
+        while needs_another_request or pending:
             prepared: list[Message] = []
             if last_turn is not None:
                 if config.prepare_next_turn is not None:
@@ -159,6 +166,9 @@ async def _run_loop(
             new_messages.append(message)
 
             if message.stop_reason in ("error", "aborted"):
+                # The hook sees this turn once, here. A failed request is only
+                # re-sent when the hook hands back the context to re-send it
+                # with; a cancellation is never re-sent.
                 turn = TurnContext(message=message, tool_results=[], context=current)
                 decision = (
                     await config.finish_turn(turn)
@@ -174,7 +184,7 @@ async def _run_loop(
                     if decision.context is not None:
                         current = decision.context
                     last_turn = None
-                    has_more_tool_calls = True
+                    needs_another_request = True
                     pending = await _take(config.get_steering_messages)
                     continue
                 await emit(AgentEnd(messages=new_messages))
@@ -182,7 +192,7 @@ async def _run_loop(
 
             tool_calls = message.tool_calls
             tool_results: list[ToolResultMessage] = []
-            has_more_tool_calls = False
+            needs_another_request = False
 
             if tool_calls:
                 if message.stop_reason == "length":
@@ -198,7 +208,7 @@ async def _run_loop(
                         tool_context=config.tool_context,
                         emit=emit,
                     )
-                has_more_tool_calls = True
+                needs_another_request = True
                 for result in tool_results:
                     current.messages.append(result)
                     new_messages.append(result)
@@ -218,13 +228,11 @@ async def _run_loop(
             if decision is not None and decision.action == "end":
                 await emit(AgentEnd(messages=new_messages))
                 return
-            if decision is not None and decision.context is not None:
-                current = decision.context
-
-            explicit_continue = decision is not None and decision.action == "continue"
+            # Read only after the inner loop drains, when tool results and
+            # steering are already empty: a hook asking for one more turn is the
+            # weakest reason, so it cannot be what keeps the loop alive.
             pending = await _take(config.get_steering_messages)
-            if has_more_tool_calls or pending:
-                explicit_continue = False
+            explicit_continue = decision is not None and decision.action == "continue"
             last_turn = turn
 
         follow_ups = await _take(config.get_follow_up_messages)
