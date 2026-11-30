@@ -285,8 +285,7 @@ entry 的 `type` 和消息的 `role` 是两套词：`compaction` / `branch_summa
     `finally` 里释放。
 22. `set_model` / `set_thinking_level` / `rename` 不拿 run 锁，只拿文件锁。另一次
     `say` 正在跑时追加的 `model_change` / `thinking_level_change` 会在这条 run 的下一次
-    请求生效：`prepare_request` 每次都从路径重算两者，通过 `RequestOverrides.options`
-    覆盖 `StreamOptions`。
+    请求生效：`get_request_options` 每次都从路径重算两者，没有“run 开始的快照”。
 23. `steer` / `follow_up` 不拿 run 锁。队列是会话对象上的内存 `deque`，每条消息带当前 run
     的 token；`take_*` 只取当前 token 的消息。run 结束时把没取走的标成
     `unanswered / run_ended` 并清空；没有 run 时调用 `steer` 抛 `NotRunning`。

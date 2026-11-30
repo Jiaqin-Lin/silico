@@ -128,9 +128,10 @@ def word_count(args: WordCountArgs, ctx: ToolContext) -> str:
 4. 在 `tests/test_agent_loop.py` 锁住调用时机：用会记录顺序的假钩子，断言它和
    `tool_execution_start`、`turn_end` 等事件的相对位置。
 
-已有的钩子：`convert_to_llm`、`transform_context`、`prepare_request`、
-`prepare_next_turn`、`finish_turn`、`get_steering_messages`、`get_follow_up_messages`、
-`before_tool_call`、`after_tool_call`。它们的调用时机见 `docs/plan.md` §6.1。
+已有的钩子：`get_request_options`、`convert_to_llm`、`transform_context`、
+`prepare_request`、`prepare_next_turn`、`finish_turn`、`get_steering_messages`、
+`get_follow_up_messages`、`before_tool_call`、`after_tool_call`。它们的调用时机见
+`docs/plan.md` §6.1。
 `prepare_next_turn` 目前没有被 `AgentSession` 接上：压缩归 `prepare_request`，
 它等一件 `prepare_request` 做不到的事再接线（原因见 §6.1 末尾）。
 

@@ -8,7 +8,6 @@ preparation, turn completion, and the two message queues.
 from __future__ import annotations
 
 import asyncio
-import dataclasses
 from collections.abc import Awaitable, Callable
 from dataclasses import dataclass, field
 from typing import Literal
@@ -50,12 +49,6 @@ class AgentContext:
 
 
 @dataclass(frozen=True, slots=True)
-class RequestOverrides:
-    context: AgentContext | None = None
-    options: StreamOptions | None = None
-
-
-@dataclass(frozen=True, slots=True)
 class TurnContext:
     message: AssistantMessage
     tool_results: list[ToolResultMessage]
@@ -66,7 +59,6 @@ class TurnContext:
 class TurnUpdate:
     context: AgentContext | None = None
     messages: list[Message] | None = None
-    options: StreamOptions | None = None
 
 
 @dataclass(frozen=True, slots=True)
@@ -77,7 +69,8 @@ class TurnDecision:
 
 TransformContext = Callable[[list[Message]], Awaitable[list[Message]]]
 ConvertToLlm = Callable[[list[Message]], Awaitable[list[Message]]]
-PrepareRequest = Callable[[], Awaitable[RequestOverrides | None]]
+GetRequestOptions = Callable[[], Awaitable[StreamOptions]]
+PrepareRequest = Callable[[], Awaitable[AgentContext | None]]
 PrepareNextTurn = Callable[[TurnContext], Awaitable[TurnUpdate | None]]
 FinishTurn = Callable[[TurnContext], Awaitable[TurnDecision | None]]
 GetMessages = Callable[[], Awaitable[list[Message]]]
@@ -87,10 +80,15 @@ async def default_convert_to_llm(messages: list[Message]) -> list[Message]:
     return messages
 
 
+async def default_request_options() -> StreamOptions:
+    """Ask for nothing, leaving every setting to the stream function."""
+    return StreamOptions()
+
+
 @dataclass(frozen=True, slots=True)
 class AgentLoopConfig:
     stream_fn: StreamFn
-    stream_options: StreamOptions = field(default_factory=StreamOptions)
+    get_request_options: GetRequestOptions = default_request_options
     tools: list[Tool] = field(default_factory=list)
     tool_context: ToolContext = field(default_factory=ToolContext)
     convert_to_llm: ConvertToLlm = default_convert_to_llm
@@ -149,10 +147,6 @@ async def _run_loop(
                     if update is not None:
                         if update.context is not None:
                             current = update.context
-                        if update.options is not None:
-                            config = dataclasses.replace(
-                                config, stream_options=update.options
-                            )
                         prepared = update.messages or []
                 if not pending:
                     pending = await _take(config.get_steering_messages)
@@ -166,16 +160,12 @@ async def _run_loop(
             pending = []
 
             if config.prepare_request is not None:
-                overrides = await config.prepare_request()
-                if overrides is not None:
-                    if overrides.context is not None:
-                        current = overrides.context
-                    if overrides.options is not None:
-                        config = dataclasses.replace(
-                            config, stream_options=overrides.options
-                        )
+                replaced = await config.prepare_request()
+                if replaced is not None:
+                    current = replaced
 
-            message = await _stream_assistant(current, config, emit)
+            options = await config.get_request_options()
+            message = await _stream_assistant(current, options, config, emit)
             new_messages.append(message)
 
             if message.stop_reason in ("error", "aborted"):
@@ -266,6 +256,7 @@ async def _run_loop(
 
 async def _stream_assistant(
     context: AgentContext,
+    options: StreamOptions,
     config: AgentLoopConfig,
     emit: AgentEventSink,
 ) -> AssistantMessage:
@@ -277,9 +268,9 @@ async def _stream_assistant(
     request = StreamRequest(
         messages=llm_messages,
         tools=[tool.spec() for tool in context.tools],
-        options=config.stream_options,
+        options=options,
     )
-    model = config.stream_options.model or config.stream_fn.model
+    model = options.model or config.stream_fn.model
 
     text: list[str] = []
     thinking: list[str] = []
@@ -332,9 +323,9 @@ __all__ = [
     "AgentLoopConfig",
     "FinishTurn",
     "GetMessages",
+    "GetRequestOptions",
     "PrepareNextTurn",
     "PrepareRequest",
-    "RequestOverrides",
     "TransformContext",
     "TurnContext",
     "TurnDecision",

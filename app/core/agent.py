@@ -17,10 +17,12 @@ from .agent_loop import (
     ConvertToLlm,
     FinishTurn,
     GetMessages,
+    GetRequestOptions,
     PrepareNextTurn,
     PrepareRequest,
     TransformContext,
     default_convert_to_llm,
+    default_request_options,
     run_agent_loop,
 )
 from .clock import SYSTEM_CLOCK, Clock
@@ -34,7 +36,7 @@ from .events import (
     ToolExecutionStart,
     TurnEnd,
 )
-from .llm import StreamFn, StreamOptions
+from .llm import StreamFn
 from .messages import AssistantMessage, Message, UserMessage
 from .tool_execution import AfterToolCall, BeforeToolCall
 from .tools.registry import Tool, ToolContext
@@ -55,9 +57,9 @@ class AgentState:
 @dataclass(frozen=True, slots=True)
 class AgentOptions:
     stream_fn: StreamFn
+    get_request_options: GetRequestOptions = default_request_options
     clock: Clock = SYSTEM_CLOCK
     tools: list[Tool] = field(default_factory=list)
-    stream_options: StreamOptions = field(default_factory=StreamOptions)
     tool_context: ToolContext = field(default_factory=ToolContext)
     convert_to_llm: ConvertToLlm = default_convert_to_llm
     transform_context: TransformContext | None = None
@@ -132,7 +134,7 @@ class Agent:
         options = self._options
         return AgentLoopConfig(
             stream_fn=options.stream_fn,
-            stream_options=options.stream_options,
+            get_request_options=options.get_request_options,
             tools=self._state.tools,
             tool_context=options.tool_context,
             convert_to_llm=options.convert_to_llm,

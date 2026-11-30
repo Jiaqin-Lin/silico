@@ -12,7 +12,6 @@ from typing import Any
 from app.core.agent_loop import (
     AgentContext,
     AgentLoopConfig,
-    RequestOverrides,
     TurnContext,
     TurnDecision,
     TurnUpdate,
@@ -84,7 +83,7 @@ def test_the_hooks_run_in_the_documented_order() -> None:
             log.note("convert_to_llm")
             return messages
 
-        async def prepare_request() -> RequestOverrides | None:
+        async def prepare_request() -> AgentContext | None:
             log.note("prepare_request")
             return None
 
@@ -146,7 +145,7 @@ def test_prepare_request_runs_after_the_prompt_is_appended() -> None:
     async def scenario() -> None:
         order: list[str] = []
 
-        async def prepare_request() -> RequestOverrides | None:
+        async def prepare_request() -> AgentContext | None:
             order.append("prepare_request")
             return None
 

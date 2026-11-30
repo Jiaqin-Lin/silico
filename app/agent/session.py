@@ -18,12 +18,7 @@ from pathlib import Path
 from typing import Literal
 
 from app.core.agent import Agent, AgentEventListener, AgentOptions
-from app.core.agent_loop import (
-    AgentContext,
-    RequestOverrides,
-    TurnContext,
-    TurnDecision,
-)
+from app.core.agent_loop import AgentContext, TurnContext, TurnDecision
 from app.core.clock import SYSTEM_CLOCK, Clock
 from app.core.events import (
     AgentEnd,
@@ -252,7 +247,7 @@ class AgentSession:
                         self._stream_fn,
                         branch,
                         tools=self._tools.select(self._tools.names()),
-                        model=await self._current_model(),
+                        model=_model_on_path(current_path) or self._stream_fn.model,
                         instructions=summary_instructions,
                         token_budget=_branch_token_budget(config),
                     )
@@ -420,7 +415,6 @@ class AgentSession:
 
         await self._repair_trailing_tool_round()
         await self._sync_system_prompt(system_prompt)
-        options = await self._request_options(config)
 
         state = _RunState(run_id=self._ids.new_id())
         self._queue.start_run()
@@ -487,21 +481,26 @@ class AgentSession:
                 state.final_error = turn.message.error_message or "model request failed"
             return None
 
-        async def prepare_request() -> RequestOverrides | None:
+        async def get_request_options() -> StreamOptions:
+            """This request's model settings, read from the file every time."""
+            path = await self._store.path(self.id)
+            return StreamOptions(
+                model=_model_on_path(path) or self._stream_fn.model,
+                temperature=config.temperature,
+                max_tokens=config.max_tokens,
+                thinking_level=_level_on_path(path),
+            )
+
+        async def prepare_request() -> AgentContext | None:
             # Threshold compaction runs before the request, because that is when
             # the prompt being asked about is already in the context. The check
             # measures the same projection the request will send, system prompt
             # included by `over_threshold`; compaction rewrites the file, so the
             # history is read again for the request itself.
             messages = await history()
-            compacted = await compact_threshold(messages)
-            return RequestOverrides(
-                context=AgentContext(
-                    messages=await history() if compacted else messages,
-                    tools=selected_tools,
-                ),
-                options=await self._request_options(config),
-            )
+            if await compact_threshold(messages):
+                messages = await history()
+            return AgentContext(messages=messages, tools=selected_tools)
 
         async def record(event: AgentEvent) -> None:
             if isinstance(event, TurnStart):
@@ -527,7 +526,7 @@ class AgentSession:
                 stream_fn=self._stream_fn,
                 clock=self._clock,
                 tools=selected_tools,
-                stream_options=options,
+                get_request_options=get_request_options,
                 tool_context=ToolContext(
                     session_id=self.id,
                     cwd=Path(self.cwd),
@@ -663,19 +662,6 @@ class AgentSession:
                 )
             )
 
-    async def _request_options(self, config: AgentConfig) -> StreamOptions:
-        path = await self._store.path(self.id)
-        return StreamOptions(
-            model=_model_on_path(path) or self._stream_fn.model,
-            temperature=config.temperature,
-            max_tokens=config.max_tokens,
-            thinking_level=_level_on_path(path),
-        )
-
-    async def _current_model(self) -> str:
-        path = await self._store.path(self.id)
-        return _model_on_path(path) or self._stream_fn.model
-
     async def _compact(
         self,
         *,
@@ -694,7 +680,7 @@ class AgentSession:
                 self._stream_fn,
                 preparation,
                 tools=tools,
-                model=await self._current_model(),
+                model=_model_on_path(entries) or self._stream_fn.model,
                 instructions=instructions,
             )
         except CompactionError:

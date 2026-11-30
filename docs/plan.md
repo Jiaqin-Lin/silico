@@ -197,14 +197,15 @@ ForkResult(run: RunResult, summary_entry_id: str | None, summary_error: str | No
 
 ## 6. 行为契约
 
-### 6.1 `Agent` 的七个钩子（与 `AgentOptions` 一一对应）
+### 6.1 `Agent` 的钩子（与 `AgentOptions` 一一对应）
 
 ```python
 class AgentOptions:
     stream_fn: StreamFn
+    get_request_options: Callable[[], Awaitable[StreamOptions]]
     convert_to_llm: Callable[[list[Message]], Awaitable[list[Message]]]
     transform_context: Callable[[list[Message]], Awaitable[list[Message]]] | None
-    prepare_request: Callable[[], Awaitable[RequestOverrides | None]] | None
+    prepare_request: Callable[[], Awaitable[AgentContext | None]] | None
     prepare_next_turn: Callable[[TurnContext], Awaitable[TurnUpdate | None]] | None
     finish_turn: Callable[[TurnContext], Awaitable[TurnDecision | None]] | None
     get_steering_messages: Callable[[], Awaitable[list[Message]]] | None
@@ -224,6 +225,7 @@ class AgentOptions:
 |---|---|
 | `transform_context` | 每次请求前，`convert_to_llm` 之前 |
 | `convert_to_llm` | 每次请求前，最后一步 |
+| `get_request_options` | 每次 provider 请求前，`prepare_request` 之后 |
 | `prepare_request` | 每次 provider 请求前（含第一次），待发消息已经 append |
 | `prepare_next_turn` | `turn_end` 之后、循环要继续时 |
 | `finish_turn` | assistant 消息 + 全部工具结果发出后、`turn_end` 之前 |
@@ -236,7 +238,7 @@ class AgentOptions:
 `prepare_next_turn` 目前**没有被 `AgentSession` 接上**。它压缩的活由 `prepare_request` 承担：
 后者在每次请求前跑，看到的上下文是 `prepare_next_turn` 那份再加上之后 append 的消息（超集），
 两边都调 `compact_threshold` 只是重复。钩子留在内核里，等它有一件 `prepare_request` 做不到的
-事再接线——`TurnUpdate` 能往对话里**追加消息**（`prepare_request` 只能换上下文和参数），
+事再接线——`TurnUpdate` 能往对话里**追加消息**（`prepare_request` 只能换上下文），
 也能按这一轮的 `tool_results` 做剪辑（例如把过期的工具输出换成一句“需要重读”）。
 
 ### 6.2 事件分两层（已作废）

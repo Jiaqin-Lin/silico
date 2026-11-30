@@ -87,7 +87,7 @@ app/agent/transcript.py    内存事件怎么变成文件里的 entry
      补一条 `is_error=True` 的结果，文本说明工具可能已经执行过。
    - 打开会话、列会话都不做这件事；只有继续对话时才写。
 
-4. **定模型和思考强度**（`AgentSession._request_options`）
+4. **定模型和思考强度**（`get_request_options`，每次请求前）
    - 当前模型：路径上最后一条 `model_change`，否则最后一条 assistant 的 `model`，
      最后 `stream_fn.model`。智能体 YAML 不能固定模型。
    - 当前强度：路径上最后一条 `thinking_level_change`，没有就不传。
@@ -111,8 +111,9 @@ app/agent/transcript.py    内存事件怎么变成文件里的 entry
 7. **定义回调**（`AgentSession._run` 内部的几个函数）
    - `transform_context`：每次请求前重建 system prompt、修掉半轮。
    - `convert_to_llm`：把分支摘要这类自定义消息翻译成模型能读的用户消息。
-   - `prepare_request`：每次请求前检查阈值，超了就压缩再发；同时从路径重算模型
-     和思考强度，通过 `RequestOverrides.options` 覆盖 `StreamOptions`。
+   - `prepare_request`：每次请求前检查阈值，超了就压缩再发，返回这次要发的上下文。
+   - `get_request_options`：每次请求前从路径重算模型和思考强度；没有初始值，
+     也不经过上下文钩子，模型参数的唯一来源。
    - `prepare_next_turn`：内核支持，但会话层**故意不接**（原因见 `docs/plan.md`
      §6.1 末尾），留着等问题。
    - `finish_turn`：判断工具轮数是否用完、是否要压缩重试、是否记下错误。
@@ -267,7 +268,7 @@ bootstrap.py                    唯一组装点：把上面全部接起来
 | --- | --- | --- |
 | `messages.py` | `Message`、`UserMessage`、`AssistantMessage`、`ToolResultMessage`、`CompactionSummaryMessage`、`BranchSummaryMessage`、`Usage`、`TextContent`、`ImageContent` 等内容块 | 一条消息的完整形状。用户消息和工具结果可以有文字和图片两种块。全部不可变。 |
 | `events.py` | `AgentEvent` 的九种事件 | 运行中的流式事件：开始、结束、每轮、每条消息、每次工具执行。 |
-| `agent_loop.py` | `run_agent_loop`、`AgentLoopConfig`、`AgentContext`、`TurnContext`、`TurnDecision`、`TurnUpdate`、`RequestOverrides` | 真正的一轮一轮的循环。无状态，所有外部问题都通过回调问出去。 |
+| `agent_loop.py` | `run_agent_loop`、`AgentLoopConfig`、`AgentContext`、`TurnContext`、`TurnDecision`、`TurnUpdate` | 真正的一轮一轮的循环。无状态，所有外部问题都通过回调问出去。 |
 | `agent.py` | `Agent`、`AgentOptions`、`AgentState` | 给循环套一个外壳：保存消息和工具、分发事件、提供 `prompt` / `abort` / `wait_for_idle`。 |
 | `tool_execution.py` | `execute_tool_calls`、`execute_one`、`fail_tool_calls_from_truncated_message`、`complete_tool_rounds` | 调用工具：校验参数、执行钩子、处理超时和异常、保证“每个调用一条结果”。 |
 | `truncate.py` | `truncate_head`、`truncate_tail`、`Truncation` | 按行数和字节数截断长文本，不切半行。 |
