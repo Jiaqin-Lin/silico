@@ -277,7 +277,6 @@ app/
   bootstrap.py    唯一的组装点
 models.yaml       允许使用的模型和输入能力
 providers.yaml    每个模型前缀的密钥变量和地址
-docs/             会话文件格式的设计记录
 tests/            测试
 ```
 
@@ -311,6 +310,5 @@ docker run --rm -it \
 ## 其它
 
 - [`AGENTS.md`](AGENTS.md)：改这个仓库要遵守的规则。
-- [`docs/local-runtime.md`](docs/local-runtime.md)：会话文件格式的设计记录。
 
 仓库目前没有 `LICENSE` 文件。要对外使用，请先补一份。
