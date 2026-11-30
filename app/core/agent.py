@@ -56,7 +56,6 @@ class AgentState:
 class AgentOptions:
     stream_fn: StreamFn
     clock: Clock = SYSTEM_CLOCK
-    messages: list[Message] = field(default_factory=list)
     tools: list[Tool] = field(default_factory=list)
     stream_options: StreamOptions = field(default_factory=StreamOptions)
     tool_context: ToolContext = field(default_factory=ToolContext)
@@ -74,10 +73,7 @@ class AgentOptions:
 class Agent:
     def __init__(self, options: AgentOptions) -> None:
         self._options = options
-        self._state = AgentState(
-            messages=list(options.messages),
-            tools=list(options.tools),
-        )
+        self._state = AgentState(tools=list(options.tools))
         self._listeners: list[AgentEventListener] = []
         self._task: asyncio.Task[None] | None = None
 

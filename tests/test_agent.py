@@ -22,7 +22,6 @@ from app.core.messages import (
     UserMessage,
     is_aborted,
 )
-from app.core.tool_execution import complete_tool_rounds
 from tests.fakes import (
     FakeLLM,
     FixedClock,
@@ -110,31 +109,6 @@ def test_tool_results_keep_the_order_of_the_calls() -> None:
             {"tool": "echo", "text": "a"},
             {"tool": "echo", "text": "b"},
         ]
-
-    asyncio.run(scenario())
-
-
-def test_a_half_written_tool_round_is_dropped_before_the_request() -> None:
-    async def scenario() -> None:
-        llm = FakeLLM([assistant(TextContent(text="ok"))])
-        agent = Agent(
-            AgentOptions(
-                stream_fn=llm,
-                messages=[
-                    UserMessage(content="go"),
-                    assistant(
-                        ToolCallContent(id="c9", name="echo", arguments={"text": "x"}),
-                        stop_reason="tool_use",
-                    ),
-                ],
-                convert_to_llm=_whole_rounds,
-            )
-        )
-
-        await agent.prompt("again")
-
-        sent = llm.requests[0]["messages"]
-        assert [message.role for message in sent] == ["user", "user"]
 
     asyncio.run(scenario())
 
@@ -293,7 +267,3 @@ def test_every_subscriber_sees_every_event() -> None:
 
 async def _drain(queue: list[str]) -> list[UserMessage]:
     return [UserMessage(content=queue.pop(0))] if queue else []
-
-
-async def _whole_rounds(messages: list) -> list:  # type: ignore[type-arg]
-    return complete_tool_rounds(messages)

@@ -305,8 +305,8 @@ entry 的 `type` 和消息的 `role` 是两套词：`compaction` / `branch_summa
 28. `project`：entry 转成消息。`message` 原样；`compaction` / `branch_summary` 合成
     `CompactionSummaryMessage` / `BranchSummaryMessage`；`model_change`、
     `thinking_level_change`、`session_info`、`context_edit` 不产生消息。
-29. `context_messages`：在 `project` 之后去掉 system 消息、`aborted` 的回答、缺结果的
-    工具轮，再把相邻的 user 消息合并成一条。
+29. `context_messages`：每次请求前，`prepare_request` 在 `project` 之后去掉 system
+    消息、`aborted` 的回答、缺结果的工具轮，再把相邻的 user 消息合并成一条。
 30. `transform_context`：把当前 system prompt 放最前面，再跑一遍第 29 条的过滤。
 31. 工具轮配对不变量：每个调用恰好一条结果。加载和投影时丢掉没有对应调用的孤儿结果；
     重复的 `tool_call_id` 只保留第一条。

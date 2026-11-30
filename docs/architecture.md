@@ -94,7 +94,7 @@ app/agent/transcript.py    内存事件怎么变成文件里的 entry
    - system prompt 由 `_sync_system_prompt` 处理：和路径上最近一条 system 消息不同时，
      追加一条 `message` entry。工具定义不参与比较。
 
-5. **读出当前对话**（`AgentSession._run`）
+5. **读出当前对话**（`prepare_request`，每次请求前）
    - `store.path(session.id)`：从叶子沿 `parent_id` 往上走，拿到这条分支的全部条目。
    - `project()`（`app/store/projection.py`）：如果中间有压缩摘要，用摘要替换掉
      被它覆盖的旧条目；再应用 `context_edit`。
@@ -120,7 +120,7 @@ app/agent/transcript.py    内存事件怎么变成文件里的 entry
    - 这些回调就是“内核遇到不知道的事，回头问会话层”的接口。
 
 8. **组装 `Agent`**（`app/core/agent.py`）
-   - `AgentOptions` 收下模型函数、初始消息、工具、所有回调。
+   - `AgentOptions` 收下模型函数、工具、所有回调。
    - `Agent` 订阅监听器：`Transcript.handle` 写文件，`record` 累计结果。
 
 9. **`agent.prompt(text)`** 进入 `app/core/agent_loop.py::run_agent_loop`。
@@ -553,9 +553,9 @@ user: 问题 A
 
 模型看到的消息不是文件里原样的一份。经过三步：
 
-1. 运行开始时，`context_messages`：去掉 system 消息、被中断的回答，
-   调用 `complete_tool_rounds` 丢掉“有调用没结果”的半轮，再把相邻的 user 消息
-   合并成一条（Anthropic 要求 user/assistant 交替）。
+1. 每次请求前，`prepare_request` 从文件 `project`，再跑 `context_messages`：
+   去掉 system 消息、被中断的回答，调用 `complete_tool_rounds` 丢掉“有调用没结果”
+   的半轮，再把相邻的 user 消息合并成一条（Anthropic 要求 user/assistant 交替）。
 2. 每次请求前，`transform_context`：重新放一条 system 消息在最前面（内容来自配置和
    技能清单，不是从文件读的），再修一次半轮。
 3. 每次请求前，`convert_to_llm`：把 `BranchSummaryMessage` 渲染成用户消息，

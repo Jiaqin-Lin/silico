@@ -27,6 +27,7 @@ from app.core.messages import (
     ToolCallContent,
     UserMessage,
 )
+from app.core.tool_execution import complete_tool_rounds
 from tests.fakes import FakeLLM, assistant, make_tools
 
 
@@ -194,6 +195,29 @@ def test_transform_context_runs_before_conversion_on_every_request() -> None:
         assert order == ["transform", "convert", "transform", "convert"]
         assert llm.requests[0]["messages"][0].content == "replaced"
         assert llm.requests[1]["messages"][0].content == "replaced"
+
+    asyncio.run(scenario())
+
+
+def test_a_half_written_tool_round_in_the_seed_is_dropped_before_the_request() -> None:
+    async def scenario() -> None:
+        llm = FakeLLM([assistant(TextContent(text="ok"))])
+
+        await drive(
+            llm,
+            messages=[
+                UserMessage(content="go"),
+                assistant(
+                    ToolCallContent(id="c9", name="echo", arguments={"text": "x"}),
+                    stop_reason="tool_use",
+                ),
+            ],
+            prompts=[UserMessage(content="again")],
+            config={"convert_to_llm": _whole_rounds},
+        )
+
+        sent = llm.requests[0]["messages"]
+        assert [message.role for message in sent] == ["user", "user"]
 
     asyncio.run(scenario())
 
@@ -425,3 +449,7 @@ def test_the_message_list_grows_in_turn_order() -> None:
         assert produced[1].tool_calls[0].id == "c1"
 
     asyncio.run(scenario())
+
+
+async def _whole_rounds(messages: list[Message]) -> list[Message]:
+    return complete_tool_rounds(messages)
