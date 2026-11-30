@@ -17,6 +17,7 @@ from app.core.messages import (
     ImageContent,
     TextContent,
     UserMessage,
+    content_text,
 )
 from app.store import (
     BranchSummaryEntry,
@@ -63,7 +64,10 @@ def test_create_writes_nothing_until_the_first_append(tmp_path: Path) -> None:
         assert rows(store, CWD) == []
         assert await store.path(record.id) == []
 
-        await store.append(record.id, entries(UserMessage(content="hi"), ids=["u1"]))
+        await store.append(
+            record.id,
+            entries(UserMessage(content=[TextContent(text="hi")]), ids=["u1"]),
+        )
 
         files = rows(store, CWD)
         assert len(files) == 1
@@ -93,7 +97,7 @@ def test_opening_after_close_finds_the_same_history(tmp_path: Path) -> None:
         record = await store.create(agent="tester", cwd=cwd)
         await store.append(
             record.id,
-            entries(UserMessage(content="hi"), ids=["u1"]),
+            entries(UserMessage(content=[TextContent(text="hi")]), ids=["u1"]),
         )
         await store.append(
             record.id,
@@ -121,8 +125,14 @@ def test_a_missing_final_newline_is_repaired_without_rewriting(tmp_path: Path) -
         cwd = str(tmp_path / "work")
         store = FileSessionStore(tmp_path)
         record = await store.create(agent="tester", cwd=cwd)
-        await store.append(record.id, entries(UserMessage(content="one"), ids=["u1"]))
-        await store.append(record.id, entries(UserMessage(content="two"), ids=["u2"]))
+        await store.append(
+            record.id,
+            entries(UserMessage(content=[TextContent(text="one")]), ids=["u1"]),
+        )
+        await store.append(
+            record.id,
+            entries(UserMessage(content=[TextContent(text="two")]), ids=["u2"]),
+        )
         path = rows(store, cwd)[0]
         original = path.read_bytes()
         path.write_bytes(original[:-1])
@@ -145,8 +155,14 @@ def test_a_half_written_last_line_is_skipped_and_the_file_stays_appendable(
         cwd = str(tmp_path / "work")
         store = FileSessionStore(tmp_path)
         record = await store.create(agent="tester", cwd=cwd)
-        await store.append(record.id, entries(UserMessage(content="one"), ids=["u1"]))
-        await store.append(record.id, entries(UserMessage(content="two"), ids=["u2"]))
+        await store.append(
+            record.id,
+            entries(UserMessage(content=[TextContent(text="one")]), ids=["u1"]),
+        )
+        await store.append(
+            record.id,
+            entries(UserMessage(content=[TextContent(text="two")]), ids=["u2"]),
+        )
         path = rows(store, cwd)[0]
         data = path.read_bytes()
         path.write_bytes(data[:-8])
@@ -159,7 +175,8 @@ def test_a_half_written_last_line_is_skipped_and_the_file_stays_appendable(
         assert path.read_bytes().endswith(b"\n")
 
         await reopened.append(
-            record.id, entries(UserMessage(content="three"), ids=["u3"])
+            record.id,
+            entries(UserMessage(content=[TextContent(text="three")]), ids=["u3"]),
         )
         await reopened.close()
 
@@ -176,8 +193,14 @@ def test_a_bad_line_in_the_middle_is_skipped(tmp_path: Path) -> None:
         cwd = str(tmp_path / "work")
         store = FileSessionStore(tmp_path)
         record = await store.create(agent="tester", cwd=cwd)
-        await store.append(record.id, entries(UserMessage(content="one"), ids=["u1"]))
-        await store.append(record.id, entries(UserMessage(content="two"), ids=["u2"]))
+        await store.append(
+            record.id,
+            entries(UserMessage(content=[TextContent(text="one")]), ids=["u1"]),
+        )
+        await store.append(
+            record.id,
+            entries(UserMessage(content=[TextContent(text="two")]), ids=["u2"]),
+        )
         path = rows(store, cwd)[0]
         lines = path.read_text().splitlines()
         path.write_text("\n".join([lines[0], lines[1], "not json", lines[2]]) + "\n")
@@ -197,8 +220,14 @@ def test_a_missing_parent_ends_the_history_there(tmp_path: Path) -> None:
         cwd = str(tmp_path / "work")
         store = FileSessionStore(tmp_path)
         record = await store.create(agent="tester", cwd=cwd)
-        await store.append(record.id, entries(UserMessage(content="one"), ids=["u1"]))
-        await store.append(record.id, entries(UserMessage(content="two"), ids=["u2"]))
+        await store.append(
+            record.id,
+            entries(UserMessage(content=[TextContent(text="one")]), ids=["u1"]),
+        )
+        await store.append(
+            record.id,
+            entries(UserMessage(content=[TextContent(text="two")]), ids=["u2"]),
+        )
         path = rows(store, cwd)[0]
         lines = path.read_text().splitlines()
         second = json.loads(lines[2])
@@ -211,7 +240,8 @@ def test_a_missing_parent_ends_the_history_there(tmp_path: Path) -> None:
 
         assert [entry.id for entry in await reopened.path(record.id)] == ["u2"]
         await reopened.append(
-            record.id, entries(UserMessage(content="three"), ids=["u3"])
+            record.id,
+            entries(UserMessage(content=[TextContent(text="three")]), ids=["u3"]),
         )
         assert [entry.id for entry in await reopened.path(record.id)] == ["u2", "u3"]
         await reopened.close()
@@ -224,7 +254,10 @@ def test_a_repeated_id_keeps_the_first_entry(tmp_path: Path) -> None:
         cwd = str(tmp_path / "work")
         store = FileSessionStore(tmp_path)
         record = await store.create(agent="tester", cwd=cwd)
-        await store.append(record.id, entries(UserMessage(content="one"), ids=["u1"]))
+        await store.append(
+            record.id,
+            entries(UserMessage(content=[TextContent(text="one")]), ids=["u1"]),
+        )
         path = rows(store, cwd)[0]
         lines = path.read_text().splitlines()
         path.write_text("\n".join([*lines, lines[1]]) + "\n")
@@ -271,7 +304,10 @@ def test_find_only_reads_the_given_workspace_directory(tmp_path: Path) -> None:
     async def scenario() -> None:
         store = FileSessionStore(tmp_path)
         record = await store.create(agent="tester", cwd=CWD)
-        await store.append(record.id, entries(UserMessage(content="hi"), ids=["u1"]))
+        await store.append(
+            record.id,
+            entries(UserMessage(content=[TextContent(text="hi")]), ids=["u1"]),
+        )
         await store.close()
 
         other = FileSessionStore(tmp_path)
@@ -287,7 +323,10 @@ def test_a_second_opener_is_blocked_until_the_first_closes(tmp_path: Path) -> No
         cwd = str(tmp_path / "work")
         first = FileSessionStore(tmp_path)
         record = await first.create(agent="tester", cwd=cwd)
-        await first.append(record.id, entries(UserMessage(content="hi"), ids=["u1"]))
+        await first.append(
+            record.id,
+            entries(UserMessage(content=[TextContent(text="hi")]), ids=["u1"]),
+        )
 
         second = FileSessionStore(tmp_path)
         with pytest.raises(SessionLocked):
@@ -309,9 +348,13 @@ def test_list_uses_the_latest_name_and_delete_removes_the_file(
         cwd = str(tmp_path / "work")
         store = FileSessionStore(tmp_path)
         old = await store.create(agent="tester", cwd=cwd)
-        await store.append(old.id, entries(UserMessage(content="one"), ids=["u1"]))
+        await store.append(
+            old.id, entries(UserMessage(content=[TextContent(text="one")]), ids=["u1"])
+        )
         new = await store.create(agent="tester", cwd=cwd)
-        await store.append(new.id, entries(UserMessage(content="two"), ids=["u2"]))
+        await store.append(
+            new.id, entries(UserMessage(content=[TextContent(text="two")]), ids=["u2"])
+        )
         await store.append(
             new.id,
             [
@@ -349,7 +392,10 @@ def test_delete_refuses_a_file_another_opener_holds(tmp_path: Path) -> None:
         cwd = str(tmp_path / "work")
         first = FileSessionStore(tmp_path)
         record = await first.create(agent="tester", cwd=cwd)
-        await first.append(record.id, entries(UserMessage(content="hi"), ids=["u1"]))
+        await first.append(
+            record.id,
+            entries(UserMessage(content=[TextContent(text="hi")]), ids=["u1"]),
+        )
 
         second = FileSessionStore(tmp_path)
         with pytest.raises(SessionLocked):
@@ -369,7 +415,7 @@ def test_every_entry_type_round_trips(tmp_path: Path) -> None:
         added = await store.append(
             record.id,
             entries(
-                UserMessage(content="the question"),
+                UserMessage(content=[TextContent(text="the question")]),
                 AssistantMessage(
                     content=[TextContent(text="the answer")], model="test-model"
                 ),
@@ -447,11 +493,11 @@ def test_compaction_and_context_edits_project_after_a_reload(tmp_path: Path) -> 
         await store.append(
             record.id,
             entries(
-                UserMessage(content="first question"),
+                UserMessage(content=[TextContent(text="first question")]),
                 AssistantMessage(
                     content=[TextContent(text="first answer")], model="test-model"
                 ),
-                UserMessage(content="second question"),
+                UserMessage(content=[TextContent(text="second question")]),
                 AssistantMessage(
                     content=[TextContent(text="second answer")], model="test-model"
                 ),
@@ -489,7 +535,7 @@ def test_compaction_and_context_edits_project_after_a_reload(tmp_path: Path) -> 
             "assistant",
         ]
         assert messages[0].summary == "the summary"
-        assert messages[1].content == "second question"
+        assert content_text(messages[1].content) == "second question"
         await reopened.close()
 
     asyncio.run(scenario())
@@ -499,7 +545,10 @@ def test_a_context_edit_that_replaces_content_is_refused(tmp_path: Path) -> None
     async def scenario() -> None:
         store = FileSessionStore(tmp_path)
         record = await store.create(agent="tester", cwd="/work")
-        await store.append(record.id, entries(UserMessage(content="hi"), ids=["u1"]))
+        await store.append(
+            record.id,
+            entries(UserMessage(content=[TextContent(text="hi")]), ids=["u1"]),
+        )
         edit = ContextEditEntry(
             id="e1",
             parent_id=None,
@@ -524,7 +573,10 @@ def test_a_failed_append_is_truncated_and_the_next_one_is_readable(
         cwd = str(tmp_path / "work")
         store = FileSessionStore(tmp_path)
         record = await store.create(agent="tester", cwd=cwd)
-        await store.append(record.id, entries(UserMessage(content="one"), ids=["u1"]))
+        await store.append(
+            record.id,
+            entries(UserMessage(content=[TextContent(text="one")]), ids=["u1"]),
+        )
         path = rows(store, cwd)[0]
 
         original = session_file.os.fsync
@@ -541,13 +593,17 @@ def test_a_failed_append_is_truncated_and_the_next_one_is_readable(
 
         with pytest.raises(SessionWriteError):
             await store.append(
-                record.id, entries(UserMessage(content="two"), ids=["u2"])
+                record.id,
+                entries(UserMessage(content=[TextContent(text="two")]), ids=["u2"]),
             )
 
         assert path.read_bytes().endswith(b"\n")
         assert [entry.id for entry in await store.path(record.id)] == ["u1"]
 
-        await store.append(record.id, entries(UserMessage(content="three"), ids=["u3"]))
+        await store.append(
+            record.id,
+            entries(UserMessage(content=[TextContent(text="three")]), ids=["u3"]),
+        )
         await store.close()
 
         reopened = FileSessionStore(tmp_path)
@@ -566,11 +622,13 @@ def test_entries_get_the_store_clock_and_the_current_leaf(tmp_path: Path) -> Non
         record = await store.create(agent="tester", cwd="/work")
 
         first = await store.append(
-            record.id, entries(UserMessage(content="one"), ids=["u1"])
+            record.id,
+            entries(UserMessage(content=[TextContent(text="one")]), ids=["u1"]),
         )
         clock.advance(1)
         second = await store.append(
-            record.id, entries(UserMessage(content="two"), ids=["u2"])
+            record.id,
+            entries(UserMessage(content=[TextContent(text="two")]), ids=["u2"]),
         )
 
         assert first[0].timestamp == moment
@@ -609,6 +667,51 @@ def test_a_session_with_only_a_header_opens_empty(tmp_path: Path, version: int) 
 
         assert found is not None
         assert await store.path("s1") == []
+        await store.close()
+
+    asyncio.run(scenario())
+
+
+@pytest.mark.parametrize("version", [1, 2])
+def test_a_text_only_message_written_as_a_string_reads_as_one_block(
+    tmp_path: Path, version: int
+) -> None:
+    async def scenario() -> None:
+        directory = tmp_path / encode_cwd(CWD)
+        directory.mkdir(parents=True)
+        (directory / "20240101T000000000Z_s1.jsonl").write_text(
+            "\n".join(
+                [
+                    json.dumps(
+                        {
+                            "type": "session",
+                            "version": version,
+                            "id": "s1",
+                            "timestamp": "2024-01-01T12:00:00Z",
+                            "cwd": CWD,
+                            "agent": "tester",
+                        }
+                    ),
+                    json.dumps(
+                        {
+                            "type": "message",
+                            "id": "u1",
+                            "parent_id": None,
+                            "timestamp": "2024-01-01T12:00:01Z",
+                            "message": {"role": "user", "content": "old question"},
+                        }
+                    ),
+                ]
+            )
+            + "\n"
+        )
+        store = FileSessionStore(tmp_path)
+
+        found = await store.find(cwd=CWD, session_id="s1")
+        assert found is not None
+        path = await store.path("s1")
+        assert isinstance(path[0], MessageEntry)
+        assert path[0].message.content == [TextContent(text="old question")]
         await store.close()
 
     asyncio.run(scenario())

@@ -5,7 +5,7 @@ from __future__ import annotations
 import pytest
 
 from app.agent.queue import InputQueue, NotRunning
-from app.core.messages import ImageContent
+from app.core.messages import ImageContent, content_text
 from tests.fakes import FixedClock, SequenceIds
 
 
@@ -22,7 +22,7 @@ def test_a_poll_hands_out_one_message_with_the_time_it_was_queued() -> None:
     clock.advance(5)
     messages = queue.take_steering()
 
-    assert [message.content for message in messages] == ["change of plan"]
+    assert [content_text(message.content) for message in messages] == ["change of plan"]
     assert messages[0].timestamp == queued.enqueued_at
     assert queue.take_steering() == []
 
@@ -34,8 +34,10 @@ def test_a_follow_up_is_kept_apart_from_a_steer() -> None:
     queue.push("steering", "now")
     queue.push("follow_up", "afterwards")
 
-    assert [item.content for item in queue.take_follow_up()] == ["afterwards"]
-    assert [item.content for item in queue.take_steering()] == ["now"]
+    assert [content_text(item.content) for item in queue.take_follow_up()] == [
+        "afterwards"
+    ]
+    assert [content_text(item.content) for item in queue.take_steering()] == ["now"]
 
 
 def test_a_message_can_carry_an_image_block() -> None:

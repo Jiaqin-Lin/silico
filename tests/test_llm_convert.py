@@ -26,7 +26,7 @@ from app.llm.convert import (
 def test_to_openai_messages_converts_every_role() -> None:
     messages = [
         SystemMessage(content="sys"),
-        UserMessage(content="hi"),
+        UserMessage(content=[TextContent(text="hi")]),
         AssistantMessage(
             content=[
                 TextContent(text="calling"),
@@ -34,7 +34,9 @@ def test_to_openai_messages_converts_every_role() -> None:
             ],
             stop_reason="tool_use",
         ),
-        ToolResultMessage(tool_call_id="c1", tool_name="echo", content="ok"),
+        ToolResultMessage(
+            tool_call_id="c1", tool_name="echo", content=[TextContent(text="ok")]
+        ),
         AssistantMessage(content=[TextContent(text="done")]),
     ]
 
@@ -78,7 +80,9 @@ def test_empty_assistant_message_is_skipped() -> None:
 
 
 def test_empty_tool_result_gets_a_placeholder() -> None:
-    message = ToolResultMessage(tool_call_id="c1", tool_name="echo", content="")
+    message = ToolResultMessage(
+        tool_call_id="c1", tool_name="echo", content=[TextContent(text="")]
+    )
 
     converted = to_openai_messages([message])
 
@@ -439,7 +443,9 @@ def test_a_tool_image_follows_the_tool_results_in_a_user_message() -> None:
 
     converted = to_openai_messages(
         [
-            ToolResultMessage(tool_call_id="c1", tool_name="read", content="note"),
+            ToolResultMessage(
+                tool_call_id="c1", tool_name="read", content=[TextContent(text="note")]
+            ),
             ToolResultMessage(
                 tool_call_id="c2",
                 tool_name="read",

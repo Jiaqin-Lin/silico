@@ -12,6 +12,7 @@ from app.core.messages import (
     ToolCallContent,
     ToolResultMessage,
     UserMessage,
+    content_text,
 )
 from app.core.tools import ToolRegistry, read_tool
 from tests.fakes import (
@@ -131,8 +132,8 @@ def test_the_model_can_load_a_skill_with_read(tmp_path: Path) -> None:
             for message in second_request
             if isinstance(message, ToolResultMessage)
         )
-        assert "# PDF tools" in tool_result.content
-        assert "Read the reference first." in tool_result.content
+        assert "# PDF tools" in content_text(tool_result.content)
+        assert "Read the reference first." in content_text(tool_result.content)
 
     asyncio.run(scenario())
 
@@ -162,9 +163,9 @@ def test_a_disabled_skill_is_hidden_but_can_be_invoked(tmp_path: Path) -> None:
 
         user = llm.requests[0]["messages"][1]
         assert isinstance(user, UserMessage)
-        assert user.content.startswith('<skill name="hidden"')
-        assert "# Hidden\n\nPrivate instructions." in user.content
-        assert user.content.endswith("do the thing")
+        assert content_text(user.content).startswith('<skill name="hidden"')
+        assert "# Hidden\n\nPrivate instructions." in content_text(user.content)
+        assert content_text(user.content).endswith("do the thing")
 
         path = await store.path(record.id)
         assert isinstance(path[1].message, UserMessage)
@@ -210,8 +211,8 @@ def test_conversation_passes_an_explicit_skill_through(tmp_path: Path) -> None:
 
         user = llm.requests[0]["messages"][1]
         assert isinstance(user, UserMessage)
-        assert '<skill name="known"' in user.content
-        assert user.content.endswith("go")
+        assert '<skill name="known"' in content_text(user.content)
+        assert content_text(user.content).endswith("go")
 
     asyncio.run(scenario())
 

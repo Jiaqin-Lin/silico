@@ -38,7 +38,7 @@ async def build(
 def test_a_finished_message_is_written_with_the_injected_id(tmp_path: Path) -> None:
     async def scenario() -> None:
         transcript, store, session_id = await build(tmp_path)
-        message = UserMessage(content="hi")
+        message = UserMessage(content=[TextContent(text="hi")])
 
         await transcript.handle(MessageEnd(message=message))
 
@@ -69,7 +69,7 @@ def test_a_tool_result_gets_an_entry_like_any_other_message(tmp_path: Path) -> N
     async def scenario() -> None:
         transcript, store, session_id = await build(tmp_path)
         result = ToolResultMessage(
-            tool_call_id="c1", tool_name="echo", content="echo: hi"
+            tool_call_id="c1", tool_name="echo", content=[TextContent(text="echo: hi")]
         )
 
         await transcript.handle(MessageEnd(message=result))
@@ -101,7 +101,7 @@ def test_hide_appends_an_edit_that_takes_the_entry_out_of_context(
 ) -> None:
     async def scenario() -> None:
         transcript, store, session_id = await build(tmp_path)
-        message = UserMessage(content="hide me")
+        message = UserMessage(content=[TextContent(text="hide me")])
         await transcript.handle(MessageEnd(message=message))
         hidden = (await store.path(session_id))[0].id
 

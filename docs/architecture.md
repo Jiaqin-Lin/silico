@@ -612,7 +612,11 @@ user: 问题 A
 
 `version 2` 与 `1` 的唯一区别是消息里的 `content` 可以是内容块列表（文字和图片），
 不再只是字符串。图片的 base64 直接内联在 message entry 里，没有单独的图片目录；
-旧文件不用迁移，header 不改写，仍按 `1` 读取；新消息照常追加。
+旧文件不用迁移，header 不改写，仍按旧版本读取；新消息照常追加。
+
+内存里的 `Content` 只有一种形状（`list[ContentBlock]`）：读到旧版本写下的字符串
+`content` 时，`session_file` 把它升级成一个 `TextContent`；新写的永远是块列表。
+所以文件里两种形状都可能出现，代码里只有一种。
 
 格式的完整说明见 [`docs/local-runtime.md`](local-runtime.md) §5、§6。
 

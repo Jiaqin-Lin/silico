@@ -15,6 +15,7 @@ from app.core.messages import (
     ToolCallContent,
     ToolResultMessage,
     UserMessage,
+    content_text,
 )
 from app.core.tools import ToolRegistry
 from app.store import BranchSummaryEntry, FileSessionStore, SessionRecord
@@ -54,13 +55,16 @@ async def seed_branch(store: FileSessionStore, record: SessionRecord) -> str:
     """An answer, then a follow-up in which tools read and change files."""
     await store.append(
         record.id,
-        entries(UserMessage(content="the question"), ids=["u0"]),
+        entries(UserMessage(content=[TextContent(text="the question")]), ids=["u0"]),
     )
     await store.append(
         record.id,
         entries(assistant(TextContent(text="the first answer")), ids=["a0"]),
     )
-    await store.append(record.id, entries(UserMessage(content="read it"), ids=["u1"]))
+    await store.append(
+        record.id,
+        entries(UserMessage(content=[TextContent(text="read it")]), ids=["u1"]),
+    )
     await store.append(
         record.id,
         entries(
@@ -78,9 +82,17 @@ async def seed_branch(store: FileSessionStore, record: SessionRecord) -> str:
     await store.append(
         record.id,
         entries(
-            ToolResultMessage(tool_call_id="c1", tool_name="look", content="seen"),
-            ToolResultMessage(tool_call_id="c2", tool_name="change", content="changed"),
-            ToolResultMessage(tool_call_id="c3", tool_name="read", content="read"),
+            ToolResultMessage(
+                tool_call_id="c1", tool_name="look", content=[TextContent(text="seen")]
+            ),
+            ToolResultMessage(
+                tool_call_id="c2",
+                tool_name="change",
+                content=[TextContent(text="changed")],
+            ),
+            ToolResultMessage(
+                tool_call_id="c3", tool_name="read", content=[TextContent(text="read")]
+            ),
             ids=["t1", "t2", "t3"],
         ),
     )
@@ -244,7 +256,7 @@ def test_the_summary_lands_under_the_target_and_before_the_new_question(
         assert "the branch summary" in summary.summary
 
         # The summary request reads the abandoned branch, not the new question.
-        prompt = llm.requests[0]["messages"][1].content
+        prompt = content_text(llm.requests[0]["messages"][1].content)
         assert "<conversation>" in prompt
         assert "[User]: read it" in prompt
         assert '[Assistant tool calls]: look(path="a.txt")' in prompt
@@ -255,8 +267,8 @@ def test_the_summary_lands_under_the_target_and_before_the_new_question(
         sent = llm.requests[1]["messages"]
         assert any(
             getattr(message, "role", None) == "user"
-            and "came back from" in message.content
-            and "the branch summary" in message.content
+            and "came back from" in content_text(message.content)
+            and "the branch summary" in content_text(message.content)
             for message in sent
         )
 

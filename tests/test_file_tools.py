@@ -3,7 +3,7 @@ from pathlib import Path
 from typing import Any
 
 from app.core.agent_loop import AgentContext
-from app.core.messages import AssistantMessage, ToolCallContent
+from app.core.messages import AssistantMessage, ToolCallContent, content_text
 from app.core.tool_execution import execute_one
 from app.core.tools import (
     Edit,
@@ -60,7 +60,7 @@ def test_edit_replaces_disjoint_blocks_against_the_original(tmp_path: Path) -> N
     )
 
     assert result.is_error is False
-    assert "Successfully replaced 2 block(s)" in result.content
+    assert "Successfully replaced 2 block(s)" in content_text(result.content)
     assert target.read_text(encoding="utf-8") == "A\nb\nC\n"
 
 
@@ -75,7 +75,7 @@ def test_edit_requires_a_unique_old_text(tmp_path: Path) -> None:
     )
 
     assert result.is_error is True
-    assert "2 occurrences" in result.content
+    assert "2 occurrences" in content_text(result.content)
     assert target.read_text(encoding="utf-8") == "x\nx\n"
 
 
@@ -90,7 +90,7 @@ def test_edit_reports_missing_text_without_writing(tmp_path: Path) -> None:
     )
 
     assert result.is_error is True
-    assert "could not find" in result.content
+    assert "could not find" in content_text(result.content)
     assert target.read_text(encoding="utf-8") == "hello\n"
 
 
@@ -111,7 +111,7 @@ def test_edit_rejects_overlapping_blocks(tmp_path: Path) -> None:
     )
 
     assert result.is_error is True
-    assert "overlap" in result.content
+    assert "overlap" in content_text(result.content)
     assert target.read_text(encoding="utf-8") == "aab\n"
 
 
@@ -145,7 +145,7 @@ def test_edit_rejects_a_change_that_changes_nothing(tmp_path: Path) -> None:
     )
 
     assert result.is_error is True
-    assert "no changes" in result.content
+    assert "no changes" in content_text(result.content)
 
 
 def test_edit_schema_uses_the_camel_case_field_names() -> None:
@@ -164,14 +164,14 @@ def test_bash_combines_stdout_and_stderr(tmp_path: Path) -> None:
     )
 
     assert result.is_error is False
-    assert result.content == "out\nerr"
+    assert content_text(result.content) == "out\nerr"
 
 
 def test_bash_uses_the_context_working_directory(tmp_path: Path) -> None:
     result = run_tool(bash_tool, {"command": "pwd"}, tmp_path)
 
     assert result.is_error is False
-    assert result.content == str(tmp_path.resolve())
+    assert content_text(result.content) == str(tmp_path.resolve())
 
 
 def test_bash_non_zero_exit_keeps_the_output(tmp_path: Path) -> None:
@@ -182,11 +182,11 @@ def test_bash_non_zero_exit_keeps_the_output(tmp_path: Path) -> None:
     )
 
     assert result.is_error is True
-    assert "before" in result.content
-    assert "code 3" in result.content
+    assert "before" in content_text(result.content)
+    assert "code 3" in content_text(result.content)
     assert result.details == {"exit_code": 3}
     # The structured detail and the model-facing sentence say the same thing.
-    assert str(result.details["exit_code"]) in result.content
+    assert str(result.details["exit_code"]) in content_text(result.content)
 
 
 def test_bash_timeout_kills_the_command(tmp_path: Path) -> None:
@@ -197,16 +197,16 @@ def test_bash_timeout_kills_the_command(tmp_path: Path) -> None:
     )
 
     assert result.is_error is True
-    assert "started" in result.content
-    assert "timed out after" in result.content
+    assert "started" in content_text(result.content)
+    assert "timed out after" in content_text(result.content)
 
 
 def test_bash_truncation_keeps_the_tail(tmp_path: Path) -> None:
     result = run_tool(bash_tool, {"command": "seq 1 3000"}, tmp_path)
 
     assert result.is_error is False
-    assert result.content.startswith("1001\n")
-    assert "[Showing lines 1001-3000 of 3000.]" in result.content
+    assert content_text(result.content).startswith("1001\n")
+    assert "[Showing lines 1001-3000 of 3000.]" in content_text(result.content)
 
 
 def test_builtin_tools_declare_the_paths_they_touch() -> None:

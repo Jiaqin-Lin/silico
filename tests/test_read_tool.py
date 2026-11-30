@@ -11,6 +11,7 @@ from app.core.messages import (
     ImageContent,
     TextContent,
     ToolCallContent,
+    content_text,
 )
 from app.core.tool_execution import execute_one
 from app.core.tools import ToolResult, read_tool
@@ -36,7 +37,7 @@ def test_reads_a_whole_file(tmp_path: Path) -> None:
     result = asyncio.run(read(path))
 
     assert result.is_error is False
-    assert result.content == "one\ntwo"
+    assert content_text(result.content) == "one\ntwo"
 
 
 def test_offset_and_limit_continue_a_file(tmp_path: Path) -> None:
@@ -46,9 +47,9 @@ def test_offset_and_limit_continue_a_file(tmp_path: Path) -> None:
     result = asyncio.run(read(path, offset=2, limit=2))
 
     assert result.is_error is False
-    assert result.content.startswith("b\nc")
-    assert "2 more lines in file" in result.content
-    assert "offset=4" in result.content
+    assert content_text(result.content).startswith("b\nc")
+    assert "2 more lines in file" in content_text(result.content)
+    assert "offset=4" in content_text(result.content)
 
 
 def test_offset_beyond_end_is_an_error(tmp_path: Path) -> None:
@@ -58,14 +59,14 @@ def test_offset_beyond_end_is_an_error(tmp_path: Path) -> None:
     result = asyncio.run(read(path, offset=5))
 
     assert result.is_error is True
-    assert "beyond end of file" in result.content
+    assert "beyond end of file" in content_text(result.content)
 
 
 def test_missing_file_is_an_error(tmp_path: Path) -> None:
     result = asyncio.run(read(tmp_path / "missing.txt"))
 
     assert result.is_error is True
-    assert "file not found" in result.content
+    assert "file not found" in content_text(result.content)
 
 
 def test_missing_offset_points_at_the_next_read(tmp_path: Path) -> None:
@@ -75,8 +76,8 @@ def test_missing_offset_points_at_the_next_read(tmp_path: Path) -> None:
     result = asyncio.run(read(path, offset=1, limit=1))
 
     assert result.is_error is False
-    assert result.content.startswith("a")
-    assert "offset=2" in result.content
+    assert content_text(result.content).startswith("a")
+    assert "offset=2" in content_text(result.content)
 
 
 def test_reads_relative_paths(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
@@ -87,7 +88,7 @@ def test_reads_relative_paths(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -
     result = asyncio.run(read("file.txt"))
 
     assert result.is_error is False
-    assert result.content == "relative"
+    assert content_text(result.content) == "relative"
 
 
 def test_truncates_to_two_thousand_lines(tmp_path: Path) -> None:
@@ -97,8 +98,8 @@ def test_truncates_to_two_thousand_lines(tmp_path: Path) -> None:
     result = asyncio.run(read(path))
 
     assert result.is_error is False
-    assert "Showing lines 1-2000 of 2101" in result.content
-    assert "offset=2001" in result.content
+    assert "Showing lines 1-2000 of 2101" in content_text(result.content)
+    assert "offset=2001" in content_text(result.content)
 
 
 def test_truncates_to_fifty_kilobytes(tmp_path: Path) -> None:
@@ -108,9 +109,9 @@ def test_truncates_to_fifty_kilobytes(tmp_path: Path) -> None:
     result = asyncio.run(read(path))
 
     assert result.is_error is False
-    assert "Showing lines 1-49 of 101" in result.content
-    assert "50.0KB limit" in result.content
-    assert "offset=50" in result.content
+    assert "Showing lines 1-49 of 101" in content_text(result.content)
+    assert "50.0KB limit" in content_text(result.content)
+    assert "offset=50" in content_text(result.content)
 
 
 def test_first_line_over_the_byte_limit_is_reported(tmp_path: Path) -> None:
@@ -120,7 +121,7 @@ def test_first_line_over_the_byte_limit_is_reported(tmp_path: Path) -> None:
     result = asyncio.run(read(path))
 
     assert result.is_error is False
-    assert "exceeds 50.0KB limit" in result.content
+    assert "exceeds 50.0KB limit" in content_text(result.content)
 
 
 def test_an_image_is_read_as_a_note_and_an_image_block(tmp_path: Path) -> None:
@@ -162,4 +163,4 @@ def test_binary_bytes_that_are_not_an_image_are_rejected(tmp_path: Path) -> None
     result = asyncio.run(read(path))
 
     assert result.is_error is True
-    assert "neither an image nor valid UTF-8 text" in result.content
+    assert "neither an image nor valid UTF-8 text" in content_text(result.content)

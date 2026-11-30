@@ -134,13 +134,15 @@ entry 的 `type` 和消息的 `role` 是两套词：`compaction` / `branch_summa
 {"type":"message","id":"a1","parent_id":"u1","timestamp":"...","message":{"role":"assistant","content":[{"type":"text","text":"..."}],"model":"claude-sonnet-4","usage":{},"stop_reason":"stop"}}
 ```
 
-`version 2` 里 `user` 和 `toolResult` 的 `message.content` 可以是内容块列表：
+`user` 和 `toolResult` 的 `message.content` 永远是内容块列表，纯文字也是一块：
 
 ```json
 {"role":"user","content":[{"type":"text","text":"这张图里有什么？"},{"type":"image","data":"iVBORw0KGgo...","mime_type":"image/png"}]}
 ```
 
-`version 1` 的 `content` 只有字符串。图片的 base64 内联在这个字段里，没有单独的图片
+`version 1` 和 `2` 里纯文字消息写的是字符串（`"content":"..."`）；读进来时
+`session_file` 把它升级成一个 `TextContent`，所以内存里只有块列表一种形状。新写的
+一律是块列表，旧程序读新文件也合法（它的联合两种都收），所以不用升版本号。图片的 base64 内联在这个字段里，没有单独的图片
 目录；写文件、读文件、投影和发送走的是同一份数据，不会出现“文件里有、界面没看到”的
 第二套记录。压缩摘要的序列化只取文字块，图片不会进摘要请求。
 

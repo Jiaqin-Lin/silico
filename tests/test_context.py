@@ -13,17 +13,20 @@ from app.core.messages import (
     ToolCallContent,
     ToolResultMessage,
     UserMessage,
+    content_text,
 )
 
 
 def complete_round() -> list[object]:
     return [
         SystemMessage(content="stale prompt"),
-        UserMessage(content="read it"),
+        UserMessage(content=[TextContent(text="read it")]),
         AssistantMessage(
             content=[ToolCallContent(id="c1", name="read", arguments={"path": "a"})]
         ),
-        ToolResultMessage(tool_call_id="c1", tool_name="read", content="x"),
+        ToolResultMessage(
+            tool_call_id="c1", tool_name="read", content=[TextContent(text="x")]
+        ),
     ]
 
 
@@ -51,7 +54,9 @@ def test_an_aborted_answer_is_left_out() -> None:
             content=[TextContent(text="half an ans")], stop_reason="aborted"
         )
 
-        messages = await transform([UserMessage(content="go"), aborted])
+        messages = await transform(
+            [UserMessage(content=[TextContent(text="go")]), aborted]
+        )
 
         assert [message.role for message in messages] == ["system", "user"]
 
@@ -65,7 +70,9 @@ def test_a_call_without_its_result_is_left_out() -> None:
             content=[ToolCallContent(id="c1", name="read", arguments={"path": "a"})]
         )
 
-        messages = await transform([UserMessage(content="go"), half])
+        messages = await transform(
+            [UserMessage(content=[TextContent(text="go")]), half]
+        )
 
         assert [message.role for message in messages] == ["system", "user"]
 
@@ -84,11 +91,14 @@ def test_the_stored_context_uses_the_same_rule_without_a_prompt() -> None:
 
 def test_two_questions_in_a_row_are_merged_for_the_model() -> None:
     messages = context_messages(
-        [UserMessage(content="first"), UserMessage(content="second")]
+        [
+            UserMessage(content=[TextContent(text="first")]),
+            UserMessage(content=[TextContent(text="second")]),
+        ]
     )
 
     assert len(messages) == 1
-    assert messages[0].content == "first\n\nsecond"
+    assert content_text(messages[0].content) == "first\n\nsecond"
 
 
 def test_the_transform_filters_and_merges_in_the_same_pass() -> None:
@@ -99,11 +109,15 @@ def test_the_transform_filters_and_merges_in_the_same_pass() -> None:
         )
 
         messages = await transform(
-            [UserMessage(content="first"), aborted, UserMessage(content="second")]
+            [
+                UserMessage(content=[TextContent(text="first")]),
+                aborted,
+                UserMessage(content=[TextContent(text="second")]),
+            ]
         )
 
         assert [message.role for message in messages] == ["system", "user"]
-        assert messages[1].content == "first\n\nsecond"
+        assert content_text(messages[1].content) == "first\n\nsecond"
 
     asyncio.run(scenario())
 

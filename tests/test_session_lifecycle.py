@@ -16,6 +16,7 @@ from app.core.messages import (
     ToolCallContent,
     ToolResultMessage,
     UserMessage,
+    content_text,
 )
 from app.core.tools import ToolRegistry, read_tool
 from app.store import (
@@ -95,7 +96,7 @@ def test_a_restart_reopens_the_session_and_continues_it(tmp_path: Path) -> None:
             "assistant",
             "user",
         ]
-        assert sent[1].content == "first question"
+        assert content_text(sent[1].content) == "first question"
         assert sent[2].text == "first answer"
         assert [
             entry.message.role for entry in await reopened_store.path(session_id)
@@ -184,7 +185,9 @@ def test_a_crashed_tool_round_is_completed_on_the_next_say(tmp_path: Path) -> No
     async def scenario() -> None:
         store = file_store(tmp_path / "sessions")
         record = await store.create(agent="test", cwd=str(tmp_path))
-        await store.append(record.id, entries(UserMessage(content="do both")))
+        await store.append(
+            record.id, entries(UserMessage(content=[TextContent(text="do both")]))
+        )
         await store.append(
             record.id,
             entries(
@@ -199,7 +202,9 @@ def test_a_crashed_tool_round_is_completed_on_the_next_say(tmp_path: Path) -> No
         await store.append(
             record.id,
             entries(
-                ToolResultMessage(tool_call_id="c1", tool_name="echo", content="a")
+                ToolResultMessage(
+                    tool_call_id="c1", tool_name="echo", content=[TextContent(text="a")]
+                )
             ),
         )
 
@@ -220,7 +225,7 @@ def test_a_crashed_tool_round_is_completed_on_the_next_say(tmp_path: Path) -> No
         assert len(repaired) == 2
         assert repaired[-1].tool_call_id == "c2"
         assert repaired[-1].is_error is True
-        assert repaired[-1].content == INTERRUPTED_TOOL_RESULT
+        assert content_text(repaired[-1].content) == INTERRUPTED_TOOL_RESULT
         assert repaired[-1].details is None
 
     asyncio.run(scenario())
@@ -232,7 +237,9 @@ def test_a_half_written_last_line_is_dropped_and_its_round_repaired(
     async def scenario() -> None:
         store = file_store(tmp_path / "sessions")
         record = await store.create(agent="test", cwd=str(tmp_path))
-        await store.append(record.id, entries(UserMessage(content="do both")))
+        await store.append(
+            record.id, entries(UserMessage(content=[TextContent(text="do both")]))
+        )
         await store.append(
             record.id,
             entries(
@@ -246,7 +253,9 @@ def test_a_half_written_last_line_is_dropped_and_its_round_repaired(
         await store.append(
             record.id,
             entries(
-                ToolResultMessage(tool_call_id="c1", tool_name="echo", content="a")
+                ToolResultMessage(
+                    tool_call_id="c1", tool_name="echo", content=[TextContent(text="a")]
+                )
             ),
         )
         await store.close()
@@ -278,7 +287,8 @@ def test_a_half_written_last_line_is_dropped_and_its_round_repaired(
         ]
         assert {message.tool_call_id for message in repaired} == {"c1", "c2"}
         assert all(
-            message.content == INTERRUPTED_TOOL_RESULT and message.is_error
+            content_text(message.content) == INTERRUPTED_TOOL_RESULT
+            and message.is_error
             for message in repaired
         )
 
@@ -360,6 +370,6 @@ def test_a_tool_resolves_paths_against_the_header_cwd(
             for message in llm.requests[1]["messages"]
             if message.role == "toolResult"
         )
-        assert "from the workspace" in tool_result.content
+        assert "from the workspace" in content_text(tool_result.content)
 
     asyncio.run(scenario())

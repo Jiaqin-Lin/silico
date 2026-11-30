@@ -15,6 +15,7 @@ from app.core.messages import (
     ToolCallContent,
     ToolResultMessage,
     UserMessage,
+    content_text,
 )
 from app.core.tool_execution import (
     ToolCallDecision,
@@ -64,7 +65,9 @@ def test_results_come_back_in_the_order_the_calls_were_written() -> None:
 
         results, sink = await run_calls(message, tools=make_tools(recorder))
 
-        assert [(result.tool_call_id, result.content) for result in results] == [
+        assert [
+            (result.tool_call_id, content_text(result.content)) for result in results
+        ] == [
             ("c1", "echo: a"),
             ("c2", "other"),
         ]
@@ -101,7 +104,7 @@ def test_invalid_arguments_are_reported_without_running_the_tool() -> None:
         assert recorder == []
         assert results[0].is_error is True
         assert results[0].tool_call_id == "c1"
-        assert "invalid arguments for 'echo'" in results[0].content
+        assert "invalid arguments for 'echo'" in content_text(results[0].content)
 
     asyncio.run(scenario())
 
@@ -120,7 +123,7 @@ def test_unparsable_arguments_never_reach_the_tool() -> None:
 
         assert recorder == []
         assert results[0].is_error is True
-        assert "unexpected end" in results[0].content
+        assert "unexpected end" in content_text(results[0].content)
 
     asyncio.run(scenario())
 
@@ -135,8 +138,8 @@ def test_an_unknown_tool_fails_with_the_available_names() -> None:
         results, _ = await run_calls(message, tools=make_tools([]))
 
         assert results[0].is_error is True
-        assert "unknown tool 'nope'" in results[0].content
-        assert "echo" in results[0].content
+        assert "unknown tool 'nope'" in content_text(results[0].content)
+        assert "echo" in content_text(results[0].content)
 
     asyncio.run(scenario())
 
@@ -158,7 +161,7 @@ def test_a_truncated_message_fails_every_call_without_running_any() -> None:
         assert recorder == []
         assert [result.tool_call_id for result in batch.messages] == ["c1", "c2"]
         assert all(result.is_error for result in batch.messages)
-        assert "output token limit" in batch.messages[0].content
+        assert "output token limit" in content_text(batch.messages[0].content)
         assert [event.type for event in sink.events].count("tool_execution_end") == 2
 
     asyncio.run(scenario())
@@ -181,7 +184,7 @@ def test_the_before_hook_can_block_a_call() -> None:
 
         assert recorder == []
         assert results[0].is_error is True
-        assert results[0].content == "not in this directory"
+        assert content_text(results[0].content) == "not in this directory"
 
     asyncio.run(scenario())
 
@@ -196,7 +199,9 @@ def test_the_after_hook_can_replace_the_result() -> None:
 
         async def after(context: Any) -> ToolResultOverride:
             return ToolResultOverride(
-                content="replaced", details={"replaced": True}, is_error=True
+                content=[TextContent(text="replaced")],
+                details={"replaced": True},
+                is_error=True,
             )
 
         results, _ = await run_calls(
@@ -204,7 +209,7 @@ def test_the_after_hook_can_replace_the_result() -> None:
         )
 
         assert recorder == [{"tool": "echo", "text": "a"}]
-        assert results[0].content == "replaced"
+        assert content_text(results[0].content) == "replaced"
         assert results[0].details == {"replaced": True}
         assert results[0].is_error is True
 
@@ -224,7 +229,7 @@ def test_execute_one_runs_a_single_call_for_a_caller_without_a_loop() -> None:
             after_tool_call=None,
         )
 
-        assert result.content == "echo: hi"
+        assert content_text(result.content) == "echo: hi"
         assert result.is_error is False
 
     asyncio.run(scenario())
@@ -290,7 +295,7 @@ def test_a_dict_result_becomes_json_for_the_model_and_stays_bare_in_details() ->
         result = await run_one(sum_tool, {})
 
         assert result.is_error is False
-        assert result.content == '{"sum": 5}'
+        assert content_text(result.content) == '{"sum": 5}'
         assert result.details == {"sum": 5}
         assert result.duration_ms >= 0
 
@@ -302,7 +307,7 @@ def test_an_async_handler_is_awaited() -> None:
         result = await run_one(echo_tool, {"text": "hi"})
 
         assert result.is_error is False
-        assert result.content == "hi"
+        assert content_text(result.content) == "hi"
 
     asyncio.run(scenario())
 
@@ -312,7 +317,7 @@ def test_a_timeout_is_reported_as_a_failed_result() -> None:
         result = await run_one(slow_tool, {})
 
         assert result.is_error is True
-        assert "timed out" in result.content
+        assert "timed out" in content_text(result.content)
 
     asyncio.run(scenario())
 
@@ -322,7 +327,7 @@ def test_a_value_error_becomes_a_business_error() -> None:
         result = await run_one(reject_tool, {"value": -1})
 
         assert result.is_error is True
-        assert "value must be positive" in result.content
+        assert "value must be positive" in content_text(result.content)
 
     asyncio.run(scenario())
 
@@ -332,7 +337,7 @@ def test_an_unexpected_exception_names_its_type() -> None:
         result = await run_one(boom_tool, {})
 
         assert result.is_error is True
-        assert "RuntimeError: boom" in result.content
+        assert "RuntimeError: boom" in content_text(result.content)
 
     asyncio.run(scenario())
 
@@ -345,7 +350,7 @@ def test_a_failure_details_stay_visible_in_the_model_text() -> None:
         assert result.details == {"exit_code": 3}
         # A failure's structured details must be in the text the model reads,
         # or it cannot act on the same information a caller sees.
-        assert f"code {result.details['exit_code']}" in result.content
+        assert f"code {result.details['exit_code']}" in content_text(result.content)
 
     asyncio.run(scenario())
 
@@ -358,9 +363,11 @@ def test_a_round_with_one_missing_result_is_dropped_whole() -> None:
     )
     kept = complete_tool_rounds(
         [
-            UserMessage(content="go"),
+            UserMessage(content=[TextContent(text="go")]),
             message,
-            ToolResultMessage(tool_call_id="c1", tool_name="echo", content="a"),
+            ToolResultMessage(
+                tool_call_id="c1", tool_name="echo", content=[TextContent(text="a")]
+            ),
         ]
     )
 
@@ -370,8 +377,10 @@ def test_a_round_with_one_missing_result_is_dropped_whole() -> None:
 def test_a_result_without_its_call_is_dropped() -> None:
     kept = complete_tool_rounds(
         [
-            UserMessage(content="go"),
-            ToolResultMessage(tool_call_id="c1", tool_name="echo", content="a"),
+            UserMessage(content=[TextContent(text="go")]),
+            ToolResultMessage(
+                tool_call_id="c1", tool_name="echo", content=[TextContent(text="a")]
+            ),
         ]
     )
 
@@ -385,16 +394,24 @@ def test_a_repeated_result_keeps_the_first_one() -> None:
     )
     kept = complete_tool_rounds(
         [
-            UserMessage(content="go"),
+            UserMessage(content=[TextContent(text="go")]),
             message,
-            ToolResultMessage(tool_call_id="c1", tool_name="echo", content="first"),
-            ToolResultMessage(tool_call_id="c1", tool_name="echo", content="second"),
+            ToolResultMessage(
+                tool_call_id="c1", tool_name="echo", content=[TextContent(text="first")]
+            ),
+            ToolResultMessage(
+                tool_call_id="c1",
+                tool_name="echo",
+                content=[TextContent(text="second")],
+            ),
         ]
     )
 
-    assert [item.content for item in kept if isinstance(item, ToolResultMessage)] == [
-        "first"
-    ]
+    assert [
+        content_text(item.content)
+        for item in kept
+        if isinstance(item, ToolResultMessage)
+    ] == ["first"]
 
 
 def test_a_complete_round_survives_repair() -> None:
@@ -402,10 +419,17 @@ def test_a_complete_round_survives_repair() -> None:
         ToolCallContent(id="c1", name="echo", arguments={"text": "a"}),
         stop_reason="tool_use",
     )
-    result = ToolResultMessage(tool_call_id="c1", tool_name="echo", content="a")
+    result = ToolResultMessage(
+        tool_call_id="c1", tool_name="echo", content=[TextContent(text="a")]
+    )
 
     kept = complete_tool_rounds(
-        [UserMessage(content="go"), message, result, assistant(TextContent(text="ok"))]
+        [
+            UserMessage(content=[TextContent(text="go")]),
+            message,
+            result,
+            assistant(TextContent(text="ok")),
+        ]
     )
 
     assert [item.role for item in kept] == [
@@ -418,9 +442,9 @@ def test_a_complete_round_survives_repair() -> None:
 
 def test_a_plain_message_is_never_touched_by_repair() -> None:
     messages = [
-        UserMessage(content="a"),
+        UserMessage(content=[TextContent(text="a")]),
         assistant(TextContent(text="b")),
-        UserMessage(content="c"),
+        UserMessage(content=[TextContent(text="c")]),
     ]
 
     assert complete_tool_rounds(messages) == messages

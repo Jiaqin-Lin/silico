@@ -17,7 +17,7 @@ from app.core.messages import (
     SystemMessage,
     TextContent,
     UserMessage,
-    content_blocks,
+    content_text,
     is_aborted,
 )
 from app.core.tool_execution import complete_tool_rounds
@@ -66,7 +66,8 @@ async def convert_to_llm(messages: list[Message]) -> list[Message]:
     """Render our own message kinds as provider messages the model can read."""
     return [
         UserMessage(
-            content=render_branch_summary(message.summary), timestamp=message.timestamp
+            content=[TextContent(text=render_branch_summary(message.summary))],
+            timestamp=message.timestamp,
         )
         if isinstance(message, BranchSummaryMessage)
         else message
@@ -113,13 +114,13 @@ def merge_user_turns(messages: Sequence[Message]) -> list[Message]:
 
 def _merged_content(left: Content, right: Content) -> Content:
     """Join two user turns without dropping either turn's images."""
-    if isinstance(left, str) and isinstance(right, str):
-        return f"{left}\n\n{right}"
-    return [
-        *content_blocks(left),
-        TextContent(text="\n\n"),
-        *content_blocks(right),
-    ]
+    if _is_text_only(left) and _is_text_only(right):
+        return [TextContent(text=f"{content_text(left)}\n\n{content_text(right)}")]
+    return [*left, TextContent(text="\n\n"), *right]
+
+
+def _is_text_only(content: Content) -> bool:
+    return all(isinstance(block, TextContent) for block in content)
 
 
 __all__ = [

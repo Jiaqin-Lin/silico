@@ -40,7 +40,10 @@ async def seed(
     for index in range(turns):
         await store.append(
             session_id,
-            entries(UserMessage(content=f"question {index}"), big("a" * chars)),
+            entries(
+                UserMessage(content=[TextContent(text=f"question {index}")]),
+                big("a" * chars),
+            ),
         )
     return session_id
 

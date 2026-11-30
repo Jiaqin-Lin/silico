@@ -24,6 +24,7 @@ from app.core.messages import (
     TextContent,
     ToolCallContent,
     UserMessage,
+    content_text,
 )
 from app.core.tool_execution import complete_tool_rounds
 from tests.fakes import FakeLLM, assistant, make_tools
@@ -54,7 +55,7 @@ async def drive(
 
     context = AgentContext(messages=list(messages or []), tools=list(tools or []))
     produced = await run_agent_loop(
-        list(prompts or [UserMessage(content="go")]),
+        list(prompts or [UserMessage(content=[TextContent(text="go")])]),
         context,
         AgentLoopConfig(stream_fn=llm, **(config or {})),
         emit,
@@ -154,7 +155,7 @@ def test_prepare_request_runs_after_the_prompt_is_appended() -> None:
                 order.append(f"message_end:{event.message.role}")
 
         await run_agent_loop(
-            [UserMessage(content="go")],
+            [UserMessage(content=[TextContent(text="go")])],
             AgentContext(),
             AgentLoopConfig(
                 stream_fn=FakeLLM([assistant(TextContent(text="ok"))]),
@@ -187,7 +188,7 @@ def test_transform_context_runs_before_conversion_on_every_request() -> None:
 
         async def transform(messages: list[Message]) -> list[Message]:
             order.append("transform")
-            return [UserMessage(content="replaced"), *messages[1:]]
+            return [UserMessage(content=[TextContent(text="replaced")]), *messages[1:]]
 
         async def convert(messages: list[Message]) -> list[Message]:
             order.append("convert")
@@ -200,8 +201,8 @@ def test_transform_context_runs_before_conversion_on_every_request() -> None:
         )
 
         assert order == ["transform", "convert", "transform", "convert"]
-        assert llm.requests[0]["messages"][0].content == "replaced"
-        assert llm.requests[1]["messages"][0].content == "replaced"
+        assert content_text(llm.requests[0]["messages"][0].content) == "replaced"
+        assert content_text(llm.requests[1]["messages"][0].content) == "replaced"
 
     asyncio.run(scenario())
 
@@ -213,13 +214,13 @@ def test_a_half_written_tool_round_in_the_seed_is_dropped_before_the_request() -
         await drive(
             llm,
             messages=[
-                UserMessage(content="go"),
+                UserMessage(content=[TextContent(text="go")]),
                 assistant(
                     ToolCallContent(id="c9", name="echo", arguments={"text": "x"}),
                     stop_reason="tool_use",
                 ),
             ],
-            prompts=[UserMessage(content="again")],
+            prompts=[UserMessage(content=[TextContent(text="again")])],
             config={"convert_to_llm": _whole_rounds},
         )
 
@@ -246,10 +247,12 @@ def test_prepare_next_turn_can_replace_the_context_and_add_messages() -> None:
                 return None
             return TurnUpdate(
                 context=AgentContext(
-                    messages=[UserMessage(content="rewritten start")],
+                    messages=[
+                        UserMessage(content=[TextContent(text="rewritten start")])
+                    ],
                     tools=turn.context.tools,
                 ),
-                messages=[UserMessage(content="extra note")],
+                messages=[UserMessage(content=[TextContent(text="extra note")])],
             )
 
         produced, _ = await drive(
@@ -260,8 +263,8 @@ def test_prepare_next_turn_can_replace_the_context_and_add_messages() -> None:
 
         roles = [message.role for message in llm.requests[1]["messages"]]
         assert roles == ["user", "user"]
-        assert llm.requests[1]["messages"][0].content == "rewritten start"
-        assert llm.requests[1]["messages"][1].content == "extra note"
+        assert content_text(llm.requests[1]["messages"][0].content) == "rewritten start"
+        assert content_text(llm.requests[1]["messages"][1].content) == "extra note"
         # The injected message is announced and returned like any other.
         assert [message.role for message in produced] == [
             "user",
@@ -281,7 +284,9 @@ def test_follow_up_is_asked_for_only_when_no_tool_or_steering_keeps_the_loop() -
 
         async def follow_up() -> list[Message]:
             asked.append(True)
-            return [UserMessage(content=queue.pop(0))] if queue else []
+            return (
+                [UserMessage(content=[TextContent(text=queue.pop(0))])] if queue else []
+            )
 
         llm = FakeLLM(
             [
@@ -380,7 +385,7 @@ def test_an_error_turn_can_be_retried_when_finish_turn_continues() -> None:
             return TurnDecision(
                 "continue",
                 context=AgentContext(
-                    messages=[UserMessage(content="compacted")],
+                    messages=[UserMessage(content=[TextContent(text="compacted")])],
                     tools=turn.context.tools,
                 ),
             )

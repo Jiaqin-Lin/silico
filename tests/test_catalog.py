@@ -150,7 +150,9 @@ def test_an_old_session_stays_readable_when_its_agent_is_gone(
     async def scenario() -> None:
         store = file_store(tmp_path / "sessions")
         record = await store.create(agent="retired", cwd=str(tmp_path))
-        await store.append(record.id, entries(UserMessage(content="earlier")))
+        await store.append(
+            record.id, entries(UserMessage(content=[TextContent(text="earlier")]))
+        )
         llm = FakeLLM([])
         registry = SessionRegistry(
             store=store,

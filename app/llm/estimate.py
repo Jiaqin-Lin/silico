@@ -48,8 +48,6 @@ def estimate_text_tokens(text: str) -> int:
 
 def estimate_content_tokens(content: Content) -> int:
     """Text as written, plus a fixed allowance for each inline image."""
-    if isinstance(content, str):
-        return estimate_text_tokens(content)
     tokens = 0
     images = 0
     for block in content:
@@ -64,7 +62,10 @@ def estimate_message_tokens(message: Message) -> int:
     if isinstance(message, (CompactionSummaryMessage, BranchSummaryMessage)):
         return estimate_text_tokens(message.summary)
 
-    if isinstance(message, (SystemMessage, UserMessage, ToolResultMessage)):
+    if isinstance(message, SystemMessage):
+        return estimate_text_tokens(message.content)
+
+    if isinstance(message, (UserMessage, ToolResultMessage)):
         return estimate_content_tokens(message.content)
 
     if isinstance(message, AssistantMessage):

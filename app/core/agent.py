@@ -37,7 +37,7 @@ from .events import (
     TurnEnd,
 )
 from .llm import StreamFn
-from .messages import AssistantMessage, Message, UserMessage
+from .messages import AssistantMessage, Message, TextContent, UserMessage
 from .tool_execution import AfterToolCall, BeforeToolCall
 from .tools.registry import Tool, ToolContext
 
@@ -177,7 +177,7 @@ class Agent:
 
 def _normalize(message: str | Message | list[Message], clock: Clock) -> list[Message]:
     if isinstance(message, str):
-        return [UserMessage(content=message, timestamp=clock.now())]
+        return [UserMessage(content=[TextContent(text=message)], timestamp=clock.now())]
     if isinstance(message, list):
         return list(message)
     return [message]

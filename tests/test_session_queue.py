@@ -11,7 +11,13 @@ import pytest
 from PIL import Image
 
 from app.agent import NotRunning, UnknownInput
-from app.core.messages import ImageContent, TextContent, ToolCallContent
+from app.core.messages import (
+    ImageContent,
+    TextContent,
+    ToolCallContent,
+    content_text,
+)
+from app.store.session import MessageEntry
 from tests.fakes import (
     FakeLLM,
     GatedLLM,
@@ -79,14 +85,16 @@ def test_a_steer_message_is_delivered_after_the_current_turn(
             "user",
             "assistant",
         ]
-        assert (await store.path(record.id))[3].message.content == "change of plan"
+        stored = (await store.path(record.id))[3]
+        assert isinstance(stored, MessageEntry)
+        assert content_text(stored.message.content) == "change of plan"
 
         assert [
-            message.content
+            content_text(message.content)
             for message in llm.requests[0]["messages"]
             if message.role == "user"
         ] == ["go"]
-        assert llm.requests[1]["messages"][-1].content == "change of plan"
+        assert content_text(llm.requests[1]["messages"][-1].content) == "change of plan"
 
     asyncio.run(scenario())
 
@@ -111,8 +119,8 @@ def test_only_one_queued_steer_message_enters_per_turn(tmp_path: Path) -> None:
         result = await run
 
         assert result.steps == 3
-        assert llm.requests[1]["messages"][-1].content == "first hint"
-        assert llm.requests[2]["messages"][-1].content == "second hint"
+        assert content_text(llm.requests[1]["messages"][-1].content) == "first hint"
+        assert content_text(llm.requests[2]["messages"][-1].content) == "second hint"
         assert (await conversation.input_state(first)).status == "done"
         assert (await conversation.input_state(second)).status == "done"
 
@@ -149,12 +157,12 @@ def test_a_follow_up_waits_until_the_agent_would_stop(tmp_path: Path) -> None:
         assert result.output == "after the queue"
         assert result.steps == 3
         assert [
-            message.content
+            content_text(message.content)
             for message in llm.requests[1]["messages"]
             if message.role == "user"
         ] == ["go"]
         assert [
-            message.content
+            content_text(message.content)
             for message in llm.requests[2]["messages"]
             if message.role == "user"
         ] == ["go", "and then say goodbye"]
@@ -212,7 +220,7 @@ def test_a_cancelled_run_gives_its_queue_back(tmp_path: Path) -> None:
 
         assert result.output == "next time"
         assert [
-            message.content
+            content_text(message.content)
             for message in llm.requests[-1]["messages"]
             if message.role == "user"
         ] == ["go\n\nagain"]

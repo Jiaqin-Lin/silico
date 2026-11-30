@@ -16,6 +16,7 @@ from app.core.messages import (
     ToolResultMessage,
     Usage,
     UserMessage,
+    content_text,
 )
 from app.store import (
     CompactionEntry,
@@ -56,7 +57,7 @@ def test_manual_compaction_writes_a_summary_entry(tmp_path: Path) -> None:
 
         result = await loop.compact(instructions="the open questions")
 
-        prompt = llm.requests[0]["messages"][1].content
+        prompt = content_text(llm.requests[0]["messages"][1].content)
         assert prompt.endswith("Additional focus: the open questions")
         path = await store.path(record.id)
         entry = path[-1]
@@ -76,7 +77,9 @@ def test_manual_compaction_writes_the_files_the_tools_declared(
     async def scenario() -> None:
         store = file_store(tmp_path / "sessions")
         record = await store.create(agent="test", cwd=str(tmp_path))
-        await store.append(record.id, entries(UserMessage(content="work on files")))
+        await store.append(
+            record.id, entries(UserMessage(content=[TextContent(text="work on files")]))
+        )
         await store.append(
             record.id,
             entries(
@@ -92,13 +95,22 @@ def test_manual_compaction_writes_the_files_the_tools_declared(
         await store.append(
             record.id,
             entries(
-                ToolResultMessage(tool_call_id="c1", tool_name="look", content="seen"),
                 ToolResultMessage(
-                    tool_call_id="c2", tool_name="change", content="changed"
+                    tool_call_id="c1",
+                    tool_name="look",
+                    content=[TextContent(text="seen")],
+                ),
+                ToolResultMessage(
+                    tool_call_id="c2",
+                    tool_name="change",
+                    content=[TextContent(text="changed")],
                 ),
             ),
         )
-        await store.append(record.id, entries(UserMessage(content="keep this turn")))
+        await store.append(
+            record.id,
+            entries(UserMessage(content=[TextContent(text="keep this turn")])),
+        )
 
         loop, _ = loop_for(
             store,
@@ -285,7 +297,7 @@ def test_going_over_the_threshold_compacts_before_the_request(tmp_path: Path) ->
         assert "summarization assistant" in llm.requests[0]["messages"][0].content
         sent = llm.requests[1]["messages"]
         assert isinstance(sent[1], CompactionSummaryMessage)
-        assert sent[2].content == "third question"
+        assert content_text(sent[2].content) == "third question"
 
         assert [message.role for message in project(await store.path(record.id))] == [
             "compactionSummary",
@@ -342,7 +354,7 @@ def test_the_system_prompt_counts_toward_the_threshold(tmp_path: Path) -> None:
             await store.append(
                 record.id,
                 entries(
-                    UserMessage(content=f"q{turn}"),
+                    UserMessage(content=[TextContent(text=f"q{turn}")]),
                     assistant(TextContent(text="a" * 20)),
                 ),
             )
@@ -421,7 +433,7 @@ def test_an_overflow_error_is_compacted_and_retried_once(tmp_path: Path) -> None
             "compactionSummary",
             "user",
         ]
-        assert retried[-1].content == "third question"
+        assert content_text(retried[-1].content) == "third question"
 
     asyncio.run(scenario())
 

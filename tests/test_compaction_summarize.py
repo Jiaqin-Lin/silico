@@ -13,6 +13,7 @@ from app.core.messages import (
     ToolResultMessage,
     Usage,
     UserMessage,
+    content_text,
 )
 from tests.fakes import FakeLLM, assistant, declared_registry
 from tests.helpers import SUMMARY
@@ -22,7 +23,7 @@ def test_the_summary_prompt_serializes_the_conversation() -> None:
     async def scenario() -> None:
         preparation = Preparation(
             messages=[
-                UserMessage(content="read the file"),
+                UserMessage(content=[TextContent(text="read the file")]),
                 AssistantMessage(
                     content=[
                         TextContent(text="reading"),
@@ -31,7 +32,9 @@ def test_the_summary_prompt_serializes_the_conversation() -> None:
                     model="m",
                 ),
                 ToolResultMessage(
-                    tool_call_id="c1", tool_name="read", content="x" * 2500
+                    tool_call_id="c1",
+                    tool_name="read",
+                    content=[TextContent(text="x" * 2500)],
                 ),
             ],
             first_kept_entry_id="u1",
@@ -46,7 +49,7 @@ def test_the_summary_prompt_serializes_the_conversation() -> None:
         assert request["tools"] is None
         assert request["messages"][0].role == "system"
         assert "summarization assistant" in request["messages"][0].content
-        prompt = request["messages"][1].content
+        prompt = content_text(request["messages"][1].content)
         assert "<conversation>" in prompt
         assert "[User]: read the file" in prompt
         assert '[Assistant tool calls]: read(path="a")' in prompt
@@ -60,7 +63,7 @@ def test_the_summary_prompt_serializes_the_conversation() -> None:
 def test_custom_instructions_focus_an_update() -> None:
     async def scenario() -> None:
         preparation = Preparation(
-            messages=[UserMessage(content="hello")],
+            messages=[UserMessage(content=[TextContent(text="hello")])],
             first_kept_entry_id="u1",
             previous_summary=SUMMARY,
             tokens_before=10,
@@ -69,7 +72,7 @@ def test_custom_instructions_focus_an_update() -> None:
 
         await summarize(llm, preparation, instructions="the failing tests")
 
-        prompt = llm.requests[0]["messages"][1].content
+        prompt = content_text(llm.requests[0]["messages"][1].content)
         assert "<previous-summary>" in prompt
         assert "PRESERVE all existing information" in prompt
         assert prompt.endswith("Additional focus: the failing tests")
@@ -81,7 +84,7 @@ def test_the_summary_lists_the_files_the_dropped_tools_touched() -> None:
     async def scenario() -> None:
         preparation = Preparation(
             messages=[
-                UserMessage(content="work on the files"),
+                UserMessage(content=[TextContent(text="work on the files")]),
                 AssistantMessage(
                     content=[
                         ToolCallContent(
@@ -151,7 +154,7 @@ def test_file_tracking_comes_from_the_declaration_not_the_tool_name() -> None:
 def test_a_second_summary_carries_the_first_ones_files() -> None:
     async def scenario() -> None:
         preparation = Preparation(
-            messages=[UserMessage(content="the next turns")],
+            messages=[UserMessage(content=[TextContent(text="the next turns")])],
             first_kept_entry_id="u2",
             previous_summary=SUMMARY,
             tokens_before=10,
@@ -212,7 +215,7 @@ def test_the_summary_prompt_does_not_carry_image_payloads() -> None:
 
         await summarize(llm, preparation)
 
-        prompt = llm.requests[0]["messages"][1].content
+        prompt = content_text(llm.requests[0]["messages"][1].content)
         assert "what is this" in prompt
         assert "a picture" in prompt
         assert "c2VjcmV0" not in prompt

@@ -5,7 +5,7 @@ from __future__ import annotations
 import asyncio
 from pathlib import Path
 
-from app.core.messages import CompactionSummaryMessage, UserMessage
+from app.core.messages import CompactionSummaryMessage, TextContent, UserMessage
 from app.store import ContextEditEntry, FileSessionStore, project, project_entries
 from tests.fakes import compaction_row, entries, file_store, sequence_timestamp
 from tests.helpers import SUMMARY, seed
@@ -62,9 +62,11 @@ def test_a_newer_summary_replaces_the_older_one(tmp_path: Path) -> None:
         session_id = await seed(store, turns=2)
         path = await store.path(session_id)
         await summarize(store, session_id, "the first summary", path[2].id)
-        kept = (await store.append(session_id, entries(UserMessage(content="next"))))[
-            0
-        ].id
+        kept = (
+            await store.append(
+                session_id, entries(UserMessage(content=[TextContent(text="next")]))
+            )
+        )[0].id
         second = await summarize(store, session_id, "the second summary", kept)
 
         projected = project_entries(await store.path(session_id))

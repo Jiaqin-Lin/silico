@@ -20,6 +20,7 @@ from app.core.messages import (
     ToolCallContent,
     ToolResultMessage,
     UserMessage,
+    content_text,
     is_aborted,
 )
 from tests.fakes import (
@@ -104,7 +105,10 @@ def test_tool_results_keep_the_order_of_the_calls() -> None:
             if isinstance(message, ToolResultMessage)
         ]
         assert [result.tool_call_id for result in results] == ["c1", "c2"]
-        assert [result.content for result in results] == ["echo: a", "echo: b"]
+        assert [content_text(result.content) for result in results] == [
+            "echo: a",
+            "echo: b",
+        ]
         assert recorder == [
             {"tool": "echo", "text": "a"},
             {"tool": "echo", "text": "b"},
@@ -155,7 +159,10 @@ def test_a_follow_up_keeps_the_run_alive_after_a_plain_answer() -> None:
 
         await agent.prompt("go")
 
-        assert llm.requests[1]["messages"][-1].content == "say one more thing"
+        assert (
+            content_text(llm.requests[1]["messages"][-1].content)
+            == "say one more thing"
+        )
         assert [message.role for message in agent.state.messages] == [
             "user",
             "assistant",
@@ -210,7 +217,7 @@ def test_a_second_prompt_while_streaming_is_refused() -> None:
 
         release.set()
         await task
-        assert agent.state.messages[0].content == "first"
+        assert content_text(agent.state.messages[0].content) == "first"
 
     asyncio.run(scenario())
 
@@ -266,4 +273,4 @@ def test_every_subscriber_sees_every_event() -> None:
 
 
 async def _drain(queue: list[str]) -> list[UserMessage]:
-    return [UserMessage(content=queue.pop(0))] if queue else []
+    return [UserMessage(content=[TextContent(text=queue.pop(0))])] if queue else []

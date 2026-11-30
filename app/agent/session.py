@@ -40,6 +40,7 @@ from app.core.messages import (
     ImageContent,
     Message,
     SystemMessage,
+    TextContent,
     ToolResultMessage,
     Usage,
     UserMessage,
@@ -638,7 +639,7 @@ class AgentSession:
                     message=ToolResultMessage(
                         tool_call_id=call.id,
                         tool_name=call.name,
-                        content=INTERRUPTED_TOOL_RESULT,
+                        content=[TextContent(text=INTERRUPTED_TOOL_RESULT)],
                         is_error=True,
                     ),
                 )

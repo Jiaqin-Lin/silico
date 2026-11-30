@@ -10,7 +10,7 @@ from app.agent.compaction import (
     collect_branch_entries,
     summarize_branch,
 )
-from app.core.messages import SystemMessage, TextContent, UserMessage
+from app.core.messages import SystemMessage, TextContent, UserMessage, content_text
 from tests.fakes import FakeLLM, assistant, entries, file_store
 from tests.helpers import SUMMARY, seed
 
@@ -19,10 +19,10 @@ def test_a_system_message_does_not_take_the_branch_token_budget() -> None:
     async def scenario() -> None:
         branch = BranchPreparation(
             entries=[
-                *entries(UserMessage(content="old question")),
+                *entries(UserMessage(content=[TextContent(text="old question")])),
                 *entries(assistant(TextContent(text="old answer"))),
                 *entries(SystemMessage(content="x" * 1000)),
-                *entries(UserMessage(content="new question")),
+                *entries(UserMessage(content=[TextContent(text="new question")])),
                 *entries(assistant(TextContent(text="new answer"))),
             ],
             common_ancestor_id=None,
@@ -31,7 +31,7 @@ def test_a_system_message_does_not_take_the_branch_token_budget() -> None:
 
         await summarize_branch(llm, branch, token_budget=250)
 
-        prompt = llm.requests[0]["messages"][1].content
+        prompt = content_text(llm.requests[0]["messages"][1].content)
         assert "old question" in prompt
         assert "new question" in prompt
         assert "x" * 1000 not in prompt
@@ -76,7 +76,7 @@ def test_a_branch_point_after_the_first_turn_shares_only_the_question(
         store = file_store(tmp_path / "sessions")
         record = await store.create(agent="tester", cwd="/work")
         first = await store.append(
-            record.id, entries(UserMessage(content="the question"))
+            record.id, entries(UserMessage(content=[TextContent(text="the question")]))
         )
         second = await store.append(record.id, entries(assistant()))
 

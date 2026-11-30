@@ -8,7 +8,7 @@ from pathlib import Path
 import pytest
 
 from app.agent import NotABranchPoint, SessionBusy
-from app.core.messages import TextContent, ToolCallContent, UserMessage
+from app.core.messages import TextContent, ToolCallContent, UserMessage, content_text
 from app.store import UnknownEntry
 from tests.checks import assert_no_question_below_a_question
 from tests.fakes import (
@@ -158,7 +158,9 @@ def test_tree_refuses_an_entry_from_another_session(tmp_path: Path) -> None:
         store = file_store(tmp_path / "sessions")
         first = await store.create(agent="test", cwd=str(tmp_path))
         second = await store.create(agent="test", cwd=str(tmp_path))
-        await store.append(first.id, entries(UserMessage(content="hi")))
+        await store.append(
+            first.id, entries(UserMessage(content=[TextContent(text="hi")]))
+        )
         session = session_for(
             store,
             first,
@@ -205,7 +207,7 @@ def test_treeing_from_an_aborted_answer_is_allowed(tmp_path: Path) -> None:
 
         sent = llm.requests[-1]["messages"]
         assert [message.role for message in sent] == ["system", "user"]
-        assert sent[1].content == "first\n\nask it differently"
+        assert content_text(sent[1].content) == "first\n\nask it differently"
 
     asyncio.run(scenario())
 

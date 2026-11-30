@@ -64,7 +64,7 @@ class ImageContent(BaseModel):
 
 
 ContentBlock = Annotated[TextContent | ImageContent, Field(discriminator="type")]
-Content = str | list[ContentBlock]
+Content = list[ContentBlock]
 
 
 class ThinkingContent(BaseModel):
@@ -205,22 +205,13 @@ def is_aborted(message: Message) -> bool:
     return isinstance(message, AssistantMessage) and message.stop_reason == "aborted"
 
 
-def content_blocks(content: Content) -> list[ContentBlock]:
-    """The content as blocks; a bare string is one text block."""
-    return [TextContent(text=content)] if isinstance(content, str) else list(content)
-
-
 def content_text(content: Content) -> str:
     """The text in `content`; image payloads are never included."""
-    if isinstance(content, str):
-        return content
     return "\n".join(block.text for block in content if isinstance(block, TextContent))
 
 
 def image_blocks(content: Content) -> list[ImageContent]:
     """The image blocks in `content`, in the order they were written."""
-    if isinstance(content, str):
-        return []
     return [block for block in content if isinstance(block, ImageContent)]
 
 
@@ -243,7 +234,6 @@ __all__ = [
     "ToolResultMessage",
     "Usage",
     "UserMessage",
-    "content_blocks",
     "content_text",
     "image_blocks",
     "is_aborted",

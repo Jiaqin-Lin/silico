@@ -556,6 +556,16 @@ def _entry_line(entry: Entry) -> bytes:
     return (json.dumps(record, ensure_ascii=False) + "\n").encode("utf-8")
 
 
+def _with_block_content(message: dict[str, Any]) -> dict[str, Any]:
+    """Read old text-only content as one text block; the model has one shape."""
+    if message.get("role") not in ("user", "toolResult"):
+        return message
+    content = message.get("content")
+    if not isinstance(content, str):
+        return message
+    return {**message, "content": [{"type": "text", "text": content}]}
+
+
 def _entry_from_record(record: dict[str, Any], path: Path) -> Entry:
     kind = record.get("type")
     identifier = record.get("id")
@@ -574,7 +584,7 @@ def _entry_from_record(record: dict[str, Any], path: Path) -> Entry:
             id=identifier,
             parent_id=parent_id,
             timestamp=timestamp,
-            message=_MESSAGE.validate_python(message),
+            message=_MESSAGE.validate_python(_with_block_content(message)),
         )
     if kind == "compaction":
         return CompactionEntry(

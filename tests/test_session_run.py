@@ -24,6 +24,7 @@ from app.core.messages import (
     ToolResultMessage,
     Usage,
     UserMessage,
+    content_text,
     is_aborted,
 )
 from app.llm import ConfigError, LLMConfig, ProviderConfig
@@ -198,7 +199,7 @@ def test_tool_call_runs_and_feeds_result_back(tmp_path: Path) -> None:
         ]
         tool_message = path[3].message
         assert isinstance(tool_message, ToolResultMessage)
-        assert tool_message.content == "echo: hi"
+        assert content_text(tool_message.content) == "echo: hi"
         assert tool_message.details == "echo: hi"
         assert tool_message.is_error is False
 
@@ -241,7 +242,7 @@ def test_registered_but_unselected_tool_is_rejected(tmp_path: Path) -> None:
         tool_message = (await store.path(session.id))[3].message
         assert isinstance(tool_message, ToolResultMessage)
         assert tool_message.is_error is True
-        assert "unknown tool 'other'" in tool_message.content
+        assert "unknown tool 'other'" in content_text(tool_message.content)
 
     asyncio.run(scenario())
 
@@ -348,7 +349,7 @@ def test_truncated_reply_does_not_execute_tool_calls(tmp_path: Path) -> None:
         tool_message = (await store.path(session.id))[3].message
         assert isinstance(tool_message, ToolResultMessage)
         assert tool_message.is_error is True
-        assert "output token limit" in tool_message.content
+        assert "output token limit" in content_text(tool_message.content)
 
     asyncio.run(scenario())
 
@@ -381,7 +382,7 @@ def test_bad_tool_arguments_are_reported_without_running(tmp_path: Path) -> None
         tool_message = (await store.path(session.id))[3].message
         assert isinstance(tool_message, ToolResultMessage)
         assert tool_message.is_error is True
-        assert "bad json" in tool_message.content
+        assert "bad json" in content_text(tool_message.content)
 
     asyncio.run(scenario())
 
@@ -520,7 +521,7 @@ def test_the_turn_after_a_cancellation_merges_the_questions(
         assert path[4].message.text == "second answer"
         sent = llm.requests[0]["messages"]
         assert [message.role for message in sent] == ["system", "user"]
-        assert sent[1].content == "first\n\nsecond"
+        assert content_text(sent[1].content) == "first\n\nsecond"
 
         await assert_no_question_below_a_question(store, record.id)
 
@@ -565,7 +566,9 @@ def test_a_round_cut_off_before_its_tools_does_not_hide_later_turns(
     async def scenario() -> None:
         store = file_store(tmp_path / "sessions")
         record = await store.create(agent="test", cwd=str(tmp_path))
-        await store.append(record.id, entries(UserMessage(content="do it")))
+        await store.append(
+            record.id, entries(UserMessage(content=[TextContent(text="do it")]))
+        )
         # What a run cancelled mid-tool leaves behind: a call with no result.
         await store.append(
             record.id,
@@ -577,7 +580,9 @@ def test_a_round_cut_off_before_its_tools_does_not_hide_later_turns(
             ),
         )
         # The conversation moved on, so the cut-off round is no longer the tail.
-        await store.append(record.id, entries(UserMessage(content="again")))
+        await store.append(
+            record.id, entries(UserMessage(content=[TextContent(text="again")]))
+        )
         await store.append(record.id, entries(assistant(TextContent(text="ok"))))
 
         llm = FakeLLM([assistant(TextContent(text="third answer"))])
@@ -598,9 +603,9 @@ def test_a_round_cut_off_before_its_tools_does_not_hide_later_turns(
             "assistant",
             "user",
         ]
-        assert sent[1].content == "do it\n\nagain"
+        assert content_text(sent[1].content) == "do it\n\nagain"
         assert sent[2].text == "ok"
-        assert sent[3].content == "third"
+        assert content_text(sent[3].content) == "third"
 
     asyncio.run(scenario())
 
@@ -609,7 +614,9 @@ def test_a_partly_answered_tool_round_is_dropped_whole(tmp_path: Path) -> None:
     async def scenario() -> None:
         store = file_store(tmp_path / "sessions")
         record = await store.create(agent="test", cwd=str(tmp_path))
-        await store.append(record.id, entries(UserMessage(content="do both")))
+        await store.append(
+            record.id, entries(UserMessage(content=[TextContent(text="do both")]))
+        )
         await store.append(
             record.id,
             entries(
@@ -624,10 +631,14 @@ def test_a_partly_answered_tool_round_is_dropped_whole(tmp_path: Path) -> None:
         await store.append(
             record.id,
             entries(
-                ToolResultMessage(tool_call_id="c1", tool_name="echo", content="a")
+                ToolResultMessage(
+                    tool_call_id="c1", tool_name="echo", content=[TextContent(text="a")]
+                )
             ),
         )
-        await store.append(record.id, entries(UserMessage(content="next")))
+        await store.append(
+            record.id, entries(UserMessage(content=[TextContent(text="next")]))
+        )
         await store.append(record.id, entries(assistant(TextContent(text="after"))))
 
         llm = FakeLLM([assistant(TextContent(text="third"))])
@@ -649,9 +660,9 @@ def test_a_partly_answered_tool_round_is_dropped_whole(tmp_path: Path) -> None:
             "assistant",
             "user",
         ]
-        assert sent[1].content == "do both\n\nnext"
+        assert content_text(sent[1].content) == "do both\n\nnext"
         assert sent[2].text == "after"
-        assert sent[3].content == "third"
+        assert content_text(sent[3].content) == "third"
 
     asyncio.run(scenario())
 
@@ -869,9 +880,8 @@ def test_an_invalid_image_becomes_a_text_hint(tmp_path: Path) -> None:
             if isinstance(entry, MessageEntry)
             and isinstance(entry.message, UserMessage)
         )
-        assert isinstance(user.content, str)
-        assert INVALID_BASE64 in user.content
-        assert user.content.startswith("look")
+        assert INVALID_BASE64 in content_text(user.content)
+        assert content_text(user.content).startswith("look")
 
     asyncio.run(scenario())
 

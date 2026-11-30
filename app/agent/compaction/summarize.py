@@ -11,7 +11,7 @@ from collections.abc import Sequence
 from dataclasses import dataclass
 
 from app.core.llm import StreamFn, StreamOptions, StreamRequest
-from app.core.messages import AssistantMessage, SystemMessage, UserMessage
+from app.core.messages import AssistantMessage, SystemMessage, TextContent, UserMessage
 from app.core.tools import Tool
 from app.llm.errors import is_context_overflow
 
@@ -86,7 +86,7 @@ async def complete_summary(
         StreamRequest(
             messages=[
                 SystemMessage(content=SUMMARIZATION_SYSTEM_PROMPT),
-                UserMessage(content=prompt),
+                UserMessage(content=[TextContent(text=prompt)]),
             ],
             options=StreamOptions(model=model),
         )

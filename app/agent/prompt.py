@@ -8,7 +8,7 @@ import binascii
 from collections.abc import Sequence
 
 from app.core.images import ImageFailed, process_image
-from app.core.messages import Content, ImageContent, TextContent
+from app.core.messages import Content, ContentBlock, ImageContent, TextContent
 
 INVALID_BASE64 = "[Image omitted: invalid base64 image data.]"
 
@@ -23,10 +23,8 @@ async def prepare_attachments(
 
 
 def user_content(text: str, images: Sequence[ImageContent]) -> Content:
-    """A user message's content: text alone, or text followed by its images."""
-    if not images:
-        return text
-    blocks = [TextContent(text=text)] if text else []
+    """A user message's content: its text, if any, followed by its images."""
+    blocks: list[ContentBlock] = [TextContent(text=text)] if text else []
     blocks.extend(images)
     return blocks
 

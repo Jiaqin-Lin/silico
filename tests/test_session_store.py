@@ -71,7 +71,8 @@ def test_append_chains_entries_and_advances_the_leaf(tmp_path: Path) -> None:
         record = await store.create(agent="tester", cwd=CWD)
 
         first = await store.append(
-            record.id, entries(UserMessage(content="hi"), ids=["u1"])
+            record.id,
+            entries(UserMessage(content=[TextContent(text="hi")]), ids=["u1"]),
         )
         assert [(entry.id, entry.parent_id) for entry in first] == [("u1", None)]
         assert first[0].timestamp == moment
@@ -87,7 +88,9 @@ def test_append_chains_entries_and_advances_the_leaf(tmp_path: Path) -> None:
         both = await store.append(
             record.id,
             entries(
-                UserMessage(content="one"), UserMessage(content="two"), ids=["u2", "u3"]
+                UserMessage(content=[TextContent(text="one")]),
+                UserMessage(content=[TextContent(text="two")]),
+                ids=["u2", "u3"],
             ),
         )
         assert [(entry.id, entry.parent_id) for entry in both] == [
@@ -110,11 +113,16 @@ def test_path_can_stop_at_an_older_entry(tmp_path: Path) -> None:
     async def scenario() -> None:
         store = file_store(tmp_path / "sessions")
         record = await store.create(agent="tester", cwd=CWD)
-        await store.append(record.id, entries(UserMessage(content="q"), ids=["u1"]))
+        await store.append(
+            record.id, entries(UserMessage(content=[TextContent(text="q")]), ids=["u1"])
+        )
         await store.append(
             record.id, entries(assistant(TextContent(text="a")), ids=["a1"])
         )
-        await store.append(record.id, entries(UserMessage(content="next"), ids=["u2"]))
+        await store.append(
+            record.id,
+            entries(UserMessage(content=[TextContent(text="next")]), ids=["u2"]),
+        )
 
         assert [entry.id for entry in await store.path(record.id, up_to="a1")] == [
             "u1",
@@ -129,7 +137,9 @@ def test_set_leaf_leaves_the_other_branch_readable(tmp_path: Path) -> None:
     async def scenario() -> None:
         store = file_store(tmp_path / "sessions")
         record = await store.create(agent="tester", cwd=CWD)
-        await store.append(record.id, entries(UserMessage(content="q"), ids=["u1"]))
+        await store.append(
+            record.id, entries(UserMessage(content=[TextContent(text="q")]), ids=["u1"])
+        )
         await store.append(
             record.id, entries(assistant(TextContent(text="first")), ids=["a1"])
         )
@@ -154,7 +164,10 @@ def test_find_returns_the_session_in_its_workspace(tmp_path: Path) -> None:
     async def scenario() -> None:
         store = file_store(tmp_path / "sessions")
         record = await store.create(agent="tester", cwd=CWD)
-        await store.append(record.id, entries(UserMessage(content="hi"), ids=["u1"]))
+        await store.append(
+            record.id,
+            entries(UserMessage(content=[TextContent(text="hi")]), ids=["u1"]),
+        )
         await store.close()
 
         reopened = file_store(tmp_path / "sessions")
@@ -174,10 +187,16 @@ def test_list_is_newest_first_and_uses_the_latest_name(tmp_path: Path) -> None:
         clock = FixedClock()
         store = file_store(tmp_path / "sessions", clock=clock)
         older = await store.create(agent="tester", cwd=CWD)
-        await store.append(older.id, entries(UserMessage(content="one"), ids=["o1"]))
+        await store.append(
+            older.id,
+            entries(UserMessage(content=[TextContent(text="one")]), ids=["o1"]),
+        )
         clock.advance(1)
         newer = await store.create(agent="tester", cwd=CWD)
-        await store.append(newer.id, entries(UserMessage(content="two"), ids=["n1"]))
+        await store.append(
+            newer.id,
+            entries(UserMessage(content=[TextContent(text="two")]), ids=["n1"]),
+        )
         await store.append(
             newer.id,
             [
@@ -209,7 +228,10 @@ def test_delete_removes_the_session_and_its_entries(tmp_path: Path) -> None:
     async def scenario() -> None:
         store = file_store(tmp_path / "sessions")
         record = await store.create(agent="tester", cwd=CWD)
-        await store.append(record.id, entries(UserMessage(content="hi"), ids=["u1"]))
+        await store.append(
+            record.id,
+            entries(UserMessage(content=[TextContent(text="hi")]), ids=["u1"]),
+        )
 
         await store.delete(cwd=CWD, session_id=record.id)
 
@@ -225,10 +247,15 @@ def test_unknown_ids_are_refused(tmp_path: Path) -> None:
     async def scenario() -> None:
         store = file_store(tmp_path / "sessions")
         with pytest.raises(UnknownSession):
-            await store.append("nope", entries(UserMessage(content="hi")))
+            await store.append(
+                "nope", entries(UserMessage(content=[TextContent(text="hi")]))
+            )
 
         record = await store.create(agent="tester", cwd=CWD)
-        await store.append(record.id, entries(UserMessage(content="hi"), ids=["u1"]))
+        await store.append(
+            record.id,
+            entries(UserMessage(content=[TextContent(text="hi")]), ids=["u1"]),
+        )
 
         with pytest.raises(UnknownEntry):
             await store.path(record.id, up_to="missing")
@@ -247,17 +274,22 @@ def test_appending_an_existing_entry_changes_nothing(tmp_path: Path) -> None:
     async def scenario() -> None:
         store = file_store(tmp_path / "sessions")
         record = await store.create(agent="tester", cwd=CWD)
-        await store.append(record.id, entries(UserMessage(content="hi"), ids=["u1"]))
+        await store.append(
+            record.id,
+            entries(UserMessage(content=[TextContent(text="hi")]), ids=["u1"]),
+        )
 
         again = await store.append(
-            record.id, entries(UserMessage(content="hi"), ids=["u1"])
+            record.id,
+            entries(UserMessage(content=[TextContent(text="hi")]), ids=["u1"]),
         )
         assert again == []
         assert len(await store.path(record.id)) == 1
 
         with pytest.raises(EntryConflict):
             await store.append(
-                record.id, entries(UserMessage(content="other"), ids=["u1"])
+                record.id,
+                entries(UserMessage(content=[TextContent(text="other")]), ids=["u1"]),
             )
         await store.close()
 
@@ -269,7 +301,7 @@ def test_a_tool_result_is_an_ordinary_entry(tmp_path: Path) -> None:
         store = file_store(tmp_path / "sessions")
         record = await store.create(agent="tester", cwd=CWD)
         result = ToolResultMessage(
-            tool_call_id="c1", tool_name="echo", content="echo: hi"
+            tool_call_id="c1", tool_name="echo", content=[TextContent(text="echo: hi")]
         )
 
         await store.append(record.id, entries(result, ids=["t1"]))
@@ -286,7 +318,10 @@ def test_a_summary_keeps_its_boundary_and_its_sources(tmp_path: Path) -> None:
     async def scenario() -> None:
         store = file_store(tmp_path / "sessions")
         record = await store.create(agent="tester", cwd=CWD)
-        await store.append(record.id, entries(UserMessage(content="hi"), ids=["u1"]))
+        await store.append(
+            record.id,
+            entries(UserMessage(content=[TextContent(text="hi")]), ids=["u1"]),
+        )
         summary = compaction_row(
             CompactionSummaryMessage(
                 summary="## Goal\nkeep going",
@@ -328,8 +363,8 @@ def test_duplicate_ids_in_one_batch_are_refused(tmp_path: Path) -> None:
             await store.append(
                 record.id,
                 entries(
-                    UserMessage(content="one"),
-                    UserMessage(content="two"),
+                    UserMessage(content=[TextContent(text="one")]),
+                    UserMessage(content=[TextContent(text="two")]),
                     ids=["x", "x"],
                 ),
             )
@@ -347,7 +382,10 @@ def test_concurrent_appends_stay_on_one_chain(tmp_path: Path) -> None:
             *(
                 store.append(
                     record.id,
-                    entries(UserMessage(content=f"message {suffix}"), ids=[suffix]),
+                    entries(
+                        UserMessage(content=[TextContent(text=f"message {suffix}")]),
+                        ids=[suffix],
+                    ),
                 )
                 for suffix in ("a", "b", "c", "d")
             )

@@ -23,7 +23,6 @@ from app.core.messages import (
     ToolResultMessage,
     Usage,
     UserMessage,
-    content_blocks,
     content_text,
 )
 
@@ -79,12 +78,12 @@ def to_openai_messages(
 
 
 def _user_content(content: Content, images: ImageHandling) -> Any:
-    """A user message's content, as a plain string or OpenAI content parts."""
-    if isinstance(content, str):
-        return content
+    """A user message's content as OpenAI parts, a lone text part as its string."""
     blocks = content if images == "send" else _without_images(content, _NO_USER_IMAGE)
     parts = [_content_part(block) for block in blocks]
     parts = [part for part in parts if part.get("text") != ""]
+    if len(parts) == 1 and parts[0].get("type") == "text":
+        return parts[0]["text"]
     return parts or [{"type": "text", "text": "(empty message)"}]
 
 
@@ -98,7 +97,7 @@ def _tool_results(
 
     while index < len(messages) and isinstance(messages[index], ToolResultMessage):
         message = messages[index]
-        blocks = content_blocks(message.content)
+        blocks = message.content
         if images == "placeholder":
             blocks = _without_images(message.content, _NO_TOOL_IMAGE)
         text = content_text(blocks).strip()
@@ -146,7 +145,7 @@ def _without_images(content: Content, placeholder: str) -> list[ContentBlock]:
     """Replace each run of images with one text block naming what was dropped."""
     replaced: list[ContentBlock] = []
     previous_was_placeholder = False
-    for block in content_blocks(content):
+    for block in content:
         if isinstance(block, ImageContent):
             if not previous_was_placeholder:
                 replaced.append(TextContent(text=placeholder))

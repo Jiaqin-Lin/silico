@@ -73,7 +73,10 @@ def test_complete_sends_the_expected_request(monkeypatch: Any) -> None:
 
     async def scenario() -> None:
         message = await client.complete(
-            [SystemMessage(content="sys"), UserMessage(content="hi")],
+            [
+                SystemMessage(content="sys"),
+                UserMessage(content=[TextContent(text="hi")]),
+            ],
             tools=[
                 {
                     "type": "function",
@@ -114,7 +117,7 @@ def test_complete_without_tools_omits_tool_choice(monkeypatch: Any) -> None:
     client = LLMClient(fake_config(max_retries=0))
 
     async def scenario() -> None:
-        await client.complete([UserMessage(content="hi")])
+        await client.complete([UserMessage(content=[TextContent(text="hi")])])
 
     asyncio.run(scenario())
 
@@ -132,7 +135,7 @@ def test_complete_turns_exceptions_into_an_error_message(monkeypatch: Any) -> No
     client = LLMClient(fake_config(max_retries=0))
 
     async def scenario() -> None:
-        message = await client.complete([UserMessage(content="hi")])
+        message = await client.complete([UserMessage(content=[TextContent(text="hi")])])
 
         assert message.stop_reason == "error"
         assert message.error_message == "RuntimeError: network down"
@@ -192,7 +195,9 @@ def test_streaming_reports_deltas_and_returns_the_whole_message(
         seen.append((delta.kind, delta.text))
 
     async def scenario() -> None:
-        message = await client.complete([UserMessage(content="hi")], on_delta=on_delta)
+        message = await client.complete(
+            [UserMessage(content=[TextContent(text="hi")])], on_delta=on_delta
+        )
 
         assert message.text == "hello"
         assert message.thinking == "thinking hard"
@@ -229,7 +234,7 @@ def test_a_stream_that_breaks_keeps_what_arrived(monkeypatch: Any) -> None:
 
     async def scenario() -> None:
         message = await client.complete(
-            [UserMessage(content="hi")], on_delta=lambda delta: None
+            [UserMessage(content=[TextContent(text="hi")])], on_delta=lambda delta: None
         )
 
         assert message.text == "par"
@@ -251,7 +256,7 @@ def test_a_stream_that_breaks_before_any_chunk_is_a_plain_error(
 
     async def scenario() -> None:
         message = await client.complete(
-            [UserMessage(content="hi")], on_delta=lambda delta: None
+            [UserMessage(content=[TextContent(text="hi")])], on_delta=lambda delta: None
         )
 
         assert message.content == []
@@ -273,7 +278,7 @@ def test_without_a_delta_handler_the_request_does_not_stream(monkeypatch: Any) -
     client = LLMClient(fake_config(max_retries=0))
 
     async def scenario() -> None:
-        await client.complete([UserMessage(content="hi")])
+        await client.complete([UserMessage(content=[TextContent(text="hi")])])
 
     asyncio.run(scenario())
 
@@ -292,7 +297,9 @@ def test_missing_usage_is_estimated_and_marked(monkeypatch: Any) -> None:
     client = LLMClient(fake_config(max_retries=0))
 
     async def scenario() -> None:
-        message = await client.complete([UserMessage(content="a" * 70)])
+        message = await client.complete(
+            [UserMessage(content=[TextContent(text="a" * 70)])]
+        )
 
         assert message.usage.estimated is True
         assert message.usage.input_tokens == 20
@@ -312,7 +319,9 @@ def test_reported_usage_is_never_replaced_by_an_estimate(monkeypatch: Any) -> No
     client = LLMClient(fake_config(max_retries=0))
 
     async def scenario() -> None:
-        message = await client.complete([UserMessage(content="a" * 700)])
+        message = await client.complete(
+            [UserMessage(content=[TextContent(text="a" * 700)])]
+        )
 
         assert message.usage.estimated is False
         assert message.usage.total_tokens == 10
@@ -341,7 +350,7 @@ def test_reasoning_effort_drops_temperature(monkeypatch: Any) -> None:
     )
 
     async def scenario() -> None:
-        await client.complete([UserMessage(content="hi")])
+        await client.complete([UserMessage(content=[TextContent(text="hi")])])
 
     asyncio.run(scenario())
 
@@ -375,8 +384,10 @@ def test_switching_model_switches_its_key_and_base_url(monkeypatch: Any) -> None
     )
 
     async def scenario() -> None:
-        await client.complete([UserMessage(content="hi")])
-        await client.complete([UserMessage(content="hi")], model="openai/gpt-4o-mini")
+        await client.complete([UserMessage(content=[TextContent(text="hi")])])
+        await client.complete(
+            [UserMessage(content=[TextContent(text="hi")])], model="openai/gpt-4o-mini"
+        )
 
     asyncio.run(scenario())
 
@@ -400,7 +411,9 @@ def test_an_unroutable_model_is_refused_before_the_request(monkeypatch: Any) -> 
     client = LLMClient(fake_config(max_retries=0))
 
     async def scenario() -> None:
-        await client.complete([UserMessage(content="hi")], model="openai/gpt-4o-mini")
+        await client.complete(
+            [UserMessage(content=[TextContent(text="hi")])], model="openai/gpt-4o-mini"
+        )
 
     with pytest.raises(ConfigError, match="openai"):
         asyncio.run(scenario())
@@ -415,7 +428,9 @@ def test_an_unknown_model_is_refused_before_the_request(monkeypatch: Any) -> Non
     client = LLMClient(fake_config(max_retries=0))
 
     async def scenario() -> None:
-        await client.complete([UserMessage(content="hi")], model="fake/unknown")
+        await client.complete(
+            [UserMessage(content=[TextContent(text="hi")])], model="fake/unknown"
+        )
 
     with pytest.raises(ConfigError, match="not in the models file"):
         asyncio.run(scenario())
@@ -434,7 +449,9 @@ def test_a_thinking_level_overrides_the_global_reasoning_effort(
     client = LLMClient(fake_config(temperature=0.7, extra={"reasoning_effort": "low"}))
 
     async def scenario() -> None:
-        await client.complete([UserMessage(content="hi")], thinking_level="max")
+        await client.complete(
+            [UserMessage(content=[TextContent(text="hi")])], thinking_level="max"
+        )
 
     asyncio.run(scenario())
 
@@ -455,7 +472,9 @@ def test_thinking_level_off_sends_no_reasoning_parameters(
     client = LLMClient(fake_config(temperature=0.7, extra={"reasoning_effort": "high"}))
 
     async def scenario() -> None:
-        await client.complete([UserMessage(content="hi")], thinking_level="off")
+        await client.complete(
+            [UserMessage(content=[TextContent(text="hi")])], thinking_level="off"
+        )
 
     asyncio.run(scenario())
 

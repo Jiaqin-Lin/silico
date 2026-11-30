@@ -27,6 +27,7 @@ from .messages import (
     AssistantMessage,
     Content,
     Message,
+    TextContent,
     ToolCallContent,
     ToolResultMessage,
     content_text,
@@ -148,8 +149,9 @@ async def execute_one(
 ) -> ToolResult:
     if call.arguments_error:
         return ToolResult(
-            content=f"tool call '{call.name}' has invalid arguments: "
-            f"{call.arguments_error}",
+            content=_text(
+                f"tool call '{call.name}' has invalid arguments: {call.arguments_error}"
+            ),
             is_error=True,
         )
 
@@ -161,7 +163,7 @@ async def execute_one(
         arguments = tool.args_model.model_validate(call.arguments)
     except ValidationError as exc:
         return ToolResult(
-            content=_invalid_arguments(call.name, exc),
+            content=_text(_invalid_arguments(call.name, exc)),
             is_error=True,
         )
 
@@ -176,7 +178,7 @@ async def execute_one(
         )
         if decision is not None and decision.block:
             return ToolResult(
-                content=decision.reason or "tool execution was blocked",
+                content=_text(decision.reason or "tool execution was blocked"),
                 is_error=True,
             )
 
@@ -229,7 +231,7 @@ async def fail_tool_calls_from_truncated_message(
             )
         )
         result = ToolResult(
-            content=(
+            content=_text(
                 f"tool call '{call.name}' was not executed: the response hit the "
                 "output token limit, so its arguments may be truncated. Re-issue "
                 "the tool call with complete arguments."
@@ -240,7 +242,7 @@ async def fail_tool_calls_from_truncated_message(
             ToolExecutionEnd(
                 tool_call_id=call.id,
                 tool_name=call.name,
-                content=result.content,
+                content=content_text(result.content),
                 is_error=True,
             )
         )
@@ -317,13 +319,15 @@ async def _run_tool(
         else:
             detail = "the sync handler runs in a worker thread and cannot be stopped"
         return ToolResult(
-            content=f"tool '{tool.name}' timed out after {tool.timeout_s}s: {detail}",
+            content=_text(
+                f"tool '{tool.name}' timed out after {tool.timeout_s}s: {detail}"
+            ),
             is_error=True,
             duration_ms=elapsed_ms(),
         )
     except ToolFailure as exc:
         return ToolResult(
-            content=exc.content,
+            content=_text(exc.content),
             is_error=True,
             details=exc.details,
             duration_ms=elapsed_ms(),
@@ -331,14 +335,14 @@ async def _run_tool(
     except ValueError as exc:
         logger.info("tool '%s' rejected the inputs: %s", tool.name, exc)
         return ToolResult(
-            content=f"tool '{tool.name}' rejected the inputs: {exc}",
+            content=_text(f"tool '{tool.name}' rejected the inputs: {exc}"),
             is_error=True,
             duration_ms=elapsed_ms(),
         )
     except Exception as exc:
         logger.exception("tool '%s' raised", tool.name)
         return ToolResult(
-            content=f"tool '{tool.name}' failed: {type(exc).__name__}: {exc}",
+            content=_text(f"tool '{tool.name}' failed: {type(exc).__name__}: {exc}"),
             is_error=True,
             duration_ms=elapsed_ms(),
         )
@@ -358,7 +362,7 @@ async def _run_tool(
         except Exception as exc:
             logger.exception("tool '%s' returned unserializable output", tool.name)
             return ToolResult(
-                content=(
+                content=_text(
                     f"tool '{tool.name}' returned unserializable output: "
                     f"{type(exc).__name__}: {exc}"
                 ),
@@ -366,7 +370,12 @@ async def _run_tool(
                 duration_ms=elapsed_ms(),
             )
 
-    return ToolResult(content=content, details=output, duration_ms=elapsed_ms())
+    return ToolResult(content=_text(content), details=output, duration_ms=elapsed_ms())
+
+
+def _text(message: str) -> Content:
+    """A tool's own words, as the blocks every message carries."""
+    return [TextContent(text=message)]
 
 
 def _unknown_tool(name: str, available: Iterable[str]) -> ToolResult:
@@ -374,7 +383,7 @@ def _unknown_tool(name: str, available: Iterable[str]) -> ToolResult:
     detail = (
         f"available tools: {', '.join(names)}" if names else "no tools are available"
     )
-    return ToolResult(content=f"unknown tool '{name}', {detail}", is_error=True)
+    return ToolResult(content=_text(f"unknown tool '{name}', {detail}"), is_error=True)
 
 
 def _invalid_arguments(name: str, error: ValidationError) -> str:

@@ -28,10 +28,14 @@ def test_text_estimate_rounds_up() -> None:
 
 def test_every_message_role_is_counted() -> None:
     assert estimate_message_tokens(SystemMessage(content="a" * 7)) == 2
-    assert estimate_message_tokens(UserMessage(content="a" * 7)) == 2
+    assert (
+        estimate_message_tokens(UserMessage(content=[TextContent(text="a" * 7)])) == 2
+    )
     assert (
         estimate_message_tokens(
-            ToolResultMessage(tool_call_id="c1", tool_name="echo", content="a" * 7)
+            ToolResultMessage(
+                tool_call_id="c1", tool_name="echo", content=[TextContent(text="a" * 7)]
+            )
         )
         == 2
     )
@@ -58,7 +62,10 @@ def test_tool_specs_are_counted() -> None:
 
 
 def test_a_whole_conversation_adds_up() -> None:
-    messages = [SystemMessage(content="a" * 7), UserMessage(content="a" * 7)]
+    messages = [
+        SystemMessage(content="a" * 7),
+        UserMessage(content=[TextContent(text="a" * 7)]),
+    ]
 
     assert estimate_messages_tokens(messages) == 4
 

@@ -54,7 +54,7 @@ def test_a_resized_image_appends_its_dimension_hint() -> None:
 def test_user_content_is_a_string_without_images_and_blocks_with_them() -> None:
     image = ImageContent(data="aGVsbG8=", mime_type="image/png")
 
-    assert user_content("hello", ()) == "hello"
+    assert user_content("hello", ()) == [TextContent(text="hello")]
     assert user_content("look", (image,)) == [
         TextContent(text="look"),
         image,

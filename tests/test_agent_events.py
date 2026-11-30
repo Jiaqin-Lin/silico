@@ -48,7 +48,10 @@ def test_an_unknown_tag_is_rejected_at_the_boundary() -> None:
 
 def test_a_tool_result_round_trips_through_the_union() -> None:
     message = ToolResultMessage(
-        tool_call_id="c1", tool_name="echo", content="hi", details={"lines": 1}
+        tool_call_id="c1",
+        tool_name="echo",
+        content=[TextContent(text="hi")],
+        details={"lines": 1},
     )
     event = ADAPTER.validate_python(
         MessageStart(message=message).model_dump(mode="json")
@@ -61,7 +64,7 @@ def test_message_and_agent_events_carry_their_payload() -> None:
     assistant = AssistantMessage(content=[TextContent(text="hi")])
     assert MessageEnd(message=assistant).message is assistant
     assert AgentEnd(messages=[assistant]).messages == [assistant]
-    assert UserMessage(content="q").role == "user"
+    assert UserMessage(content=[TextContent(text="q")]).role == "user"
 
 
 def test_tool_execution_end_keeps_details_and_error_flag() -> None:
