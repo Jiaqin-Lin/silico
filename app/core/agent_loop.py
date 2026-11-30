@@ -89,7 +89,6 @@ async def default_request_options() -> StreamOptions:
 class AgentLoopConfig:
     stream_fn: StreamFn
     get_request_options: GetRequestOptions = default_request_options
-    tools: list[Tool] = field(default_factory=list)
     tool_context: ToolContext = field(default_factory=ToolContext)
     convert_to_llm: ConvertToLlm = default_convert_to_llm
     transform_context: TransformContext | None = None

@@ -121,7 +121,7 @@ app/agent/transcript.py    内存事件怎么变成文件里的 entry
    - 这些回调就是“内核遇到不知道的事，回头问会话层”的接口。
 
 8. **组装 `Agent`**（`app/core/agent.py`）
-   - `AgentOptions` 收下模型函数、工具、所有回调。
+   - `AgentOptions` 继承 `AgentLoopConfig`，再加一个 `clock` 和一组初始 `tools`。
    - `Agent` 订阅监听器：`Transcript.handle` 写文件，`record` 累计结果。
 
 9. **`agent.prompt(text)`** 进入 `app/core/agent_loop.py::run_agent_loop`。
@@ -269,7 +269,7 @@ bootstrap.py                    唯一组装点：把上面全部接起来
 | `messages.py` | `Message`、`UserMessage`、`AssistantMessage`、`ToolResultMessage`、`CompactionSummaryMessage`、`BranchSummaryMessage`、`Usage`、`TextContent`、`ImageContent` 等内容块 | 一条消息的完整形状。用户消息和工具结果可以有文字和图片两种块。全部不可变。 |
 | `events.py` | `AgentEvent` 的九种事件 | 运行中的流式事件：开始、结束、每轮、每条消息、每次工具执行。 |
 | `agent_loop.py` | `run_agent_loop`、`AgentLoopConfig`、`AgentContext`、`TurnContext`、`TurnDecision`、`TurnUpdate` | 真正的一轮一轮的循环。无状态，所有外部问题都通过回调问出去。 |
-| `agent.py` | `Agent`、`AgentOptions` | 给循环套一个外壳：把选项变成循环配置、把事件分发给订阅者。不保存对话。 |
+| `agent.py` | `Agent`、`AgentOptions` | 给循环套一个外壳：把事件分发给订阅者。不保存对话。 |
 | `tool_execution.py` | `execute_tool_calls`、`execute_one`、`fail_tool_calls_from_truncated_message`、`complete_tool_rounds` | 调用工具：校验参数、执行钩子、处理超时和异常、保证“每个调用一条结果”。 |
 | `truncate.py` | `truncate_head`、`truncate_tail`、`Truncation` | 按行数和字节数截断长文本，不切半行；只报告调用方要用的那几个数。 |
 | `llm.py` | `StreamFn` 协议、`StreamRequest`、`StreamOptions`、`ThinkingLevel`、`ModelInfo`、`ModelCatalog` | 内核眼里的“模型”：给请求和回调，返回一条消息；`ModelInfo` 只声明模型能读什么。 |

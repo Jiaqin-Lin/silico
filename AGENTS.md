@@ -117,11 +117,12 @@ def word_count(args: WordCountArgs, ctx: ToolContext) -> str:
 
 ## 新增一个钩子
 
-钩子是“内核遇到不知道怎么处理的事，回头问组合层”的接口。位置在
-`app/core/agent.py::AgentOptions`，调用点在 `app/core/agent_loop.py`。
+钩子是“内核遇到不知道怎么处理的事，回头问组合层”的接口。字面位置在
+`app/core/agent_loop.py::AgentLoopConfig`，调用点也在那个文件；
+`app/core/agent.py::AgentOptions` 继承它，只多一个 `clock` 和一个 `tools`，
+不用再抄一遍字段。
 
-1. 在 `AgentOptions` 加字段，docstring 写明什么时候被调用。同时在
-   `AgentLoopConfig` 加同名字段，并在 `Agent._loop_config()` 里传下去。
+1. 在 `AgentLoopConfig` 加字段，docstring 写明什么时候被调用。
 2. 在 `agent_loop.py` 对应位置调用。钩子只能观察或替换上下文，不能改事件顺序。
 3. 会改变流程的钩子返回带标签的联合类型（参考 `TurnDecision`、`ToolCallDecision`、
    `TurnUpdate`），不要返回布尔值。替换上下文的钩子返回新的 `list[Message]`。

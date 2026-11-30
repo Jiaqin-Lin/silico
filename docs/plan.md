@@ -200,9 +200,10 @@ ForkResult(run: RunResult, summary_entry_id: str | None, summary_error: str | No
 ### 6.1 `Agent` 的钩子（与 `AgentOptions` 一一对应）
 
 ```python
-class AgentOptions:
+class AgentLoopConfig:  # app/core/agent_loop.py
     stream_fn: StreamFn
     get_request_options: Callable[[], Awaitable[StreamOptions]]
+    tool_context: ToolContext
     convert_to_llm: Callable[[list[Message]], Awaitable[list[Message]]]
     transform_context: Callable[[list[Message]], Awaitable[list[Message]]] | None
     prepare_request: Callable[[], Awaitable[AgentContext | None]] | None
@@ -216,8 +217,15 @@ class AgentOptions:
     after_tool_call: (
         Callable[[ToolResultContext], Awaitable[ToolResultOverride | None]] | None
     )
-    tool_execution: Literal["sequential"] = "sequential"
+
+
+class AgentOptions(AgentLoopConfig):  # app/core/agent.py
+    clock: Clock
+    tools: list[Tool]  # 只用来建第一轮的 `AgentContext`，循环不读
 ```
+
+工具不在 `AgentLoopConfig` 里：循环从 `AgentContext.tools` 拿工具，而 context 在
+`prepare_request` 里可以被整个换掉。`AgentOptions.tools` 只是第一轮的初值。
 
 调用点必须与 pi 一致：
 

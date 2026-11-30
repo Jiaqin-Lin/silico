@@ -11,46 +11,21 @@ import asyncio
 from collections.abc import Awaitable, Callable
 from dataclasses import dataclass, field
 
-from .agent_loop import (
-    AgentContext,
-    AgentLoopConfig,
-    ConvertToLlm,
-    FinishTurn,
-    GetMessages,
-    GetRequestOptions,
-    PrepareNextTurn,
-    PrepareRequest,
-    TransformContext,
-    default_convert_to_llm,
-    default_request_options,
-    run_agent_loop,
-)
+from .agent_loop import AgentContext, AgentLoopConfig, run_agent_loop
 from .clock import SYSTEM_CLOCK, Clock
 from .events import AgentEvent
-from .llm import StreamFn
 from .messages import Message, TextContent, UserMessage
-from .tool_execution import AfterToolCall, BeforeToolCall
-from .tools.registry import Tool, ToolContext
+from .tools.registry import Tool
 
 AgentEventListener = Callable[[AgentEvent], Awaitable[None] | None]
 
 
 @dataclass(frozen=True, slots=True)
-class AgentOptions:
-    stream_fn: StreamFn
-    get_request_options: GetRequestOptions = default_request_options
+class AgentOptions(AgentLoopConfig):
+    """The loop's hooks plus what the first turn needs: a clock and tools."""
+
     clock: Clock = SYSTEM_CLOCK
     tools: list[Tool] = field(default_factory=list)
-    tool_context: ToolContext = field(default_factory=ToolContext)
-    convert_to_llm: ConvertToLlm = default_convert_to_llm
-    transform_context: TransformContext | None = None
-    prepare_request: PrepareRequest | None = None
-    prepare_next_turn: PrepareNextTurn | None = None
-    finish_turn: FinishTurn | None = None
-    get_steering_messages: GetMessages | None = None
-    get_follow_up_messages: GetMessages | None = None
-    before_tool_call: BeforeToolCall | None = None
-    after_tool_call: AfterToolCall | None = None
 
 
 class Agent:
@@ -74,26 +49,8 @@ class Agent:
         await run_agent_loop(
             prompts,
             AgentContext(messages=[], tools=list(self._options.tools)),
-            self._loop_config(),
+            self._options,
             self._process,
-        )
-
-    def _loop_config(self) -> AgentLoopConfig:
-        options = self._options
-        return AgentLoopConfig(
-            stream_fn=options.stream_fn,
-            get_request_options=options.get_request_options,
-            tools=options.tools,
-            tool_context=options.tool_context,
-            convert_to_llm=options.convert_to_llm,
-            transform_context=options.transform_context,
-            prepare_request=options.prepare_request,
-            prepare_next_turn=options.prepare_next_turn,
-            finish_turn=options.finish_turn,
-            get_steering_messages=options.get_steering_messages,
-            get_follow_up_messages=options.get_follow_up_messages,
-            before_tool_call=options.before_tool_call,
-            after_tool_call=options.after_tool_call,
         )
 
     async def _process(self, event: AgentEvent) -> None:
