@@ -204,9 +204,7 @@ class AgentOptions:
     stream_fn: StreamFn
     convert_to_llm: Callable[[list[Message]], Awaitable[list[Message]]]
     transform_context: Callable[[list[Message]], Awaitable[list[Message]]] | None
-    prepare_request: (
-        Callable[[PrepareRequestContext], Awaitable[RequestOverrides | None]] | None
-    )
+    prepare_request: Callable[[], Awaitable[RequestOverrides | None]] | None
     prepare_next_turn: Callable[[TurnContext], Awaitable[TurnUpdate | None]] | None
     finish_turn: Callable[[TurnContext], Awaitable[TurnDecision | None]] | None
     get_steering_messages: Callable[[], Awaitable[list[Message]]] | None

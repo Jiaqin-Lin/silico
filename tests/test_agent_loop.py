@@ -12,14 +12,13 @@ from typing import Any
 from app.core.agent_loop import (
     AgentContext,
     AgentLoopConfig,
-    PrepareRequestContext,
     RequestOverrides,
     TurnContext,
     TurnDecision,
     TurnUpdate,
     run_agent_loop,
 )
-from app.core.events import AgentEvent
+from app.core.events import AgentEvent, MessageEnd
 from app.core.messages import (
     AssistantMessage,
     Message,
@@ -85,9 +84,7 @@ def test_the_hooks_run_in_the_documented_order() -> None:
             log.note("convert_to_llm")
             return messages
 
-        async def prepare_request(  # noqa: ARG001
-            request: PrepareRequestContext,
-        ) -> RequestOverrides | None:
+        async def prepare_request() -> RequestOverrides | None:
             log.note("prepare_request")
             return None
 
@@ -145,22 +142,33 @@ def test_the_hooks_run_in_the_documented_order() -> None:
     asyncio.run(scenario())
 
 
-def test_prepare_request_sees_the_prompt_already_appended() -> None:
+def test_prepare_request_runs_after_the_prompt_is_appended() -> None:
     async def scenario() -> None:
-        seen: list[list[str]] = []
+        order: list[str] = []
 
-        async def prepare_request(
-            request: PrepareRequestContext,
-        ) -> RequestOverrides | None:
-            seen.append([message.role for message in request.context.messages])
+        async def prepare_request() -> RequestOverrides | None:
+            order.append("prepare_request")
             return None
 
-        await drive(
-            FakeLLM([assistant(TextContent(text="ok"))]),
-            config={"prepare_request": prepare_request},
+        async def emit(event: AgentEvent) -> None:
+            if isinstance(event, MessageEnd):
+                order.append(f"message_end:{event.message.role}")
+
+        await run_agent_loop(
+            [UserMessage(content="go")],
+            AgentContext(),
+            AgentLoopConfig(
+                stream_fn=FakeLLM([assistant(TextContent(text="ok"))]),
+                prepare_request=prepare_request,
+            ),
+            emit,
         )
 
-        assert seen == [["user"]]
+        assert order == [
+            "message_end:user",
+            "prepare_request",
+            "message_end:assistant",
+        ]
 
     asyncio.run(scenario())
 

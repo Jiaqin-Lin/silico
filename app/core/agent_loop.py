@@ -50,12 +50,6 @@ class AgentContext:
 
 
 @dataclass(frozen=True, slots=True)
-class PrepareRequestContext:
-    context: AgentContext
-    options: StreamOptions
-
-
-@dataclass(frozen=True, slots=True)
 class RequestOverrides:
     context: AgentContext | None = None
     options: StreamOptions | None = None
@@ -83,7 +77,7 @@ class TurnDecision:
 
 TransformContext = Callable[[list[Message]], Awaitable[list[Message]]]
 ConvertToLlm = Callable[[list[Message]], Awaitable[list[Message]]]
-PrepareRequest = Callable[[PrepareRequestContext], Awaitable[RequestOverrides | None]]
+PrepareRequest = Callable[[], Awaitable[RequestOverrides | None]]
 PrepareNextTurn = Callable[[TurnContext], Awaitable[TurnUpdate | None]]
 FinishTurn = Callable[[TurnContext], Awaitable[TurnDecision | None]]
 GetMessages = Callable[[], Awaitable[list[Message]]]
@@ -172,11 +166,7 @@ async def _run_loop(
             pending = []
 
             if config.prepare_request is not None:
-                overrides = await config.prepare_request(
-                    PrepareRequestContext(
-                        context=current, options=config.stream_options
-                    )
-                )
+                overrides = await config.prepare_request()
                 if overrides is not None:
                     if overrides.context is not None:
                         current = overrides.context
@@ -344,7 +334,6 @@ __all__ = [
     "GetMessages",
     "PrepareNextTurn",
     "PrepareRequest",
-    "PrepareRequestContext",
     "RequestOverrides",
     "TransformContext",
     "TurnContext",

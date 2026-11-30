@@ -20,7 +20,6 @@ from typing import Literal
 from app.core.agent import Agent, AgentEventListener, AgentOptions
 from app.core.agent_loop import (
     AgentContext,
-    PrepareRequestContext,
     RequestOverrides,
     TurnContext,
     TurnDecision,
@@ -488,9 +487,7 @@ class AgentSession:
                 state.final_error = turn.message.error_message or "model request failed"
             return None
 
-        async def prepare_request(
-            _request: PrepareRequestContext,
-        ) -> RequestOverrides | None:
+        async def prepare_request() -> RequestOverrides | None:
             # Threshold compaction runs before the request, because that is when
             # the prompt being asked about is already in the context. The check
             # measures the same projection the request will send, system prompt
