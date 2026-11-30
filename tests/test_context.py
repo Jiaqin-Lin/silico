@@ -7,6 +7,7 @@ import asyncio
 from app.agent.context import context_messages, transform_context
 from app.core.messages import (
     AssistantMessage,
+    ImageContent,
     SystemMessage,
     TextContent,
     ToolCallContent,
@@ -105,3 +106,27 @@ def test_the_transform_filters_and_merges_in_the_same_pass() -> None:
         assert messages[1].content == "first\n\nsecond"
 
     asyncio.run(scenario())
+
+
+def test_merging_two_user_turns_keeps_both_images() -> None:
+    first = ImageContent(data="Zmlyc3Q=", mime_type="image/png")
+    second = ImageContent(data="c2Vjb25k", mime_type="image/png")
+
+    messages = context_messages(
+        [
+            UserMessage(content=[TextContent(text="first"), first]),
+            UserMessage(content=[TextContent(text="second"), second]),
+        ]
+    )
+
+    assert len(messages) == 1
+    blocks = messages[0].content
+    assert [block.type for block in blocks] == [
+        "text",
+        "image",
+        "text",
+        "text",
+        "image",
+    ]
+    assert blocks[1].data == "Zmlyc3Q="
+    assert blocks[4].data == "c2Vjb25k"

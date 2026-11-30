@@ -26,7 +26,7 @@ class LLMClient:
 
     @property
     def model(self) -> str:
-        """The model used when an agent config does not name one."""
+        """The model used when a request does not name one."""
         return self._config.model
 
     async def __call__(
@@ -58,12 +58,16 @@ class LLMClient:
         on_delta: DeltaHandler | None = None,
     ) -> AssistantMessage:
         requested_model = model or self._config.model
+        model_info = self._config.model_info(requested_model)
         provider = self._config.provider_for(requested_model)
         started = time.perf_counter()
 
         request: dict[str, Any] = {
             "model": requested_model,
-            "messages": to_openai_messages(messages),
+            "messages": to_openai_messages(
+                messages,
+                images="send" if model_info.accepts_images else "placeholder",
+            ),
             "tools": tools or None,
             "tool_choice": tool_choice if tools else None,
             "temperature": (

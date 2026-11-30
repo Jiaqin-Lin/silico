@@ -49,7 +49,7 @@
 | 14 | 思考强度 | `thinking_level_change` entry；下一次请求生效 | 同 | 级别取值和 pi 一致；`off` 表示不传推理参数 |
 | 15 | system prompt | 文本变化时追加一条 `message`（role 是 system） | 存 system message | 工具定义不在 system prompt 里，不存 |
 | 16 | entry 类型 | `message`、`compaction`、`branch_summary`、`model_change`、`thinking_level_change`、`session_info`、`context_edit` | 还多 `usage`、`label`、`custom`、`custom_message` | 界面没用到；加类型之前先有消费者 |
-| 17 | 当前模型和强度 | 模型：最后一条 `model_change`，否则最后一条 assistant 的 `model`；强度：最后一条 `thinking_level_change`，否则 `config.thinking_level` | 同 | 不重复存 |
+| 17 | 当前模型和强度 | 模型：最后一条 `model_change`，否则最后一条 assistant 的 `model`，否则 `stream_fn.model`；强度：最后一条 `thinking_level_change`，否则不传 | 同 | 不重复存；智能体 YAML 不能固定它们 |
 | 18 | run 记录 | 不落盘；`run_id` 只在内存，进日志和界面 | 没有 run 概念 | 保留是为了把一次运行串起来 |
 | 19 | 事件 | 不落盘；`AgentEvent` 只在进程内分发 | 同 | — |
 | 20 | steer / follow_up | 内存队列，按 run token 隔离 | 同 | — |
@@ -95,13 +95,13 @@ AgentSession.tree(*, from_entry_id, text, skill=None,
 第一行是 header：
 
 ```json
-{"type":"session","version":1,"id":"01a1dda0-9b73-74b2-9e64-ec90c7a7a1c0","timestamp":"2026-11-15T05:14:12.724Z","cwd":"/Users/reuben/Documents/科研","agent":"example"}
+{"type":"session","version":2,"id":"01a1dda0-9b73-74b2-9e64-ec90c7a7a1c0","timestamp":"2026-11-15T05:14:12.724Z","cwd":"/Users/reuben/Documents/科研","agent":"example"}
 ```
 
 | 字段 | 用途 |
 | --- | --- |
 | `type` | 加载时确认第一行是 header，不是 entry |
-| `version` | 文件格式版本，目前必须是 `1`。`> 1` 直接拒绝打开；缺了当文件损坏 |
+| `version` | 文件格式版本。新文件写 `2`；读取接受 `1` 和 `2`，`> 2` 抛 `IncompatibleSession`，缺了当文件损坏 |
 | `id` | 会话 id，查找会话时以它为准 |
 | `timestamp` | 创建时间，UTC |
 | `cwd` | 工具解析相对路径、界面显示、按目录列会话都要用。目录名不能反解，所以单独存 |
@@ -133,6 +133,16 @@ entry 的 `type` 和消息的 `role` 是两套词：`compaction` / `branch_summa
 ```json
 {"type":"message","id":"a1","parent_id":"u1","timestamp":"...","message":{"role":"assistant","content":[{"type":"text","text":"..."}],"model":"claude-sonnet-4","usage":{},"stop_reason":"stop"}}
 ```
+
+`version 2` 里 `user` 和 `toolResult` 的 `message.content` 可以是内容块列表：
+
+```json
+{"role":"user","content":[{"type":"text","text":"这张图里有什么？"},{"type":"image","data":"iVBORw0KGgo...","mime_type":"image/png"}]}
+```
+
+`version 1` 的 `content` 只有字符串。图片的 base64 内联在这个字段里，没有单独的图片
+目录；写文件、读文件、投影和发送走的是同一份数据，不会出现“文件里有、界面没看到”的
+第二套记录。压缩摘要的序列化只取文字块，图片不会进摘要请求。
 
 **compaction**：`first_kept_entry_id` 指向开始保留原文的那条。
 
@@ -202,7 +212,7 @@ entry 的 `type` 和消息的 `role` 是两套词：`compaction` / `branch_summa
 1. 打开文件，拿独占文件锁（`fcntl.flock`，非阻塞）。拿不到说明另一个进程在用，抛
    `SessionLocked`，不读也不写。
 2. 第一行必须是合法的 session header：`type` 是 `session`、`id` 是字符串、`version` 是
-   `1`、`cwd` 是绝对路径。`version > 1` 抛 `IncompatibleSession`；缺字段或不是 header 抛
+   `1` 或 `2`、`cwd` 是绝对路径。`version > 2` 抛 `IncompatibleSession`；缺字段或不是 header 抛
    `BrokenSession`。
 3. 逐行解析。空行跳过；JSON 坏了、缺 `type` / `id`、`type` 不认识，跳过并记一条 warning。
    `id` 重复时保留先出现的那条，后面的丢弃并记 warning。
@@ -253,11 +263,10 @@ entry 的 `type` 和消息的 `role` 是两套词：`compaction` / `branch_summa
     尾部是别的 entry（`model_change`、`thinking_level_change`、`session_info`、
     `context_edit` 等）就不补；`aborted` / `error` / `length` 的 assistant 也不补。
 16. 定模型和思考强度：路径上最后一条 `model_change` 是当前模型，没有就看最后一条
-    assistant 的 `model`，再没有就用 `config.model`，最后用 `stream_fn.model`。路径上
-    最后一条 `thinking_level_change` 是当前强度，没有就用 `config.thinking_level`；
-    `None` 表示不覆盖 `LLMConfig.extra` 里的全局设置。`config.model` 或
-    `config.thinking_level` 明确给了，并且和路径上的模型/强度不同，就先各追加一条 entry：
-    这次给的默认值从此留在会话里，下一次调用不传也仍然生效。
+    assistant 的 `model`，再没有就用 `stream_fn.model`。路径上最后一条
+    `thinking_level_change` 是当前强度，没有就不传；`None` 表示不覆盖
+    `LLMConfig.extra` 里的全局设置。模型和强度只由 `set_model` / `set_thinking_level`
+    写 entry 选择，智能体 YAML 不能固定它们；选择记在会话里，之后不传也仍然生效。
 17. 定 system prompt：算一遍，和路径上最近一条 `message`（role 是 system）比较，不同就
     追加。工具定义不参与比较。
 18. 然后进循环。user 消息由它自己的 `message_end` 写入，不在循环前单独写。
@@ -321,7 +330,7 @@ app/agent/
   context.py          加"合并连续 user 消息"
   compaction/         跟着 Entry 形状改
   skills.py           不变
-  config.py           加可选 thinking_level
+  config.py           不加模型或 thinking_level
 
 app/bootstrap.py      打开 sessions 目录，不连数据库
 app/settings.py       去掉 DATABASE_URL，加 SESSIONS_DIR（默认 ~/.reuben-agent/sessions）
@@ -330,8 +339,8 @@ app/settings.py       去掉 DATABASE_URL，加 SESSIONS_DIR（默认 ~/.reuben-
 `StreamOptions` 加 `thinking_level`，`ThinkingLevel` 定义在 `core/llm.py`，取值和 pi 一致
 （`off` / `minimal` / `low` / `medium` / `high` / `xhigh` / `max`）。`app/llm/litellm.py`
 负责把它翻成 provider 参数：`off` 不传，其余先按 `reasoning_effort` 传；某个 provider
-需要别的形状时改 `app/llm/`，不把 provider 名字写进会话层。`AgentConfig` 加可选
-`thinking_level`，作为新会话的默认值。
+需要别的形状时改 `app/llm/`，不把 provider 名字写进会话层。`AgentConfig` 不加模型或
+`thinking_level`：它们只由会话 entry 决定。
 
 `SessionStore` 的最终形状（不再有租约、`epoch`、`move_to`、`set_model`）：
 
@@ -428,7 +437,7 @@ close() -> None
 验收：
 
 - [x] 既有行为测试通过。断言可以随 `Entry` 的构造方式调整，但被验证的行为不变。
-- [x] 新测试覆盖：目录布局（含长路径回退）、header 校验、`version > 1` 拒绝、首次写建文件、
+- [x] 新测试覆盖：目录布局（含长路径回退）、header 校验、`version > 2` 拒绝、首次写建文件、
       追加后重新加载、尾部半行、中间坏行、缺 `parent_id`、重复 id、叶子、compaction 投影、
       `context_edit` 投影、`find` / `list` / `delete`、`find` 只扫给定 `cwd` 的目录
       （别的目录里的同 id 文件找不到）、写失败后文件仍以 `\n` 结尾且下一条可读、
@@ -456,7 +465,7 @@ close() -> None
       `CompactionReason` 搬进来。
 - [x] `core/llm.py`：`ThinkingLevel` 和 `StreamOptions.thinking_level`；
       `llm/litellm.py`：把级别翻成 `reasoning_effort`（`off` 不传）；
-      `agent/config.py`：加可选 `thinking_level`。
+      `agent/config.py`：不加模型或 `thinking_level`。
 - [x] `agent/queue.py`：内存 `deque` + run token；空闲时 `NotRunning`，run 结束清队列。
 - [x] `agent/context.py`：合并相邻 user 消息。
 - [x] `store/session.py`：协议瘦身到 §7 的形状；删 `move_to`、`set_model`、`messages`、
@@ -484,7 +493,7 @@ close() -> None
       收到的模型名）。
 - [x] `set_thinking_level("high")` 写一条 `thinking_level_change`，下一次请求带着
       `thinking_level="high"`；`off` 时不发推理参数；YAML 里的 `thinking_level` 能作为
-      会话初值。
+      会话初值（后来改为不允许 YAML 固定强度）。
 - [x] `steer()` 在 run 进行中能送达；空闲时抛 `NotRunning`；run 结束后没取走的消息查得到
       `unanswered / run_ended`。
 - [x] 从别的目录打开会话，读工具解析相对路径时用的是 header 的 `cwd`。
@@ -538,7 +547,7 @@ close() -> None
 | 目录名超长时加 hash 后缀 | pi 的纯路径编码可能超过文件系统 255 字节上限 |
 | 字段用 snake_case | Python 侧直接序列化；语义不变 |
 | 坏行记 warning | pi 静默跳过；桌面端要能发现"前提被破坏" |
-| header 必须有 `version` | pi 把缺失当 1；我们只写 `version: 1`，缺了说明文件被改坏了 |
+| header 必须有 `version` | pi 把缺失当 1；我们只写 `version: 2`，读取接受 1 和 2，缺了说明文件被改坏了 |
 | 不做已有 PostgreSQL 会话的迁移 | 还没有真实用户数据；导出脚本的成本不值得 |
 
 ## 10. 作废的旧约定

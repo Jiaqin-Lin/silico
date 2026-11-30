@@ -16,7 +16,9 @@ from typing import Literal
 
 from app.core.clock import SYSTEM_CLOCK, Clock
 from app.core.ids import DEFAULT_IDS, IdSource
-from app.core.messages import Message, UserMessage
+from app.core.messages import ImageContent, Message, UserMessage
+
+from .prompt import user_content
 
 InputKind = Literal["steering", "follow_up"]
 InputStatus = Literal["queued", "placed", "done", "unanswered"]
@@ -38,6 +40,7 @@ class QueuedInput:
     id: str
     kind: InputKind
     content: str
+    images: tuple[ImageContent, ...]
     enqueued_at: datetime
     token: int
     status: InputStatus = "queued"
@@ -93,7 +96,9 @@ class InputQueue:
             )
         self._token = None
 
-    def push(self, kind: InputKind, content: str) -> QueuedInput:
+    def push(
+        self, kind: InputKind, content: str, images: tuple[ImageContent, ...] = ()
+    ) -> QueuedInput:
         """Queue one message for the current run; refuses when idle."""
         if self._token is None:
             raise NotRunning("this session is not running")
@@ -101,6 +106,7 @@ class InputQueue:
             id=self._ids.new_id(),
             kind=kind,
             content=content,
+            images=images,
             enqueued_at=self._clock.now(),
             token=self._token,
         )
@@ -134,7 +140,12 @@ class InputQueue:
             self._history.append(taken)
             # The message keeps the time it was queued: that explains the order
             # it arrived in, which is not the order the run read it.
-            return [UserMessage(content=taken.content, timestamp=taken.enqueued_at)]
+            return [
+                UserMessage(
+                    content=user_content(taken.content, taken.images),
+                    timestamp=taken.enqueued_at,
+                )
+            ]
         return []
 
 

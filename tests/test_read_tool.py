@@ -1,10 +1,17 @@
 import asyncio
+from io import BytesIO
 from pathlib import Path
 
 import pytest
+from PIL import Image
 
 from app.core.agent_loop import AgentContext
-from app.core.messages import AssistantMessage, ToolCallContent
+from app.core.messages import (
+    AssistantMessage,
+    ImageContent,
+    TextContent,
+    ToolCallContent,
+)
 from app.core.tool_execution import execute_one
 from app.core.tools import ToolResult, read_tool
 
@@ -114,3 +121,45 @@ def test_first_line_over_the_byte_limit_is_reported(tmp_path: Path) -> None:
 
     assert result.is_error is False
     assert "exceeds 50.0KB limit" in result.content
+
+
+def test_an_image_is_read_as_a_note_and_an_image_block(tmp_path: Path) -> None:
+    path = tmp_path / "picture.png"
+    buffer = BytesIO()
+    Image.new("RGB", (8, 8), "red").save(buffer, format="PNG")
+    path.write_bytes(buffer.getvalue())
+
+    result = asyncio.run(read(path))
+
+    assert result.is_error is False
+    assert isinstance(result.content, list)
+    note = next(block for block in result.content if isinstance(block, TextContent))
+    image = next(block for block in result.content if isinstance(block, ImageContent))
+    assert note.text == "Read image file [image/png]"
+    assert image.mime_type == "image/png"
+    assert image.data
+
+
+def test_a_bmp_is_reported_as_converted(tmp_path: Path) -> None:
+    path = tmp_path / "picture.bmp"
+    buffer = BytesIO()
+    Image.new("RGB", (8, 8), "red").save(buffer, format="BMP")
+    path.write_bytes(buffer.getvalue())
+
+    result = asyncio.run(read(path))
+
+    assert result.is_error is False
+    note = next(block for block in result.content if isinstance(block, TextContent))
+    assert "converted from image/bmp" in note.text
+    image = next(block for block in result.content if isinstance(block, ImageContent))
+    assert image.mime_type == "image/png"
+
+
+def test_binary_bytes_that_are_not_an_image_are_rejected(tmp_path: Path) -> None:
+    path = tmp_path / "blob.bin"
+    path.write_bytes(b"\xff\xfe\x00\x01")
+
+    result = asyncio.run(read(path))
+
+    assert result.is_error is True
+    assert "neither an image nor valid UTF-8 text" in result.content

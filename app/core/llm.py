@@ -20,6 +20,30 @@ THINKING_LEVELS: tuple[ThinkingLevel, ...] = (
 
 
 @dataclass(frozen=True, slots=True)
+class ModelInfo:
+    """What a model can read, as declared by the models file."""
+
+    input: tuple[Literal["text", "image"], ...] = ("text",)
+
+    def __post_init__(self) -> None:
+        if not self.input:
+            raise ValueError("a model must declare at least one input modality")
+        if len(set(self.input)) != len(self.input):
+            raise ValueError("model input modalities must be unique")
+
+    @property
+    def accepts_images(self) -> bool:
+        """Whether images may be sent to this model."""
+        return "image" in self.input
+
+
+class ModelCatalog(Protocol):
+    """The model table a session checks before it stores a model choice."""
+
+    def model_info(self, model: str) -> ModelInfo: ...
+
+
+@dataclass(frozen=True, slots=True)
 class StreamOptions:
     """Model settings for one request; the stream function may ignore any of them."""
 
@@ -59,6 +83,8 @@ class StreamFn(Protocol):
 
 __all__ = [
     "DeltaHandler",
+    "ModelCatalog",
+    "ModelInfo",
     "StreamFn",
     "StreamOptions",
     "StreamRequest",

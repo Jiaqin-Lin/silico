@@ -5,6 +5,7 @@ description = "A small agent runtime: a tool-calling loop, a session tree, and a
 requires-python = ">=3.13"
 dependencies = [
     "litellm>=1.109.1",
+    "pillow>=13.0.0",
     "pydantic>=2.12",
     "python-dotenv>=1.2.4",
     "pyyaml>=6.0",

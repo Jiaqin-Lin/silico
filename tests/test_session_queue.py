@@ -3,12 +3,15 @@
 from __future__ import annotations
 
 import asyncio
+import base64
+from io import BytesIO
 from pathlib import Path
 
 import pytest
+from PIL import Image
 
 from app.agent import NotRunning, UnknownInput
-from app.core.messages import TextContent, ToolCallContent
+from app.core.messages import ImageContent, TextContent, ToolCallContent
 from tests.fakes import (
     FakeLLM,
     GatedLLM,
@@ -317,5 +320,42 @@ def test_an_input_is_readable_by_the_id_it_was_queued_with(
         assert (delivered.status, delivered.content) == ("done", "this way")
         with pytest.raises(UnknownInput, match="no input"):
             await conversation.input_state("no-such-input")
+
+    asyncio.run(scenario())
+
+
+def _tiny_image() -> ImageContent:
+    buffer = BytesIO()
+    Image.new("RGB", (4, 4), "blue").save(buffer, format="PNG")
+    return ImageContent(
+        data=base64.b64encode(buffer.getvalue()).decode("ascii"),
+        mime_type="image/png",
+    )
+
+
+def test_a_steer_message_can_carry_an_image(tmp_path: Path) -> None:
+    async def scenario() -> None:
+        started = asyncio.Event()
+        release = asyncio.Event()
+        llm = GatedLLM(
+            [
+                assistant(TextContent(text="first")),
+                assistant(TextContent(text="second")),
+            ],
+            started,
+            release,
+        )
+        conversation, _, _ = await build(tmp_path, llm, config=make_config(tools=()))
+
+        run = asyncio.create_task(conversation.say("go"))
+        await started.wait()
+        await conversation.steer("look", images=[_tiny_image()])
+        release.set()
+        result = await run
+
+        user = result.messages[2]
+        assert [block.type for block in user.content] == ["text", "image"]
+        sent = llm.requests[1]["messages"][-1]
+        assert [block.type for block in sent.content] == ["text", "image"]
 
     asyncio.run(scenario())

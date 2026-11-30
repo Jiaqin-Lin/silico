@@ -12,9 +12,12 @@ from collections.abc import Sequence
 from app.core.agent_loop import TransformContext
 from app.core.messages import (
     BranchSummaryMessage,
+    Content,
     Message,
     SystemMessage,
+    TextContent,
     UserMessage,
+    content_blocks,
     is_aborted,
 )
 from app.core.tool_execution import complete_tool_rounds
@@ -96,12 +99,23 @@ def merge_user_turns(messages: Sequence[Message]) -> list[Message]:
         ):
             previous = merged[-1]
             merged[-1] = UserMessage(
-                content=f"{previous.content}\n\n{message.content}",
+                content=_merged_content(previous.content, message.content),
                 timestamp=previous.timestamp,
             )
             continue
         merged.append(message)
     return merged
+
+
+def _merged_content(left: Content, right: Content) -> Content:
+    """Join two user turns without dropping either turn's images."""
+    if isinstance(left, str) and isinstance(right, str):
+        return f"{left}\n\n{right}"
+    return [
+        *content_blocks(left),
+        TextContent(text="\n\n"),
+        *content_blocks(right),
+    ]
 
 
 __all__ = [

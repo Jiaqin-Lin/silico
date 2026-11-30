@@ -512,11 +512,11 @@ def _header_from_bytes(line: bytes, path: Path) -> SessionHeader:
     version = record.get("version")
     if not isinstance(version, int):
         raise BrokenSession(f"{path} header has no version")
-    if version > 1:
+    if version > 2:
         raise IncompatibleSession(
-            f"{path} uses session format {version}; this program reads version 1"
+            f"{path} uses session format {version}; this program reads versions 1 and 2"
         )
-    if version != 1:
+    if version not in (1, 2):
         raise BrokenSession(f"{path} header has an unknown version {version!r}")
     identifier = record.get("id")
     cwd = record.get("cwd")
@@ -530,6 +530,7 @@ def _header_from_bytes(line: bytes, path: Path) -> SessionHeader:
         timestamp=_parse_stamp(record.get("timestamp"), path),
         cwd=cwd,
         agent=agent,
+        version=version,
     )
 
 

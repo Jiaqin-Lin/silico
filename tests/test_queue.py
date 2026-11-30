@@ -5,6 +5,7 @@ from __future__ import annotations
 import pytest
 
 from app.agent.queue import InputQueue, NotRunning
+from app.core.messages import ImageContent
 from tests.fakes import FixedClock, SequenceIds
 
 
@@ -35,6 +36,19 @@ def test_a_follow_up_is_kept_apart_from_a_steer() -> None:
 
     assert [item.content for item in queue.take_follow_up()] == ["afterwards"]
     assert [item.content for item in queue.take_steering()] == ["now"]
+
+
+def test_a_message_can_carry_an_image_block() -> None:
+    queue, _ = make_queue()
+    queue.start_run()
+    image = ImageContent(data="aGVsbG8=", mime_type="image/png")
+
+    queue.push("steering", "look", (image,))
+    messages = queue.take_steering()
+
+    assert [block.type for block in messages[0].content] == ["text", "image"]
+    assert messages[0].content[0].text == "look"
+    assert messages[0].content[1].mime_type == "image/png"
 
 
 def test_a_queue_for_an_earlier_run_reads_nothing() -> None:

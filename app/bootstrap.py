@@ -53,7 +53,13 @@ async def build_runtime(
     for builtin in (read_tool, write_tool, edit_tool, bash_tool):
         if builtin.name not in selected_tools.names():
             selected_tools.register(builtin)
-    selected_llm = llm or LLMClient(LLMConfig.from_settings(settings))
+    if llm is None:
+        llm_config = LLMConfig.from_settings(settings)
+        selected_llm: StreamFn = LLMClient(llm_config)
+        models = llm_config
+    else:
+        selected_llm = llm
+        models = None
 
     store = FileSessionStore(
         Path(sessions_dir) if sessions_dir is not None else settings.sessions_path()
@@ -63,6 +69,7 @@ async def build_runtime(
         agents=catalog,
         stream_fn=selected_llm,
         tools=selected_tools,
+        models=models,
         skills_root=resources_root() / "skills",
     )
     return Runtime(store=store, registry=registry, agents=catalog)

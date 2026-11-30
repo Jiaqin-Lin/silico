@@ -45,7 +45,7 @@ app/agent/transcript.py    内存事件怎么变成文件里的 entry
 | 中文 | 代码里的名字 | 意思 |
 | --- | --- | --- |
 | 会话 | `session` / `AgentSession` | 一段持续的对话，一个文件，一个对象。 |
-| 智能体 | `AgentConfig` / `AgentCatalog` | 一个 YAML 定义的提示词、工具、模型和步数上限；随版本发布，用户只能选。 |
+| 智能体 | `AgentConfig` / `AgentCatalog` | 一个 YAML 定义的提示词、工具和步数上限；随版本发布，用户只能选。模型和思考强度由会话选择。 |
 | 条目 | `Entry` | 文件里的一行，就是一条消息或一次会话变更，加上“它的上一条是谁”。 |
 | 叶子 | `leaf` | 当前分支的末尾，存在内存里；新条目都接在它后面。 |
 | 运行 | `run` | 从收到一句话，到给出最终回答的全过程。一次会话可以有很多次运行。 |
@@ -87,14 +87,12 @@ app/agent/transcript.py    内存事件怎么变成文件里的 entry
      补一条 `is_error=True` 的结果，文本说明工具可能已经执行过。
    - 打开会话、列会话都不做这件事；只有继续对话时才写。
 
-4. **定模型和思考强度**（`AgentSession._sync_settings`）
+4. **定模型和思考强度**（`AgentSession._request_options`）
    - 当前模型：路径上最后一条 `model_change`，否则最后一条 assistant 的 `model`，
-     否则 `config.model`，最后 `stream_fn.model`。
-   - 当前强度：路径上最后一条 `thinking_level_change`，否则 `config.thinking_level`。
-   - 调用方明确给了、且和路径上的模型/强度不同，就先追加一条 `model_change` /
-     `thinking_level_change`。
-   - system prompt 和路径上最近一条 system 消息不同时，追加一条 `message` entry。
-     工具定义不参与比较。
+     最后 `stream_fn.model`。智能体 YAML 不能固定模型。
+   - 当前强度：路径上最后一条 `thinking_level_change`，没有就不传。
+   - system prompt 由 `_sync_system_prompt` 处理：和路径上最近一条 system 消息不同时，
+     追加一条 `message` entry。工具定义不参与比较。
 
 5. **读出当前对话**（`AgentSession._run`）
    - `store.path(session.id)`：从叶子沿 `parent_id` 往上走，拿到这条分支的全部条目。
@@ -267,17 +265,18 @@ bootstrap.py                    唯一组装点：把上面全部接起来
 
 | 文件 | 里面有什么 | 职责 |
 | --- | --- | --- |
-| `messages.py` | `Message`、`UserMessage`、`AssistantMessage`、`ToolResultMessage`、`CompactionSummaryMessage`、`BranchSummaryMessage`、`Usage`、各种内容块 | 一条消息的完整形状。全部不可变。 |
+| `messages.py` | `Message`、`UserMessage`、`AssistantMessage`、`ToolResultMessage`、`CompactionSummaryMessage`、`BranchSummaryMessage`、`Usage`、`TextContent`、`ImageContent` 等内容块 | 一条消息的完整形状。用户消息和工具结果可以有文字和图片两种块。全部不可变。 |
 | `events.py` | `AgentEvent` 的九种事件 | 运行中的流式事件：开始、结束、每轮、每条消息、每次工具执行。 |
 | `agent_loop.py` | `run_agent_loop`、`AgentLoopConfig`、`AgentContext`、`TurnContext`、`TurnDecision`、`TurnUpdate`、`RequestOverrides` | 真正的一轮一轮的循环。无状态，所有外部问题都通过回调问出去。 |
 | `agent.py` | `Agent`、`AgentOptions`、`AgentState` | 给循环套一个外壳：保存消息和工具、分发事件、提供 `prompt` / `abort` / `wait_for_idle`。 |
 | `tool_execution.py` | `execute_tool_calls`、`execute_one`、`fail_tool_calls_from_truncated_message`、`complete_tool_rounds` | 调用工具：校验参数、执行钩子、处理超时和异常、保证“每个调用一条结果”。 |
 | `truncate.py` | `truncate_head`、`truncate_tail`、`Truncation` | 按行数和字节数截断长文本，不切半行。 |
-| `llm.py` | `StreamFn` 协议、`StreamRequest`、`StreamOptions`、`ThinkingLevel` | 内核眼里的“模型”：给请求和回调，返回一条消息。 |
+| `llm.py` | `StreamFn` 协议、`StreamRequest`、`StreamOptions`、`ThinkingLevel`、`ModelInfo`、`ModelCatalog` | 内核眼里的“模型”：给请求和回调，返回一条消息；`ModelInfo` 只声明模型能读什么。 |
+| `images.py` | `detect_image_mime`、`process_image`、`ImageOk`、`ImageFailed` | 把任意图片字节整理成可内联的 PNG/JPEG/GIF/WebP：格式转换、最长边 2000、base64 4.5MB，并生成给模型看的尺寸提示。 |
 | `ids.py` | `IdSource`、`Uuid7Ids`、`new_id` | 生成可按时间排序的 id。测试里可以换成递增 id。 |
 | `clock.py` | `Clock`、`SystemClock` | 现在几点、过了多久。测试里可以手动拨表。 |
 | `tools/registry.py` | `Tool`、`ToolRegistry`、`ToolContext`、`ToolResult`、`ToolFailure`、`@tool` | 工具的定义方式和注册表。`Tool.resources` 声明它读过/改过哪些文件。 |
-| `tools/read.py` | `read` 工具 | 读文本文件，支持 `offset` / `limit`，超长时说明保留了哪些行。 |
+| `tools/read.py` | `read` 工具 | 读文本文件，支持 `offset` / `limit`，超长时说明保留了哪些行；读到图片时返回一段说明加一个图片块。 |
 | `tools/write.py` | `write` 工具 | 写文件，自动建父目录。 |
 | `tools/edit.py` | `edit` 工具 | 按原文精确替换，要求每段原文唯一且不重叠。 |
 | `tools/bash.py` | `bash` 工具 | 跑 shell 命令，合并标准输出和错误输出，保留末尾。 |
@@ -287,11 +286,11 @@ bootstrap.py                    唯一组装点：把上面全部接起来
 
 | 文件 | 里面有什么 | 职责 |
 | --- | --- | --- |
-| `litellm.py` | `LLMClient` | `StreamFn` 的实现。调 litellm，支持流式，把异常包成 `stop_reason="error"` 的消息，把思考强度翻成 `reasoning_effort`（`off` 不传）。 |
-| `convert.py` | `to_openai_messages`、`from_litellm_response`、`from_litellm_chunks` | 我们的消息和 litellm/OpenAI 形状之间的互转，包括把流式片段拼成一条完整消息。 |
-| `estimate.py` | `estimate_message_tokens`、`context_tokens` | 估算 token 数。中文按一字一 token，其他字符按 3.5 字符一 token。 |
+| `litellm.py` | `LLMClient` | `StreamFn` 的实现。先按模型目录查能力和 provider，再调 litellm；支持流式，把异常包成 `stop_reason="error"` 的消息，把思考强度翻成 `reasoning_effort`（`off` 不传）。 |
+| `convert.py` | `to_openai_messages`、`from_litellm_response`、`from_litellm_chunks` | 我们的消息和 litellm/OpenAI 形状之间的互转，包括把图片变成 data URL、给纯文本模型换占位符，以及把流式片段拼成一条完整消息。 |
+| `estimate.py` | `estimate_message_tokens`、`context_tokens` | 估算 token 数。中文按一字一 token，其他字符按 3.5 字符一 token，图片固定按 4800 字符一张。 |
 | `errors.py` | `model_error`、`is_context_overflow` | 从异常里提取状态码和响应体；判断错误是不是“上下文太长”。 |
-| `config.py` | `LLMConfig`、`ProviderConfig`、`load_providers`、`provider_name` | 请求默认值（温度、超时、重试），以及“模型前缀 → 密钥和地址”的表，加查表和报错。 |
+| `config.py` | `LLMConfig`、`ProviderConfig`、`ModelInfo`、`load_providers`、`load_models`、`model_key` | 请求默认值（温度、超时、重试）、“模型前缀 → 密钥和地址”的 provider 表、允许使用的模型目录，以及查表和报错。 |
 
 ### 5.3 `app/store`：存储
 
@@ -308,9 +307,10 @@ bootstrap.py                    唯一组装点：把上面全部接起来
 | `session.py` | `AgentSession`、`RunResult`、`TreeResult`、`SessionBusy`、`NotABranchPoint`、`CompactionReason` | 对外的主入口：`say`、`tree`、`compact`、`steer`、`follow_up`、`set_model`、`set_thinking_level`、`rename`、`subscribe`。负责修复、初始上下文、各个钩子、收尾。 |
 | `registry.py` | `SessionRegistry` | 一个会话一个对象，按 `(cwd, session_id)` 复用；`create(agent_id, cwd)` 先查清单，`open` 按文件里的 id 找回配置。 |
 | `transcript.py` | `Transcript` | 订阅 `message_end` 写 `message` entry；`hide(entry_id)` 写 `context_edit`；记住最后一条 assistant 的 entry id。 |
-| `queue.py` | `InputQueue`、`QueuedInput` | 内存队列：每次只取一条，按 run token 隔离，收尾时标下每一条的下场。 |
+| `queue.py` | `InputQueue`、`QueuedInput` | 内存队列：每次只取一条，按 run token 隔离，收尾时标下每一条的下场；一条插话可以带图片。 |
+| `prompt.py` | `prepare_attachments`、`user_content` | 在进队列或进 run 之前，把调用方给的图片校验、整理成附件，并把尺寸/格式提示附到文字后面。 |
 | `context.py` | `transform_context`、`convert_to_llm`、`compose_system_prompt`、`context_messages` | 决定模型看到什么：system prompt、技能目录、去掉半轮和中断的回答、合并相邻 user 消息。 |
-| `config.py` | `AgentConfig`、`load_agent_config` | 读 YAML。`id` 是永久身份，`name` / `description` 给选择界面，`hidden` 只从列表下架；未知字段直接报错。 |
+| `config.py` | `AgentConfig`、`load_agent_config` | 读 YAML。`id` 是永久身份，`name` / `description` 给选择界面，`hidden` 只从列表下架；未知字段直接报错。模型和思考强度不在这里。 |
 | `catalog.py` | `AgentCatalog`、`AgentSummary`、`UnknownAgent` | 启动时加载随版本发布的 YAML，按 id 查配置；重复或写坏直接启动失败。 |
 | `skills.py` | `Skill`、`load_skills`、`find_skill`、`format_skill_block` | 扫描目录里的 Markdown，解析开头的 frontmatter，生成提示词里的技能清单。 |
 | `compaction/prepare.py` | `prepare`、`Preparation` | 找切点：从哪条用户消息开始摘要，哪些最近的消息整段保留。 |
@@ -325,11 +325,12 @@ bootstrap.py                    唯一组装点：把上面全部接起来
 
 | 文件 | 职责 |
 | --- | --- |
-| `app/settings.py` | `Settings`：从 `.env` 和环境变量读配置，`sessions_path()` 给出会话目录。 |
+| `app/settings.py` | `Settings`：从 `.env` 和环境变量读配置，`sessions_path()` 给出会话目录；`models_file` / `providers_file` 定位两张表。 |
 | `app/bootstrap.py` | `build_runtime`：打开会话目录，加载内置智能体，组装 `FileSessionStore`、`SessionRegistry`、模型客户端和工具。`Runtime.store` 只以 `SessionReader` 的形式对外，写操作必须经过 `registry`。 |
 | `app/resources/agents/` | 随版本发布的智能体定义。 |
 | `app/resources/skills/` | 随版本发布的技能文件。 |
 | `providers.yaml` | provider 表：每个模型前缀对应哪个环境变量里的密钥、走哪个地址。 |
+| `models.yaml` | 模型目录：允许使用的模型，以及每个模型能读 `text` 还是 `image`。 |
 
 ## 6. 类和它们的关系
 
@@ -581,7 +582,7 @@ user: 问题 A
 | 字段 | 用途 |
 | --- | --- |
 | `type` | 必须是 `session`，用来确认第一行不是 entry |
-| `version` | 文件格式版本，目前必须是 `1`；`> 1` 拒绝打开 |
+| `version` | 文件格式版本。新文件写 `2`；读取仍接受 `1` 和 `2`，`> 2` 拒绝打开 |
 | `id` | 会话 id，查找会话时以它为准 |
 | `timestamp` | 创建时间，UTC |
 | `cwd` | 工具解析相对路径、界面显示、按目录列会话都用它 |
@@ -607,6 +608,10 @@ user: 问题 A
 - 末尾缺 `\n` 时补一个，不改写已有字节。
 - 写失败截断回 append 之前的 offset，半行不会留在文件里。
 - 文件路径上的目录被删了，工具自己报错；会话仍然能打开看历史。
+
+`version 2` 与 `1` 的唯一区别是消息里的 `content` 可以是内容块列表（文字和图片），
+不再只是字符串。图片的 base64 直接内联在 message entry 里，没有单独的图片目录；
+旧文件不用迁移，header 不改写，仍按 `1` 读取；新消息照常追加。
 
 格式的完整说明见 [`docs/local-runtime.md`](local-runtime.md) §5、§6。
 
@@ -658,7 +663,8 @@ assistant   最终回答
 | 加一个模型能用的工具 | `app/core/tools/` 新文件 + `app/bootstrap.py` 注册 |
 | 改工具怎么执行、怎么处理失败 | `app/core/tool_execution.py` |
 | 改截断规则 | `app/core/truncate.py`（以及各工具里的说明文字） |
-| 换模型、换密钥、改地址 | `providers.yaml`、`app/llm/config.py` |
+| 换模型、换密钥、改地址 | `models.yaml`、`providers.yaml`、`app/llm/config.py` |
+| 改图片格式、尺寸上限、非视觉模型的占位文字 | `app/core/images.py`、`app/llm/convert.py` |
 | 改超时和重试 | `app/llm/config.py`、`app/llm/litellm.py` |
 | 改消息和模型格式之间的转换 | `app/llm/convert.py` |
 | 加一种新 entry 类型 | `app/store/session.py`，再处理 `projection.py`、`session_file.py`、`context.py` |

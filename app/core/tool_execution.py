@@ -23,8 +23,15 @@ from .events import (
     ToolExecutionEnd,
     ToolExecutionStart,
 )
-from .messages import AssistantMessage, Message, ToolCallContent, ToolResultMessage
-from .tools.registry import Tool, ToolContext, ToolFailure, ToolResult
+from .messages import (
+    AssistantMessage,
+    Content,
+    Message,
+    ToolCallContent,
+    ToolResultMessage,
+    content_text,
+)
+from .tools.registry import Tool, ToolContext, ToolFailure, ToolOutput, ToolResult
 
 logger = logging.getLogger(__name__)
 
@@ -63,7 +70,7 @@ class ToolResultContext:
 
 @dataclass(frozen=True, slots=True)
 class ToolResultOverride:
-    content: str | None = UNSET
+    content: Content | None = UNSET
     details: Any = UNSET
     is_error: bool | None = UNSET
 
@@ -108,7 +115,7 @@ async def execute_tool_calls(
             ToolExecutionEnd(
                 tool_call_id=call.id,
                 tool_name=call.name,
-                content=executed.content,
+                content=content_text(executed.content),
                 details=executed.details,
                 is_error=executed.is_error,
                 duration_ms=executed.duration_ms,
@@ -333,6 +340,13 @@ async def _run_tool(
         return ToolResult(
             content=f"tool '{tool.name}' failed: {type(exc).__name__}: {exc}",
             is_error=True,
+            duration_ms=elapsed_ms(),
+        )
+
+    if isinstance(output, ToolOutput):
+        return ToolResult(
+            content=list(output.content),
+            details=output.details,
             duration_ms=elapsed_ms(),
         )
 

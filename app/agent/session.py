@@ -34,13 +34,21 @@ from app.core.events import (
     TurnStart,
 )
 from app.core.ids import DEFAULT_IDS, IdSource
-from app.core.llm import THINKING_LEVELS, StreamFn, StreamOptions, ThinkingLevel
+from app.core.llm import (
+    THINKING_LEVELS,
+    ModelCatalog,
+    StreamFn,
+    StreamOptions,
+    ThinkingLevel,
+)
 from app.core.messages import (
     AssistantMessage,
+    ImageContent,
     Message,
     SystemMessage,
     ToolResultMessage,
     Usage,
+    UserMessage,
 )
 from app.core.tools import Tool, ToolContext, ToolRegistry
 from app.llm.estimate import context_tokens, estimate_messages_tokens
@@ -79,6 +87,7 @@ from .context import (
     transform_context,
     visible_skills,
 )
+from .prompt import prepare_attachments, user_content
 from .queue import InputQueue, InputReason, NotRunning, QueuedInput, UnknownInput
 from .skills import (
     LoadedSkills,
@@ -143,6 +152,7 @@ class AgentSession:
         stream_fn: StreamFn,
         tools: ToolRegistry,
         agent: AgentConfig | None = None,
+        models: ModelCatalog | None = None,
         skills_root: Path | None = None,
         clock: Clock = SYSTEM_CLOCK,
         ids: IdSource = DEFAULT_IDS,
@@ -156,6 +166,7 @@ class AgentSession:
         self._record = record
         self._agent = agent
         self._stream_fn = stream_fn
+        self._models = models
         self._tools = tools
         self._skills_root = skills_root
         self._clock = clock
@@ -198,11 +209,12 @@ class AgentSession:
         text: str,
         *,
         skill: str | None = None,
+        images: Sequence[ImageContent] | None = None,
     ) -> RunResult:
-        """Answer one message with the agent this session was created for."""
+        """Answer one message, optionally with images, for this session's agent."""
         config = self._agent_config()
         async with self._running():
-            return await self._run(text, config, skill)
+            return await self._run(text, config, skill, images)
 
     async def tree(
         self,
@@ -210,6 +222,7 @@ class AgentSession:
         from_entry_id: str,
         text: str,
         skill: str | None = None,
+        images: Sequence[ImageContent] | None = None,
         summarize: bool = False,
         summary_instructions: str | None = None,
     ) -> TreeResult:
@@ -239,7 +252,7 @@ class AgentSession:
                         self._stream_fn,
                         branch,
                         tools=self._tools.select(self._tools.names()),
-                        model=await self._current_model(config),
+                        model=await self._current_model(),
                         instructions=summary_instructions,
                         token_budget=_branch_token_budget(config),
                     )
@@ -264,7 +277,7 @@ class AgentSession:
                     )
                     summary_error = str(exc) or type(exc).__name__
 
-            run = await self._run(text, config, skill)
+            run = await self._run(text, config, skill, images)
 
         return TreeResult(
             run=run,
@@ -286,13 +299,17 @@ class AgentSession:
                 instructions=instructions,
             )
 
-    async def steer(self, text: str) -> str:
+    async def steer(
+        self, text: str, *, images: Sequence[ImageContent] | None = None
+    ) -> str:
         """Queue a message for the running turn and return the id that reports it."""
-        return self._push("steering", text)
+        return await self._push("steering", text, images)
 
-    async def follow_up(self, text: str) -> str:
+    async def follow_up(
+        self, text: str, *, images: Sequence[ImageContent] | None = None
+    ) -> str:
         """Queue a message for when the agent would stop; returns its id."""
-        return self._push("follow_up", text)
+        return await self._push("follow_up", text, images)
 
     async def input_state(self, input_id: str) -> QueuedInput:
         """What became of a message, by the id `steer` or `follow_up` returned."""
@@ -303,6 +320,8 @@ class AgentSession:
 
     async def set_model(self, model: str) -> None:
         """Use `model` from the next request on; writes a `model_change` entry."""
+        if self._models is not None:
+            self._models.model_info(model)
         await self._append(
             ModelChangeEntry(
                 id=self._ids.new_id(),
@@ -353,20 +372,22 @@ class AgentSession:
             )
         return self._agent
 
-    def _push(self, kind: Literal["steering", "follow_up"], text: str) -> str:
+    async def _push(
+        self,
+        kind: Literal["steering", "follow_up"],
+        text: str,
+        images: Sequence[ImageContent] | None,
+    ) -> str:
+        text, normalized = await prepare_attachments(text, images)
         try:
-            return self._queue.push(kind, text).id
+            return self._queue.push(kind, text, normalized).id
         except NotRunning as exc:
             raise NotRunning(f"session {self.id} is not running") from exc
 
     @asynccontextmanager
     async def _running(self):
         if self._run_lock.locked():
-            since = (
-                self._run_started_at.isoformat()
-                if self._run_started_at is not None
-                else "an earlier turn"
-            )
+            since = self._run_started_at.isoformat()
             raise SessionBusy(
                 f"session {self.id} is already running since {since}; wait for it "
                 "to finish"
@@ -376,7 +397,6 @@ class AgentSession:
         try:
             yield
         finally:
-            self._run_started_at = None
             self._run_lock.release()
 
     async def _run(
@@ -384,16 +404,22 @@ class AgentSession:
         user_input: str,
         config: AgentConfig,
         skill: str | None,
+        images: Sequence[ImageContent] | None = None,
     ) -> RunResult:
         started = self._clock.monotonic_s()
+        user_input, attachments = await prepare_attachments(user_input, images)
         loaded, system_prompt, selected_tools = await self._prepare(config)
         if skill is not None:
             user_input = format_skill_block(
                 find_skill(loaded.skills, skill), user_input
             )
+        prompt = UserMessage(
+            content=user_content(user_input, attachments),
+            timestamp=self._clock.now(),
+        )
 
         await self._repair_trailing_tool_round()
-        await self._sync_settings(config, system_prompt)
+        await self._sync_system_prompt(system_prompt)
         options = await self._request_options(config)
 
         state = _RunState(run_id=self._ids.new_id())
@@ -530,7 +556,7 @@ class AgentSession:
             return (self._clock.monotonic_s() - started) * 1000
 
         try:
-            await agent.prompt(user_input)
+            await agent.prompt(prompt)
         except asyncio.CancelledError:
             self._queue.finish_run("aborted")
             raise
@@ -627,30 +653,8 @@ class AgentSession:
         if entry_id is not None:
             await self._transcript.hide(entry_id)
 
-    async def _sync_settings(self, config: AgentConfig, system_prompt: str) -> None:
+    async def _sync_system_prompt(self, system_prompt: str) -> None:
         path = await self._store.path(self.id)
-        path_model = _model_on_path(path)
-        if config.model is not None and path_model != config.model:
-            await self._append(
-                ModelChangeEntry(
-                    id=self._ids.new_id(),
-                    parent_id=None,
-                    timestamp=self._clock.now(),
-                    model=config.model,
-                )
-            )
-
-        path_level = _level_on_path(path)
-        if config.thinking_level is not None and path_level != config.thinking_level:
-            await self._append(
-                ThinkingLevelChangeEntry(
-                    id=self._ids.new_id(),
-                    parent_id=None,
-                    timestamp=self._clock.now(),
-                    level=config.thinking_level,
-                )
-            )
-
         if _latest_system_prompt(path) != system_prompt:
             await self._append(
                 MessageEntry.of(
@@ -662,20 +666,16 @@ class AgentSession:
 
     async def _request_options(self, config: AgentConfig) -> StreamOptions:
         path = await self._store.path(self.id)
-        model = _model_on_path(path) or config.model or self._stream_fn.model
-        level = _level_on_path(path)
-        if level is None:
-            level = config.thinking_level
         return StreamOptions(
-            model=model,
+            model=_model_on_path(path) or self._stream_fn.model,
             temperature=config.temperature,
             max_tokens=config.max_tokens,
-            thinking_level=level,
+            thinking_level=_level_on_path(path),
         )
 
-    async def _current_model(self, config: AgentConfig) -> str:
+    async def _current_model(self) -> str:
         path = await self._store.path(self.id)
-        return _model_on_path(path) or config.model or self._stream_fn.model
+        return _model_on_path(path) or self._stream_fn.model
 
     async def _compact(
         self,
@@ -695,7 +695,7 @@ class AgentSession:
                 self._stream_fn,
                 preparation,
                 tools=tools,
-                model=await self._current_model(config),
+                model=await self._current_model(),
                 instructions=instructions,
             )
         except CompactionError:
@@ -798,6 +798,7 @@ def _trailing_assistant_call(
         isinstance(entry, MessageEntry)
         and isinstance(entry.message, AssistantMessage)
         and entry.message.stop_reason == "tool_use"
+        and entry.message.tool_calls
     ):
         return None
     return entry, recorded

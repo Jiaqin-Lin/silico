@@ -15,12 +15,14 @@ from app.settings import Settings
 def test_from_env_reads_every_value(monkeypatch: Any) -> None:
     monkeypatch.setenv("MODEL", "openai/test-model")
     monkeypatch.setenv("PROVIDERS_FILE", "config/providers.yaml")
+    monkeypatch.setenv("MODELS_FILE", "config/models.yaml")
     monkeypatch.setenv("SESSIONS_DIR", "./sessions")
 
     settings = Settings.from_env()
 
     assert settings.model == "openai/test-model"
     assert settings.providers_file == "config/providers.yaml"
+    assert settings.models_file == "config/models.yaml"
     assert settings.sessions_dir == "./sessions"
     assert settings.sessions_path() == Path("./sessions")
 
@@ -55,11 +57,9 @@ def test_a_config_is_read_from_yaml(tmp_path: Path) -> None:
         "name: Tester\n"
         "description: A test agent.\n"
         "system_prompt: You are a test agent.\n"
-        "model: openai/test-model\n"
         "tools: [read, bash]\n"
         "skills: [writing/SKILL.md]\n"
-        "max_steps: 3\n"
-        "thinking_level: high\n",
+        "max_steps: 3\n",
         encoding="utf-8",
     )
 
@@ -69,9 +69,7 @@ def test_a_config_is_read_from_yaml(tmp_path: Path) -> None:
     assert config.name == "Tester"
     assert config.description == "A test agent."
     assert config.hidden is False
-    assert config.model == "openai/test-model"
     assert config.tools == ["read", "bash"]
-    assert config.thinking_level == "high"
     assert config.skills == ["writing/SKILL.md"]
     assert config.max_steps == 3
     assert config.context_window is None
@@ -86,6 +84,20 @@ def test_an_unknown_key_is_rejected(tmp_path: Path) -> None:
     )
 
     with pytest.raises(ValidationError, match="max_step"):
+        load_agent_config(path)
+
+
+@pytest.mark.parametrize("key", ["model", "thinking_level"])
+def test_a_config_cannot_pin_the_model_or_the_thinking_level(
+    tmp_path: Path, key: str
+) -> None:
+    path = tmp_path / "tester.yaml"
+    path.write_text(
+        f"id: tester\nname: Tester\nsystem_prompt: prompt\n{key}: value\n",
+        encoding="utf-8",
+    )
+
+    with pytest.raises(ValidationError, match=key):
         load_agent_config(path)
 
 

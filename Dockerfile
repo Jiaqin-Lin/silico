@@ -33,6 +33,7 @@ WORKDIR /app
 COPY --from=builder /app/.venv /app/.venv
 COPY --from=builder /app/app ./app
 COPY providers.yaml ./providers.yaml
+COPY models.yaml ./models.yaml
 
 ENV PATH="/app/.venv/bin:$PATH" \
     PYTHONUNBUFFERED=1 \

@@ -8,6 +8,8 @@ from app.core.messages import (
     AssistantMessage,
     BranchSummaryMessage,
     CompactionSummaryMessage,
+    Content,
+    ImageContent,
     Message,
     SystemMessage,
     TextContent,
@@ -19,6 +21,7 @@ from app.core.messages import (
 )
 
 CHARS_PER_TOKEN = 3.5
+ESTIMATED_IMAGE_CHARS = 4800
 
 _CJK_RANGES = (
     (0x3040, 0x30FF),
@@ -43,12 +46,26 @@ def estimate_text_tokens(text: str) -> int:
     return cjk + ceil(other / CHARS_PER_TOKEN)
 
 
+def estimate_content_tokens(content: Content) -> int:
+    """Text as written, plus a fixed allowance for each inline image."""
+    if isinstance(content, str):
+        return estimate_text_tokens(content)
+    tokens = 0
+    images = 0
+    for block in content:
+        if isinstance(block, TextContent):
+            tokens += estimate_text_tokens(block.text)
+        elif isinstance(block, ImageContent):
+            images += 1
+    return tokens + images * ceil(ESTIMATED_IMAGE_CHARS / CHARS_PER_TOKEN)
+
+
 def estimate_message_tokens(message: Message) -> int:
     if isinstance(message, (CompactionSummaryMessage, BranchSummaryMessage)):
         return estimate_text_tokens(message.summary)
 
     if isinstance(message, (SystemMessage, UserMessage, ToolResultMessage)):
-        return estimate_text_tokens(message.content)
+        return estimate_content_tokens(message.content)
 
     if isinstance(message, AssistantMessage):
         parts: list[str] = []

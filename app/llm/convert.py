@@ -1,7 +1,7 @@
 from __future__ import annotations
 
 import json
-from typing import Any
+from typing import Any, Literal
 
 import litellm
 
@@ -9,7 +9,10 @@ from app.core.messages import (
     AssistantContent,
     AssistantMessage,
     CompactionSummaryMessage,
+    Content,
+    ContentBlock,
     Delta,
+    ImageContent,
     Message,
     ModelError,
     StopReason,
@@ -20,6 +23,8 @@ from app.core.messages import (
     ToolResultMessage,
     Usage,
     UserMessage,
+    content_blocks,
+    content_text,
 )
 
 _SUMMARY_PREFIX = (
@@ -28,28 +33,39 @@ _SUMMARY_PREFIX = (
 )
 _SUMMARY_SUFFIX = "\n</summary>"
 
+_NO_USER_IMAGE = "(image omitted: model does not support images)"
+_NO_TOOL_IMAGE = "(tool image omitted: model does not support images)"
+_ONLY_TOOL_IMAGE = "(image attached after the tool results)"
 
-def to_openai_messages(messages: list[Message]) -> list[dict[str, Any]]:
+ImageHandling = Literal["send", "placeholder"]
+
+
+def to_openai_messages(
+    messages: list[Message], *, images: ImageHandling = "send"
+) -> list[dict[str, Any]]:
+    """Provider messages; `images="placeholder"` replaces them for a text model."""
     converted: list[dict[str, Any]] = []
+    index = 0
 
-    for message in messages:
+    while index < len(messages):
+        message = messages[index]
         if isinstance(message, SystemMessage):
             converted.append({"role": "system", "content": message.content})
         elif isinstance(message, UserMessage):
-            converted.append({"role": "user", "content": message.content})
+            converted.append(
+                {
+                    "role": "user",
+                    "content": _user_content(message.content, images),
+                }
+            )
         elif isinstance(message, AssistantMessage):
             item = _assistant_message(message)
             if item is not None:
                 converted.append(item)
         elif isinstance(message, ToolResultMessage):
-            converted.append(
-                {
-                    "role": "tool",
-                    "tool_call_id": message.tool_call_id,
-                    "name": message.tool_name,
-                    "content": message.content or "(no tool output)",
-                }
-            )
+            results, index = _tool_results(messages, index, images)
+            converted.extend(results)
+            continue
         elif isinstance(message, CompactionSummaryMessage):
             converted.append(
                 {
@@ -57,8 +73,92 @@ def to_openai_messages(messages: list[Message]) -> list[dict[str, Any]]:
                     "content": _SUMMARY_PREFIX + message.summary + _SUMMARY_SUFFIX,
                 }
             )
+        index += 1
 
     return converted
+
+
+def _user_content(content: Content, images: ImageHandling) -> Any:
+    """A user message's content, as a plain string or OpenAI content parts."""
+    if isinstance(content, str):
+        return content
+    blocks = content if images == "send" else _without_images(content, _NO_USER_IMAGE)
+    parts = [_content_part(block) for block in blocks]
+    parts = [part for part in parts if part.get("text") != ""]
+    return parts or [{"type": "text", "text": "(empty message)"}]
+
+
+def _tool_results(
+    messages: list[Message], start: int, images: ImageHandling
+) -> tuple[list[dict[str, Any]], int]:
+    """One run of tool results, plus the user message their images need."""
+    converted: list[dict[str, Any]] = []
+    attachments: list[dict[str, Any]] = []
+    index = start
+
+    while index < len(messages) and isinstance(messages[index], ToolResultMessage):
+        message = messages[index]
+        blocks = content_blocks(message.content)
+        if images == "placeholder":
+            blocks = _without_images(message.content, _NO_TOOL_IMAGE)
+        text = content_text(blocks).strip()
+        has_images = any(isinstance(block, ImageContent) for block in blocks)
+        converted.append(
+            {
+                "role": "tool",
+                "tool_call_id": message.tool_call_id,
+                "name": message.tool_name,
+                "content": text
+                or (_ONLY_TOOL_IMAGE if has_images else "(no tool output)"),
+            }
+        )
+        if images == "send":
+            attachments.extend(
+                _content_part(block) for block in blocks if _is_image(block)
+            )
+        index += 1
+
+    if attachments:
+        converted.append(
+            {
+                "role": "user",
+                "content": [
+                    {"type": "text", "text": "Attached image(s) from tool result:"},
+                    *attachments,
+                ],
+            }
+        )
+    return converted, index
+
+
+def _content_part(block: ContentBlock) -> dict[str, Any]:
+    if isinstance(block, ImageContent):
+        return {
+            "type": "image_url",
+            "image_url": {
+                "url": f"data:{block.mime_type};base64,{block.data}",
+            },
+        }
+    return {"type": "text", "text": block.text}
+
+
+def _without_images(content: Content, placeholder: str) -> list[ContentBlock]:
+    """Replace each run of images with one text block naming what was dropped."""
+    replaced: list[ContentBlock] = []
+    previous_was_placeholder = False
+    for block in content_blocks(content):
+        if isinstance(block, ImageContent):
+            if not previous_was_placeholder:
+                replaced.append(TextContent(text=placeholder))
+            previous_was_placeholder = True
+            continue
+        replaced.append(block)
+        previous_was_placeholder = block.text == placeholder
+    return replaced
+
+
+def _is_image(block: ContentBlock) -> bool:
+    return isinstance(block, ImageContent)
 
 
 def _assistant_message(message: AssistantMessage) -> dict[str, Any] | None:

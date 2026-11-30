@@ -14,6 +14,7 @@ import pytest
 import app.store.session_file as session_file
 from app.core.messages import (
     AssistantMessage,
+    ImageContent,
     TextContent,
     UserMessage,
 )
@@ -24,6 +25,7 @@ from app.store import (
     ContextEditEntry,
     FileSessionStore,
     IncompatibleSession,
+    MessageEntry,
     ModelChangeEntry,
     SessionInfoEntry,
     SessionLocked,
@@ -72,7 +74,7 @@ def test_create_writes_nothing_until_the_first_append(tmp_path: Path) -> None:
         header = json.loads(lines[0])
         assert header == {
             "type": "session",
-            "version": 1,
+            "version": 2,
             "id": record.id,
             "timestamp": "2024-01-01T12:00:00Z",
             "cwd": CWD,
@@ -240,7 +242,7 @@ def test_a_repeated_id_keeps_the_first_entry(tmp_path: Path) -> None:
 @pytest.mark.parametrize(
     ("header", "error"),
     [
-        ({"type": "session", "version": 2}, IncompatibleSession),
+        ({"type": "session", "version": 3}, IncompatibleSession),
         ({"type": "session"}, BrokenSession),
         ({"type": "entry", "version": 1}, BrokenSession),
         ({"type": "session", "version": 1, "id": "s1"}, BrokenSession),
@@ -583,7 +585,8 @@ def test_entries_get_the_store_clock_and_the_current_leaf(tmp_path: Path) -> Non
     asyncio.run(scenario())
 
 
-def test_a_session_with_only_a_header_opens_empty(tmp_path: Path) -> None:
+@pytest.mark.parametrize("version", [1, 2])
+def test_a_session_with_only_a_header_opens_empty(tmp_path: Path, version: int) -> None:
     async def scenario() -> None:
         cwd = "/work"
         directory = tmp_path / encode_cwd(cwd)
@@ -592,7 +595,7 @@ def test_a_session_with_only_a_header_opens_empty(tmp_path: Path) -> None:
             json.dumps(
                 {
                     "type": "session",
-                    "version": 1,
+                    "version": version,
                     "id": "s1",
                     "timestamp": "2024-01-01T12:00:00Z",
                     "cwd": cwd,
@@ -606,6 +609,30 @@ def test_a_session_with_only_a_header_opens_empty(tmp_path: Path) -> None:
 
         assert found is not None
         assert await store.path("s1") == []
+        await store.close()
+
+    asyncio.run(scenario())
+
+
+def test_an_image_block_survives_the_file(tmp_path: Path) -> None:
+    async def scenario() -> None:
+        store = FileSessionStore(tmp_path)
+        record = await store.create(agent="tester", cwd=CWD)
+        image = ImageContent(data="aGVsbG8=", mime_type="image/png")
+        await store.append(
+            record.id,
+            [
+                MessageEntry.of(
+                    UserMessage(content=[TextContent(text="look"), image]),
+                    entry_id="u1",
+                )
+            ],
+        )
+
+        stored = await store.path(record.id)
+
+        assert stored[0].message.content == [TextContent(text="look"), image]
+        assert "aGVsbG8=" in rows(store, CWD)[0].read_text(encoding="utf-8")
         await store.close()
 
     asyncio.run(scenario())

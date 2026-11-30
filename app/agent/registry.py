@@ -14,7 +14,7 @@ from pathlib import Path
 
 from app.core.clock import SYSTEM_CLOCK, Clock
 from app.core.ids import DEFAULT_IDS, IdSource
-from app.core.llm import StreamFn
+from app.core.llm import ModelCatalog, StreamFn
 from app.core.tools import ToolRegistry
 from app.store.session import SessionRecord, SessionStore, UnknownSession
 
@@ -33,6 +33,7 @@ class SessionRegistry:
         agents: AgentCatalog,
         stream_fn: StreamFn,
         tools: ToolRegistry,
+        models: ModelCatalog | None = None,
         skills_root: Path | None = None,
         clock: Clock = SYSTEM_CLOCK,
         ids: IdSource = DEFAULT_IDS,
@@ -41,6 +42,7 @@ class SessionRegistry:
         self._agents = agents
         self._stream_fn = stream_fn
         self._tools = tools
+        self._models = models
         self._skills_root = skills_root
         self._clock = clock
         self._ids = ids
@@ -82,6 +84,7 @@ class SessionRegistry:
             agent=agent,
             stream_fn=self._stream_fn,
             tools=self._tools,
+            models=self._models,
             skills_root=self._skills_root,
             clock=self._clock,
             ids=self._ids,

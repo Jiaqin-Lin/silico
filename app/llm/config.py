@@ -5,20 +5,22 @@ import re
 from collections.abc import Mapping
 from dataclasses import dataclass, field
 from pathlib import Path
-from typing import Any
+from typing import Any, Literal
 
 import yaml
 from pydantic import BaseModel, ConfigDict, Field, field_validator
 
+from app.core.llm import ModelInfo
 from app.settings import Settings
 
 DEFAULT_PROVIDERS_FILE = Path("providers.yaml")
+DEFAULT_MODELS_FILE = Path("models.yaml")
 
 _PROVIDER_NAME = re.compile(r"[a-z0-9][a-z0-9_-]*")
 
 
 class ConfigError(RuntimeError):
-    """A model cannot be routed to credentials; the deployment has to change."""
+    """The deployment's model or provider table cannot serve a request."""
 
 
 @dataclass(frozen=True, slots=True)
@@ -33,10 +35,11 @@ class ProviderConfig:
 
 @dataclass(frozen=True, slots=True)
 class LLMConfig:
-    """Request defaults plus the table that maps a model to its own credentials."""
+    """Request defaults plus the tables that route and describe each model."""
 
     model: str
     providers: dict[str, ProviderConfig] = field(default_factory=dict)
+    models: dict[str, ModelInfo] = field(default_factory=dict)
     temperature: float | None = None
     timeout_s: float | None = 120.0
     max_retries: int = 3
@@ -44,10 +47,19 @@ class LLMConfig:
 
     @classmethod
     def from_settings(cls, settings: Settings) -> LLMConfig:
-        """Build the config and refuse to start if the default model has no key."""
+        """Build the config and refuse a default model the deployment cannot run."""
         providers = load_providers(settings.providers_file or DEFAULT_PROVIDERS_FILE)
-        config = cls(model=settings.require_model(), providers=providers)
+        models = load_models(settings.models_file or DEFAULT_MODELS_FILE)
+        config = cls(model=settings.require_model(), providers=providers, models=models)
+        config.model_info(config.model)
         config.provider_for(config.model)
+        for name in models:
+            prefix = provider_name(name)
+            if prefix not in providers:
+                raise ConfigError(
+                    f"model {name!r} in the models file asks for provider {prefix!r}, "
+                    "which is not in the providers file"
+                )
         return config
 
     def provider_for(self, model: str) -> ProviderConfig:
@@ -66,6 +78,23 @@ class LLMConfig:
                 "but that variable is empty or unset"
             )
         return entry
+
+    def model_info(self, model: str) -> ModelInfo:
+        """What `model` can read; a model the models file omits is an error."""
+        key = model_key(model)
+        info = self.models.get(key)
+        if info is None:
+            known = ", ".join(sorted(self.models)) or "none"
+            raise ConfigError(
+                f"model {model!r} is not in the models file (known: {known})"
+            )
+        return info
+
+
+def model_key(model: str) -> str:
+    """The catalog key for a model name: lower-case provider, exact model id."""
+    name = provider_name(model)
+    return f"{name}/{model.partition('/')[2].strip()}"
 
 
 def provider_name(model: str) -> str:
@@ -108,6 +137,24 @@ def _lookup(env: Mapping[str, str], variable: str | None) -> str | None:
     return env.get(variable) or None
 
 
+def load_models(
+    path: Path | str,
+) -> dict[str, ModelInfo]:
+    """Read the model table; every listed model must name its input modalities."""
+    source = Path(path)
+    if not source.is_file():
+        raise ConfigError(
+            f"models file not found: {source}; the repo ships one at "
+            f"{DEFAULT_MODELS_FILE}, or point MODELS_FILE at another copy"
+        )
+    data = yaml.safe_load(source.read_text(encoding="utf-8"))
+    parsed = _ModelsFile.model_validate(data if data is not None else {})
+    return {
+        model_key(name): ModelInfo(input=tuple(entry.input))
+        for name, entry in parsed.models.items()
+    }
+
+
 class _ProviderEntry(BaseModel):
     model_config = ConfigDict(extra="forbid", frozen=True)
 
@@ -138,11 +185,42 @@ class _ProvidersFile(BaseModel):
         return normalized
 
 
+class _ModelsFile(BaseModel):
+    model_config = ConfigDict(extra="forbid", frozen=True)
+
+    models: dict[str, _ModelEntry] = Field(default_factory=dict)
+
+    @field_validator("models")
+    @classmethod
+    def _model_names_are_routable(
+        cls, value: dict[str, _ModelEntry]
+    ) -> dict[str, _ModelEntry]:
+        normalized: dict[str, _ModelEntry] = {}
+        for name, entry in value.items():
+            try:
+                key = model_key(name)
+            except ConfigError as exc:
+                raise ValueError(str(exc)) from exc
+            if key in normalized:
+                raise ValueError(f"model {key!r} is listed twice")
+            normalized[key] = entry
+        return normalized
+
+
+class _ModelEntry(BaseModel):
+    model_config = ConfigDict(extra="forbid", frozen=True)
+
+    input: list[Literal["text", "image"]] = Field(min_length=1)
+
+
 __all__ = [
+    "DEFAULT_MODELS_FILE",
     "DEFAULT_PROVIDERS_FILE",
     "ConfigError",
     "LLMConfig",
     "ProviderConfig",
+    "load_models",
     "load_providers",
+    "model_key",
     "provider_name",
 ]

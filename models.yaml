@@ -1,0 +1,30 @@
+# Models this build is allowed to use, and what each one can read.
+#
+# A model missing from this file is an error at startup and in `set_model`, even
+# if the provider would accept it. Adding a model is a deployment change: put it
+# here and make sure its provider prefix is in `providers.yaml`.
+#
+# `input` lists the modalities the provider accepts. A model without `image`
+# still sees the conversation, but every image is replaced with a text
+# placeholder before the request is sent.
+models:
+  deepseek/deepseek-chat:
+    input: [text]
+  deepseek/deepseek-flash:
+    input: [text, image]
+  deepseek/deepseek-v4-pro:
+    input: [text]
+  deepseek/deepseek-reasoner:
+    input: [text]
+
+  openai/gpt-4o-mini:
+    input: [text, image]
+  openai/gpt-4o:
+    input: [text, image]
+  openai/o3:
+    input: [text]
+
+  anthropic/claude-sonnet-4:
+    input: [text, image]
+  anthropic/claude-sonnet-4-5:
+    input: [text, image]

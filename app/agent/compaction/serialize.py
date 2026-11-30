@@ -18,6 +18,7 @@ from app.core.messages import (
     ToolCallContent,
     ToolResultMessage,
     UserMessage,
+    content_text,
 )
 
 from ..context import render_branch_summary
@@ -36,7 +37,9 @@ def serialize_conversation(messages: Sequence[Message]) -> str:
     parts: list[str] = []
     for message in messages:
         if isinstance(message, UserMessage):
-            parts.append(f"[User]: {message.content}")
+            content = content_text(message.content)
+            if content:
+                parts.append(f"[User]: {content}")
         elif isinstance(message, AssistantMessage):
             if message.text:
                 parts.append(f"[Assistant]: {message.text}")
@@ -44,7 +47,7 @@ def serialize_conversation(messages: Sequence[Message]) -> str:
             if calls:
                 parts.append(f"[Assistant tool calls]: {'; '.join(calls)}")
         elif isinstance(message, ToolResultMessage):
-            content = message.content.strip()
+            content = content_text(message.content).strip()
             if content:
                 parts.append(f"[Tool result]: {_truncate(content)}")
         elif isinstance(message, BranchSummaryMessage):

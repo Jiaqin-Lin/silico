@@ -2,6 +2,7 @@ from math import ceil
 
 from app.core.messages import (
     AssistantMessage,
+    ImageContent,
     SystemMessage,
     TextContent,
     ThinkingContent,
@@ -10,6 +11,7 @@ from app.core.messages import (
     UserMessage,
 )
 from app.llm.estimate import (
+    ESTIMATED_IMAGE_CHARS,
     estimate_message_tokens,
     estimate_messages_tokens,
     estimate_text_tokens,
@@ -66,3 +68,12 @@ def test_chinese_is_counted_about_one_token_per_character() -> None:
     assert estimate_text_tokens("你好，世界") == 5
     # Mixed text adds both halves.
     assert estimate_text_tokens("你好" + "a" * 7) == 2 + 2
+
+
+def test_an_image_costs_a_fixed_allowance() -> None:
+    image = ImageContent(data="aGVsbG8=", mime_type="image/png")
+    message = UserMessage(content=[TextContent(text="a" * 7), image])
+
+    expected = 2 + ceil(ESTIMATED_IMAGE_CHARS / 3.5)
+
+    assert estimate_message_tokens(message) == expected

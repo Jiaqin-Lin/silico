@@ -3,7 +3,7 @@ from __future__ import annotations
 from datetime import UTC, datetime
 from typing import Annotated, Any, Literal
 
-from pydantic import BaseModel, ConfigDict, Field
+from pydantic import BaseModel, ConfigDict, Field, field_validator
 
 StopReason = Literal["stop", "length", "tool_use", "error", "aborted"]
 
@@ -44,6 +44,27 @@ class TextContent(BaseModel):
 
     type: Literal["text"] = "text"
     text: str
+
+
+class ImageContent(BaseModel):
+    """One inline image: base64 payload plus the type the provider should see."""
+
+    model_config = ConfigDict(extra="forbid", frozen=True)
+
+    type: Literal["image"] = "image"
+    data: str = Field(min_length=1)
+    mime_type: str = Field(min_length=1)
+
+    @field_validator("mime_type")
+    @classmethod
+    def _mime_type_is_an_image(cls, value: str) -> str:
+        if not value.startswith("image/"):
+            raise ValueError(f"mime_type must start with 'image/': {value!r}")
+        return value
+
+
+ContentBlock = Annotated[TextContent | ImageContent, Field(discriminator="type")]
+Content = str | list[ContentBlock]
 
 
 class ThinkingContent(BaseModel):
@@ -97,7 +118,7 @@ class UserMessage(BaseModel):
     model_config = ConfigDict(extra="forbid", frozen=True)
 
     role: Literal["user"] = "user"
-    content: str
+    content: Content
     timestamp: datetime = Field(default_factory=_now)
 
 
@@ -139,7 +160,7 @@ class ToolResultMessage(BaseModel):
     role: Literal["toolResult"] = "toolResult"
     tool_call_id: str
     tool_name: str
-    content: str
+    content: Content
     is_error: bool = False
     details: Any | None = None
     duration_ms: float = 0.0
@@ -182,3 +203,48 @@ Message = Annotated[
 
 def is_aborted(message: Message) -> bool:
     return isinstance(message, AssistantMessage) and message.stop_reason == "aborted"
+
+
+def content_blocks(content: Content) -> list[ContentBlock]:
+    """The content as blocks; a bare string is one text block."""
+    return [TextContent(text=content)] if isinstance(content, str) else list(content)
+
+
+def content_text(content: Content) -> str:
+    """The text in `content`; image payloads are never included."""
+    if isinstance(content, str):
+        return content
+    return "\n".join(block.text for block in content if isinstance(block, TextContent))
+
+
+def image_blocks(content: Content) -> list[ImageContent]:
+    """The image blocks in `content`, in the order they were written."""
+    if isinstance(content, str):
+        return []
+    return [block for block in content if isinstance(block, ImageContent)]
+
+
+__all__ = [
+    "AssistantContent",
+    "AssistantMessage",
+    "BranchSummaryMessage",
+    "CompactionSummaryMessage",
+    "Content",
+    "ContentBlock",
+    "Delta",
+    "ImageContent",
+    "Message",
+    "ModelError",
+    "StopReason",
+    "SystemMessage",
+    "TextContent",
+    "ThinkingContent",
+    "ToolCallContent",
+    "ToolResultMessage",
+    "Usage",
+    "UserMessage",
+    "content_blocks",
+    "content_text",
+    "image_blocks",
+    "is_aborted",
+]

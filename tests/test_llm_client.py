@@ -5,7 +5,8 @@ from typing import Any
 import litellm
 import pytest
 
-from app.core.messages import SystemMessage, UserMessage
+from app.core.llm import ModelInfo
+from app.core.messages import ImageContent, SystemMessage, TextContent, UserMessage
 from app.llm import (
     ConfigError,
     LLMClient,
@@ -14,11 +15,22 @@ from app.llm import (
 )
 
 PROVIDERS = {"fake": ProviderConfig(name="fake")}
+MODELS = {
+    "fake/configured-model": ModelInfo(input=("text", "image")),
+    "fake/o3": ModelInfo(input=("text",)),
+    "deepseek/deepseek-chat": ModelInfo(input=("text",)),
+    "openai/gpt-4o-mini": ModelInfo(input=("text", "image")),
+}
 
 
 def fake_config(**overrides: Any) -> LLMConfig:
     """A config for the keyless `fake` provider, so no test reaches the network."""
-    return LLMConfig(model="fake/configured-model", providers=PROVIDERS, **overrides)
+    return LLMConfig(
+        model="fake/configured-model",
+        providers=PROVIDERS,
+        models=MODELS,
+        **overrides,
+    )
 
 
 def fake_response() -> SimpleNamespace:
@@ -53,6 +65,7 @@ def test_complete_sends_the_expected_request(monkeypatch: Any) -> None:
                     base_url="https://example.invalid",
                 )
             },
+            models=MODELS,
             temperature=0.2,
             max_retries=0,
         )
@@ -320,6 +333,7 @@ def test_reasoning_effort_drops_temperature(monkeypatch: Any) -> None:
         LLMConfig(
             model="fake/o3",
             providers=PROVIDERS,
+            models=MODELS,
             temperature=0.7,
             extra={"reasoning_effort": "high"},
             max_retries=0,
@@ -355,6 +369,7 @@ def test_switching_model_switches_its_key_and_base_url(monkeypatch: Any) -> None
                 ),
                 "openai": ProviderConfig(name="openai", api_key="openai-key"),
             },
+            models=MODELS,
             max_retries=0,
         )
     )
@@ -388,6 +403,21 @@ def test_an_unroutable_model_is_refused_before_the_request(monkeypatch: Any) -> 
         await client.complete([UserMessage(content="hi")], model="openai/gpt-4o-mini")
 
     with pytest.raises(ConfigError, match="openai"):
+        asyncio.run(scenario())
+
+
+def test_an_unknown_model_is_refused_before_the_request(monkeypatch: Any) -> None:
+    async def fake_acompletion(**kwargs: Any) -> Any:
+        raise AssertionError("the request must not be sent")
+
+    monkeypatch.setattr(litellm, "acompletion", fake_acompletion)
+
+    client = LLMClient(fake_config(max_retries=0))
+
+    async def scenario() -> None:
+        await client.complete([UserMessage(content="hi")], model="fake/unknown")
+
+    with pytest.raises(ConfigError, match="not in the models file"):
         asyncio.run(scenario())
 
 
@@ -431,3 +461,54 @@ def test_thinking_level_off_sends_no_reasoning_parameters(
 
     assert "reasoning_effort" not in captured
     assert captured["temperature"] == 0.7
+
+
+def test_a_text_only_model_gets_a_placeholder_for_the_users_image(
+    monkeypatch: Any,
+) -> None:
+    captured: dict[str, Any] = {}
+
+    async def fake_acompletion(**kwargs: Any) -> Any:
+        captured.update(kwargs)
+        return fake_response()
+
+    monkeypatch.setattr(litellm, "acompletion", fake_acompletion)
+    image = ImageContent(data="aGVsbG8=", mime_type="image/png")
+    client = LLMClient(fake_config(max_retries=0))
+
+    async def scenario() -> None:
+        await client.complete(
+            [UserMessage(content=[TextContent(text="look"), image])],
+            model="fake/o3",
+        )
+
+    asyncio.run(scenario())
+
+    assert captured["messages"][0]["content"] == [
+        {"type": "text", "text": "look"},
+        {"type": "text", "text": "(image omitted: model does not support images)"},
+    ]
+
+
+def test_an_image_model_gets_the_users_image(monkeypatch: Any) -> None:
+    captured: dict[str, Any] = {}
+
+    async def fake_acompletion(**kwargs: Any) -> Any:
+        captured.update(kwargs)
+        return fake_response()
+
+    monkeypatch.setattr(litellm, "acompletion", fake_acompletion)
+    image = ImageContent(data="aGVsbG8=", mime_type="image/png")
+    client = LLMClient(fake_config(max_retries=0))
+
+    async def scenario() -> None:
+        await client.complete(
+            [UserMessage(content=[TextContent(text="look"), image])],
+        )
+
+    asyncio.run(scenario())
+
+    assert captured["messages"][0]["content"][1] == {
+        "type": "image_url",
+        "image_url": {"url": "data:image/png;base64,aGVsbG8="},
+    }

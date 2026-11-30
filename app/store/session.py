@@ -218,7 +218,7 @@ class SessionHeader:
     timestamp: datetime
     cwd: str
     agent: str
-    version: Literal[1] = 1
+    version: Literal[1, 2] = 2
     type: Literal["session"] = "session"
 
 

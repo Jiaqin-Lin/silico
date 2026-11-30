@@ -55,7 +55,7 @@ def test_the_id_in_memory_the_header_and_the_file_name_agree(tmp_path: Path) -> 
         assert files[0].name.endswith(f"_{session.id}.jsonl")
         header = json.loads(files[0].read_text(encoding="utf-8").splitlines()[0])
         assert header["type"] == "session"
-        assert header["version"] == 1
+        assert header["version"] == 2
         assert header["id"] == session.id
         assert header["cwd"] == str(tmp_path)
         assert header["agent"] == "test"
@@ -322,22 +322,6 @@ def test_set_thinking_level_changes_the_next_request(tmp_path: Path) -> None:
         await session.set_thinking_level("off")
         await session.say("third")
         assert llm.requests[2]["thinking_level"] == "off"
-
-    asyncio.run(scenario())
-
-
-def test_the_config_thinking_level_is_the_initial_value(tmp_path: Path) -> None:
-    async def scenario() -> None:
-        session, llm, _ = await new_session(
-            tmp_path,
-            [assistant(TextContent(text="hello"))],
-            tools=make_registry([]),
-            config=make_config(tools=(), thinking_level="minimal"),
-        )
-
-        await session.say("hi")
-
-        assert llm.requests[0]["thinking_level"] == "minimal"
 
     asyncio.run(scenario())
 

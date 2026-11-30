@@ -14,6 +14,7 @@ from pydantic import BaseModel
 from app.agent.config import AgentConfig
 from app.core.clock import SYSTEM_CLOCK, Clock
 from app.core.ids import DEFAULT_IDS, IdSource
+from app.core.llm import ModelCatalog
 from app.core.messages import (
     AssistantMessage,
     CompactionSummaryMessage,
@@ -270,6 +271,7 @@ def session_for(
     *,
     config: AgentConfig | None = None,
     tools: ToolRegistry | None = None,
+    models: ModelCatalog | None = None,
     skills_root: Path | None = None,
     clock: Clock = SYSTEM_CLOCK,
     ids: IdSource = DEFAULT_IDS,
@@ -281,6 +283,7 @@ def session_for(
         store=store,
         record=record,
         agent=config or make_config(agent_id=record.agent),
+        models=models,
         stream_fn=llm,
         tools=tools or make_registry([]),
         skills_root=skills_root,
@@ -295,6 +298,7 @@ async def new_session(
     *,
     config: AgentConfig | None = None,
     tools: ToolRegistry | None = None,
+    models: ModelCatalog | None = None,
     clock: Clock = SYSTEM_CLOCK,
     ids: IdSource = DEFAULT_IDS,
     cwd: str | None = None,
@@ -311,6 +315,7 @@ async def new_session(
         agents=AgentCatalog([selected]),
         stream_fn=llm,
         tools=tools or make_registry([]),
+        models=models,
         clock=clock,
         ids=ids,
     )

@@ -14,6 +14,7 @@
 | 能力 | 说明 |
 | --- | --- |
 | 多轮工具调用 | 内置 `read`、`write`、`edit`、`bash` 四个工具，模型按需调用 |
+| 图片输入 | `say` / `steer` / `follow_up` 可以带图片；`read` 读到图片时把它作为附件交给模型 |
 | 会话记录 | 一个会话一个只追加的 `.jsonl` 文件；条目构成一棵树，可以在旧位置重开分支 |
 | 单写者 | 同一个会话同一时间只允许一场 run；进程内用 run 锁，跨进程用文件锁 |
 | 插话 | `steer` / `follow_up` 让运行中的对话看到新消息；只在本进程有效 |
@@ -59,7 +60,7 @@
    （默认那行是 `DEEPSEEK_API_KEY`）。`MODEL` 是 litellm 的模型名，斜杠前面那段
    决定用 `providers.yaml` 里的哪个 provider：`deepseek/deepseek-chat` 读
    `DEEPSEEK_API_KEY`、走 `https://api.deepseek.com/v1`。换模型时密钥跟着换，
-   不需要改别的。
+   不需要改别的。`MODEL` 必须已经登记在 `models.yaml` 里，否则启动就报错。
 
 3. 写一个脚本跑一场对话（存成 `demo.py`）：
 
@@ -112,16 +113,37 @@ agent id 找回配置，不需要调用方再传一次。
 
 | 变量 | 必填 | 说明 |
 | --- | --- | --- |
-| `MODEL` | 是 | 默认模型名，交给 litellm；代理配置里也可以单独指定 |
+| `MODEL` | 是 | 默认模型名，交给 litellm；必须登记在 `models.yaml` 里 |
+| `MODELS_FILE` | 否 | 模型目录的位置，默认 `models.yaml` |
 | `PROVIDERS_FILE` | 否 | provider 表的位置，默认 `providers.yaml` |
 | `SESSIONS_DIR` | 否 | 会话目录，默认 `~/.reuben-agent/sessions` |
 | `DEEPSEEK_API_KEY` 等 | 视服务而定 | `providers.yaml` 里 `api_key_env` 点名的变量，一个 provider 一个 |
+
+### 模型目录
+
+`models.yaml` 是这个程序允许使用的全部模型，也是“模型能不能看图”的唯一来源。
+请求一个没登记的模型不会发出去：默认模型在启动时报 `ConfigError`，`set_model()`
+在写入 entry 之前报错。每个模型都要声明 `input`，至少要包含 `text`；写了 `image`
+的模型可以接收图片。
+
+```yaml
+models:
+  deepseek/deepseek-chat:
+    input: [text]
+  deepseek/deepseek-flash:
+    input: [text, image]
+```
+
+目录里每个模型的 provider 前缀也必须出现在 `providers.yaml` 里，否则启动时报错。
+换模型等于改发布配置：在 `models.yaml` 里加一行，或者沿用已有的一行。
+图片只由 `models.yaml` 的 `input` 决定怎么发；没有声明 `image` 的模型仍然能读完整
+对话，只是图片会在请求前被替换成一句文字占位，历史里的图片不会丢。
 
 ### provider 和密钥
 
 仓库里的 `providers.yaml` 是“模型前缀 → 密钥和地址”的表，`LLMClient` 按模型名的前缀
 查表：`deepseek/deepseek-chat` 用 `deepseek` 那一条，`openai/gpt-4o-mini` 用 `openai`
-那一条。所以改 YAML 里的 `model` 就等于连密钥一起换，不会出现“换了模型、还在用上一个
+那一条。所以模型名前缀变了，密钥和地址也跟着换，不会出现“换了模型、还在用上一个
 模型的 key”。
 
 ```yaml
@@ -134,15 +156,16 @@ providers:
 - 密钥只写在环境变量里，`api_key_env` 只写变量名；表里直接写 `api_key` 会报错。
 - `api_key_env` 留空的 provider 不发密钥，给不用鉴权的本地服务用。
 - 模型前缀不在表里、或者表里声明了变量但变量是空的，都直接报错，不会退回到别的
-  provider 的 key。这种情况会在启动时（默认模型）或第一次请求时（YAML 指定的模型）
+  provider 的 key。这种情况会在启动时（默认模型）或第一次请求时（会话另选的模型）
   抛 `ConfigError`，不会静默发出签名错误的请求。
 
 每个智能体的配置写在 `app/resources/agents/*.yaml` 里（见
 `app/resources/agents/example.yaml`），随版本发布。`id` 是永久身份，会话文件记的就是
 它；`name` 和 `description` 只给选择界面用，`hidden` 表示从选择列表里下架但旧会话
-仍能找回。其余字段包括 `system_prompt`、`tools`、`skills`、`max_steps`、`model`、
-`temperature`、`max_tokens`、`context_window`、`reserve_tokens`、`keep_recent_tokens`、
-`thinking_level`。写错的键会直接报错，不会被忽略。
+仍能找回。其余字段包括 `system_prompt`、`tools`、`skills`、`max_steps`、
+`temperature`、`max_tokens`、`context_window`、`reserve_tokens`、`keep_recent_tokens`。
+写错的键会直接报错，不会被忽略。模型和思考强度不属于智能体配置：由会话用
+`set_model` / `set_thinking_level` 选择，记在会话文件里。
 
 改智能体或技能内容等于发新版：启动时从包内读取，不访问网络，也不给用户覆盖目录的入口。
 旧会话按文件里的 `id` 找回智能体；如果某个 id 在这一版里没有了，历史仍可读，但继续
@@ -161,6 +184,37 @@ for agent in runtime.agents.list():
 ```
 
 **继续同一场会话**：对同一个 `session` 再调一次 `say()`。程序会从当前分支的末尾接着聊。
+
+**换模型或思考强度**：`set_model()` / `set_thinking_level()` 从下一次请求开始生效，
+选择以 entry 的形式写进会话文件，重开也还在。`set_model()` 只接受 `models.yaml`
+里登记过的模型。
+
+```python
+await session.set_model("openai/gpt-4o-mini")
+await session.set_thinking_level("high")
+```
+
+**发送图片**：给 `say()` 传 `ImageContent`，图片会先按发布策略整理（只保留 PNG、
+JPEG、GIF、WebP，其他格式转 PNG；最长边压到 2000 像素以内；base64 不超过 4.5MB），
+再随用户消息一起写进会话文件。图片直接内联在 JSONL 里，没有单独的文件目录。
+
+```python
+import base64
+from pathlib import Path
+
+from app.core.messages import ImageContent
+
+
+image = ImageContent(
+    data=base64.b64encode(Path("screenshot.png").read_bytes()).decode("ascii"),
+    mime_type="image/png",
+)
+await session.say("这张图里有什么？", images=[image])
+```
+
+`steer()` 和 `follow_up()` 也接受 `images=`。如果当前模型没有在 `models.yaml` 里
+声明 `image`，请求里会换成文字占位，但文件和界面里的图片仍然保留。`read` 工具读到
+图片文件时也会走同一条路，把图片作为工具结果的一部分交给模型。
 
 **切回旧位置并开新分支**：
 
@@ -245,6 +299,8 @@ app/
   resources/      随版本发布的智能体（agents/）和技能（skills/）
   settings.py     环境变量
   bootstrap.py    唯一的组装点
+models.yaml       允许使用的模型和输入能力
+providers.yaml    每个模型前缀的密钥变量和地址
 docs/             设计文档和入门讲解
 tests/            测试
 ```

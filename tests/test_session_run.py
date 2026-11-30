@@ -3,14 +3,20 @@
 from __future__ import annotations
 
 import asyncio
+import base64
+from io import BytesIO
 from pathlib import Path
 from typing import Any
 
 import pytest
+from PIL import Image
 
+from app.agent.prompt import INVALID_BASE64
 from app.agent.session import SessionBusy
+from app.core.llm import ModelInfo
 from app.core.messages import (
     Delta,
+    ImageContent,
     ModelError,
     TextContent,
     ThinkingContent,
@@ -20,7 +26,8 @@ from app.core.messages import (
     UserMessage,
     is_aborted,
 )
-from app.store import ModelChangeEntry
+from app.llm import ConfigError, LLMConfig, ProviderConfig
+from app.store import MessageEntry, ModelChangeEntry
 from app.store.session_file import FileSessionStore
 from tests.checks import assert_no_question_below_a_question
 from tests.fakes import (
@@ -688,7 +695,7 @@ def test_a_store_failure_ends_the_run_and_still_raises(tmp_path: Path) -> None:
     asyncio.run(scenario())
 
 
-def test_a_later_run_writes_a_model_change(tmp_path: Path) -> None:
+def test_a_reopened_session_keeps_the_model_chosen_earlier(tmp_path: Path) -> None:
     async def scenario() -> None:
         store = file_store(tmp_path / "sessions")
         record = await store.create(agent="test", cwd=str(tmp_path))
@@ -696,19 +703,17 @@ def test_a_later_run_writes_a_model_change(tmp_path: Path) -> None:
             [assistant(TextContent(text="one")), assistant(TextContent(text="two"))]
         )
 
-        first = make_config(tools=(), model="first-model")
-        second = make_config(tools=(), model="second-model")
-        await session_for(store, record, llm, config=first).say("hi")
-        # A new build ships a new config for the same id; the session picks it
-        # up on its next run without changing which agent it belongs to.
-        await session_for(store, record, llm, config=second).say("again")
+        first = session_for(store, record, llm, config=make_config(tools=()))
+        await first.say("hi")
+        await first.set_model("switched-model")
 
-        changes = [
-            entry
-            for entry in await store.path(record.id)
-            if isinstance(entry, ModelChangeEntry)
+        reopened = session_for(store, record, llm, config=make_config(tools=()))
+        await reopened.say("again")
+
+        assert [request["model"] for request in llm.requests] == [
+            "fake-model",
+            "switched-model",
         ]
-        assert [entry.model for entry in changes] == ["first-model", "second-model"]
 
     asyncio.run(scenario())
 
@@ -803,5 +808,104 @@ def test_a_run_over_a_file_whose_clock_moved_uses_the_later_stamp(
 
         path = await store.path(session.id)
         assert path[-1].timestamp == clock.now()
+
+    asyncio.run(scenario())
+
+
+def _png_image() -> ImageContent:
+    buffer = BytesIO()
+    Image.new("RGB", (8, 8), "red").save(buffer, format="PNG")
+    return ImageContent(
+        data=base64.b64encode(buffer.getvalue()).decode("ascii"),
+        mime_type="image/png",
+    )
+
+
+def test_say_stores_the_image_on_the_user_message(tmp_path: Path) -> None:
+    async def scenario() -> None:
+        session, llm, store = await new_session(
+            tmp_path,
+            [assistant(TextContent(text="seen"))],
+            tools=make_registry([]),
+            config=make_config(tools=()),
+        )
+
+        await session.say("look", images=[_png_image()])
+
+        path = await store.path(session.id)
+        user = next(
+            entry.message
+            for entry in path
+            if isinstance(entry, MessageEntry)
+            and isinstance(entry.message, UserMessage)
+        )
+        assert [block.type for block in user.content] == ["text", "image"]
+        assert user.content[1].mime_type == "image/png"
+
+        sent = next(
+            message for message in llm.requests[0]["messages"] if message.role == "user"
+        )
+        assert [block.type for block in sent.content] == ["text", "image"]
+
+    asyncio.run(scenario())
+
+
+def test_an_invalid_image_becomes_a_text_hint(tmp_path: Path) -> None:
+    async def scenario() -> None:
+        session, _, store = await new_session(
+            tmp_path,
+            [assistant(TextContent(text="seen"))],
+            tools=make_registry([]),
+            config=make_config(tools=()),
+        )
+        broken = ImageContent(data="not base64!!", mime_type="image/png")
+
+        await session.say("look", images=[broken])
+
+        path = await store.path(session.id)
+        user = next(
+            entry.message
+            for entry in path
+            if isinstance(entry, MessageEntry)
+            and isinstance(entry.message, UserMessage)
+        )
+        assert isinstance(user.content, str)
+        assert INVALID_BASE64 in user.content
+        assert user.content.startswith("look")
+
+    asyncio.run(scenario())
+
+
+def test_set_model_refuses_a_model_outside_the_catalog(tmp_path: Path) -> None:
+    async def scenario() -> None:
+        catalog = LLMConfig(
+            model="fake/known",
+            providers={"fake": ProviderConfig(name="fake")},
+            models={"fake/known": ModelInfo(input=("text",))},
+        )
+        store = file_store(tmp_path / "sessions")
+        record = await store.create(agent="test", cwd=str(tmp_path))
+        session = session_for(
+            store,
+            record,
+            FakeLLM([assistant(TextContent(text="hello"))]),
+            config=make_config(tools=()),
+            models=catalog,
+        )
+
+        await session.set_model("fake/known")
+        assert [
+            entry.model
+            for entry in await store.path(record.id)
+            if isinstance(entry, ModelChangeEntry)
+        ] == ["fake/known"]
+
+        with pytest.raises(ConfigError, match="not in the models file"):
+            await session.set_model("fake/unknown")
+        assert [
+            entry.model
+            for entry in await store.path(record.id)
+            if isinstance(entry, ModelChangeEntry)
+        ] == ["fake/known"]
 
     asyncio.run(scenario())

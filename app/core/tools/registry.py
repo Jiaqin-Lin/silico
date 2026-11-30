@@ -7,13 +7,23 @@ from typing import Any
 
 from pydantic import BaseModel
 
+from ..messages import Content, ContentBlock
+
 
 @dataclass(slots=True)
 class ToolResult:
-    content: str
+    content: Content
     is_error: bool = False
     details: Any = None
     duration_ms: float = 0.0
+
+
+@dataclass(frozen=True, slots=True)
+class ToolOutput:
+    """A tool result the handler builds itself, for images as well as text."""
+
+    content: list[ContentBlock]
+    details: Any = None
 
 
 @dataclass(slots=True, frozen=True)
@@ -129,6 +139,7 @@ __all__ = [
     "Tool",
     "ToolContext",
     "ToolFailure",
+    "ToolOutput",
     "ToolRegistry",
     "ToolResult",
     "tool",

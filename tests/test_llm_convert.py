@@ -6,6 +6,7 @@ from app.core.messages import (
     AssistantMessage,
     CompactionSummaryMessage,
     Delta,
+    ImageContent,
     SystemMessage,
     TextContent,
     ThinkingContent,
@@ -388,3 +389,110 @@ def test_a_summary_reaches_the_model_as_a_user_message() -> None:
     assert "compacted into the following summary" in converted[1]["content"]
     assert "<summary>" in converted[1]["content"]
     assert "Ship the thing." in converted[1]["content"]
+
+
+def test_a_user_image_becomes_a_data_url() -> None:
+    image = ImageContent(data="aGVsbG8=", mime_type="image/png")
+
+    converted = to_openai_messages(
+        [UserMessage(content=[TextContent(text="look"), image])]
+    )
+
+    assert converted == [
+        {
+            "role": "user",
+            "content": [
+                {"type": "text", "text": "look"},
+                {
+                    "type": "image_url",
+                    "image_url": {"url": "data:image/png;base64,aGVsbG8="},
+                },
+            ],
+        }
+    ]
+
+
+def test_a_text_only_model_gets_a_placeholder_instead_of_the_image() -> None:
+    image = ImageContent(data="aGVsbG8=", mime_type="image/png")
+
+    converted = to_openai_messages(
+        [UserMessage(content=[TextContent(text="look"), image])],
+        images="placeholder",
+    )
+
+    assert converted == [
+        {
+            "role": "user",
+            "content": [
+                {"type": "text", "text": "look"},
+                {
+                    "type": "text",
+                    "text": "(image omitted: model does not support images)",
+                },
+            ],
+        }
+    ]
+
+
+def test_a_tool_image_follows_the_tool_results_in_a_user_message() -> None:
+    image = ImageContent(data="aGVsbG8=", mime_type="image/png")
+
+    converted = to_openai_messages(
+        [
+            ToolResultMessage(tool_call_id="c1", tool_name="read", content="note"),
+            ToolResultMessage(
+                tool_call_id="c2",
+                tool_name="read",
+                content=[TextContent(text="picture"), image],
+            ),
+        ]
+    )
+
+    assert converted[0]["role"] == "tool"
+    assert converted[0]["content"] == "note"
+    assert converted[1] == {
+        "role": "tool",
+        "tool_call_id": "c2",
+        "name": "read",
+        "content": "picture",
+    }
+    assert converted[2]["role"] == "user"
+    assert converted[2]["content"][0]["text"] == "Attached image(s) from tool result:"
+    assert converted[2]["content"][1]["image_url"]["url"] == (
+        "data:image/png;base64,aGVsbG8="
+    )
+
+
+def test_a_text_only_model_gets_a_tool_image_placeholder() -> None:
+    image = ImageContent(data="aGVsbG8=", mime_type="image/png")
+
+    converted = to_openai_messages(
+        [
+            ToolResultMessage(
+                tool_call_id="c1",
+                tool_name="read",
+                content=[TextContent(text="picture"), image],
+            )
+        ],
+        images="placeholder",
+    )
+
+    assert converted == [
+        {
+            "role": "tool",
+            "tool_call_id": "c1",
+            "name": "read",
+            "content": "picture\n(tool image omitted: model does not support images)",
+        }
+    ]
+
+
+def test_an_image_only_tool_result_points_at_the_following_message() -> None:
+    image = ImageContent(data="aGVsbG8=", mime_type="image/png")
+
+    converted = to_openai_messages(
+        [ToolResultMessage(tool_call_id="c1", tool_name="read", content=[image])]
+    )
+
+    assert converted[0]["content"] == "(image attached after the tool results)"
+    assert converted[1]["content"][1]["type"] == "image_url"

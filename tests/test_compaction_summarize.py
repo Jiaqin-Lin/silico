@@ -7,6 +7,7 @@ import asyncio
 from app.agent.compaction import Preparation, needs_recovery, summarize
 from app.core.messages import (
     AssistantMessage,
+    ImageContent,
     TextContent,
     ToolCallContent,
     ToolResultMessage,
@@ -182,3 +183,38 @@ def test_a_length_stop_below_the_output_limit_needs_recovery() -> None:
     assert needs_recovery(at_limit, 100) is False
     assert needs_recovery(with_calls, 100) is False
     assert needs_recovery(assistant(TextContent(text="fine")), 100) is False
+
+
+def test_the_summary_prompt_does_not_carry_image_payloads() -> None:
+    async def scenario() -> None:
+        preparation = Preparation(
+            messages=[
+                UserMessage(
+                    content=[
+                        TextContent(text="what is this"),
+                        ImageContent(data="c2VjcmV0", mime_type="image/png"),
+                    ]
+                ),
+                ToolResultMessage(
+                    tool_call_id="c1",
+                    tool_name="read",
+                    content=[
+                        TextContent(text="a picture"),
+                        ImageContent(data="c2VjcmV0", mime_type="image/png"),
+                    ],
+                ),
+            ],
+            first_kept_entry_id="u1",
+            previous_summary=None,
+            tokens_before=10,
+        )
+        llm = FakeLLM([assistant(TextContent(text=SUMMARY))])
+
+        await summarize(llm, preparation)
+
+        prompt = llm.requests[0]["messages"][1].content
+        assert "what is this" in prompt
+        assert "a picture" in prompt
+        assert "c2VjcmV0" not in prompt
+
+    asyncio.run(scenario())

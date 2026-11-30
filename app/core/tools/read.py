@@ -2,6 +2,8 @@ from __future__ import annotations
 
 from pydantic import BaseModel, Field
 
+from ..images import ImageFailed, detect_image_mime, process_image
+from ..messages import TextContent
 from ..truncate import (
     DEFAULT_MAX_BYTES,
     DEFAULT_MAX_LINES,
@@ -9,7 +11,7 @@ from ..truncate import (
     truncate_head,
 )
 from .path import resolve_path
-from .registry import ToolContext, tool
+from .registry import ToolContext, ToolOutput, tool
 
 MAX_READ_LINES = DEFAULT_MAX_LINES
 MAX_READ_BYTES = DEFAULT_MAX_BYTES
@@ -33,7 +35,8 @@ class ReadArgs(BaseModel):
     ReadArgs,
     name="read",
     description=(
-        "Read the contents of a text file. Output is truncated to "
+        "Read the contents of a text file or an image. Images (jpg, png, gif, "
+        "webp, bmp) are sent as attachments. Text output is truncated to "
         f"{MAX_READ_LINES} lines or {MAX_READ_BYTES // 1024}KB, whichever is hit "
         "first. Use offset/limit for large files. When you need the full file, "
         "continue with offset until complete."
@@ -41,7 +44,7 @@ class ReadArgs(BaseModel):
     timeout_s=30.0,
     resources=lambda args: ([args.path], []),
 )
-def read_tool(args: ReadArgs, ctx: ToolContext) -> str:
+def read_tool(args: ReadArgs, ctx: ToolContext) -> str | ToolOutput:
     path = resolve_path(args.path, ctx.cwd)
     if not path.exists():
         raise ValueError(f"file not found: {path}")
@@ -49,11 +52,33 @@ def read_tool(args: ReadArgs, ctx: ToolContext) -> str:
         raise ValueError(f"not a file: {path}")
 
     try:
-        content = path.read_bytes().decode("utf-8")
-    except UnicodeDecodeError as exc:
-        raise ValueError(f"file is not valid UTF-8 text: {path}") from exc
+        data = path.read_bytes()
     except OSError as exc:
         raise ValueError(f"cannot read {path}: {exc}") from exc
+
+    mime_type = detect_image_mime(data)
+    if mime_type is not None:
+        result = process_image(data, mime_type)
+        match result:
+            case ImageFailed(message=message):
+                return f"Read image file [{mime_type}]\n{message}"
+            case _:
+                note = f"Read image file [{result.image.mime_type}]"
+                if result.hints:
+                    note += "\n" + "\n".join(result.hints)
+                return ToolOutput(
+                    content=[
+                        TextContent(text=note),
+                        result.image,
+                    ]
+                )
+
+    try:
+        content = data.decode("utf-8")
+    except UnicodeDecodeError as exc:
+        raise ValueError(
+            f"file is neither an image nor valid UTF-8 text: {path}"
+        ) from exc
 
     lines = content.split("\n")
     total_lines = len(lines)
