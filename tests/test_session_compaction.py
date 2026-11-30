@@ -332,6 +332,47 @@ def test_the_reserve_moves_the_threshold(tmp_path: Path) -> None:
     asyncio.run(scenario())
 
 
+def test_the_system_prompt_counts_toward_the_threshold(tmp_path: Path) -> None:
+    """The prompt is not in the stored history, but it is part of the request."""
+
+    async def scenario() -> None:
+        store = file_store(tmp_path / "sessions")
+        record = await store.create(agent="test", cwd=str(tmp_path))
+        for turn in range(2):
+            await store.append(
+                record.id,
+                entries(
+                    UserMessage(content=f"q{turn}"),
+                    assistant(TextContent(text="a" * 20)),
+                ),
+            )
+        llm = FakeLLM(
+            [
+                assistant(TextContent(text=SUMMARY)),
+                assistant(TextContent(text="done")),
+            ]
+        )
+        loop = session_for(
+            store,
+            record,
+            llm,
+            tools=make_registry([]),
+            config=make_config(
+                tools=(),
+                context_window=17,
+                reserve_tokens=0,
+                keep_recent_tokens=1,
+            ),
+        )
+
+        result = await loop.say("go")
+
+        assert result.output == "done"
+        assert "summarization assistant" in llm.requests[0]["messages"][0].content
+
+    asyncio.run(scenario())
+
+
 def test_an_overflow_error_is_compacted_and_retried_once(tmp_path: Path) -> None:
     async def scenario() -> None:
         store, record = await seeded(tmp_path, 2)

@@ -395,8 +395,6 @@ class AgentSession:
         await self._repair_trailing_tool_round()
         await self._sync_settings(config, system_prompt)
         options = await self._request_options(config)
-        path = await self._store.path(self.id)
-        initial = context_messages(project(path))
 
         state = _RunState(run_id=self._ids.new_id())
         self._queue.start_run()
@@ -463,13 +461,20 @@ class AgentSession:
             return None
 
         async def prepare_request(
-            request: PrepareRequestContext,
+            _request: PrepareRequestContext,
         ) -> RequestOverrides | None:
             # Threshold compaction runs before the request, because that is when
-            # the prompt being asked about is already in the context.
-            await compact_threshold(request.context.messages)
+            # the prompt being asked about is already in the context. The check
+            # measures the same projection the request will send, system prompt
+            # included by `over_threshold`; compaction rewrites the file, so the
+            # context is read again for the request itself.
+            messages = await context()
+            compacted = await compact_threshold(messages)
             return RequestOverrides(
-                context=AgentContext(messages=await context(), tools=selected_tools),
+                context=AgentContext(
+                    messages=await context() if compacted else messages,
+                    tools=selected_tools,
+                ),
                 options=await self._request_options(config),
             )
 
@@ -496,7 +501,6 @@ class AgentSession:
             AgentOptions(
                 stream_fn=self._stream_fn,
                 clock=self._clock,
-                messages=initial,
                 tools=selected_tools,
                 stream_options=options,
                 tool_context=ToolContext(
