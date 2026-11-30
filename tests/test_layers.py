@@ -1,4 +1,4 @@
-"""Dependency rules from docs/plan.md §4, enforced against the real import graph.
+"""Dependency rules, enforced against the real import graph.
 
 The tests read imports from the source, so a move that forgets to update a
 module is caught even when no test happens to import the moved module.
