@@ -237,12 +237,19 @@ class AgentOptions(AgentLoopConfig):  # app/core/agent.py
 | `transform_context` | 每次请求前，`convert_to_llm` 之前 |
 | `convert_to_llm` | 每次请求前，最后一步 |
 | `get_request_options` | 每次 provider 请求前，`prepare_request` 之后 |
-| `prepare_request` | 每次 provider 请求前（含第一次），待发消息已经 append |
+| `prepare_request` | 每次 provider 请求前（含第一次）；返回值即本次请求的完整视图 |
 | `prepare_next_turn` | `turn_end` 之后、循环要继续时 |
 | `finish_turn` | assistant 消息 + 全部工具结果发出后、`turn_end` 之前 |
 | `get_steering_messages` | 当前轮工具执行完之后（`finish_turn` 没结束 run 时） |
 | `get_follow_up_messages` | 没有工具调用、也没有 steering 时 |
 | `before_tool_call` / `after_tool_call` | 每个工具调用的前后 |
+
+`prepare_request` 的返回值是这次请求的**完整视图**，循环不会往里补任何东西。调用它时，
+待发消息（本次 prompt、steering、follow-up、`prepare_next_turn` 追加的消息）已经 append 到
+上下文，也已经被订阅者写进存储；但模型最终看到什么由它决定——压缩摘要、`context_edit`
+隐藏掉的、半轮修复裁掉的，都要在返回值里体现。所以它不能只交回“历史的一部分”：
+`AgentSession` 返回的是 `context_messages(project(...))`，刚交付的 steering / follow-up
+消息正是经由文件回到这份视图里。返回 `None` 表示沿用当前上下文。
 
 `Agent` 的公开方法：`prompt(message: Message)`、`subscribe(handler)`。它不保存对话：一轮 run 的 `messages`
 放在 `AgentEnd` 事件里，后续请求的上下文由 `prepare_request` 交给它；取消 run 靠取消正在
