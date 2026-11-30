@@ -1,14 +1,42 @@
-"""The branch a tree walk leaves behind: path arithmetic, no model calls."""
+"""The branch a tree walk leaves behind: path arithmetic and what its summary sees."""
 
 from __future__ import annotations
 
 import asyncio
 from pathlib import Path
 
-from app.agent.compaction import collect_branch_entries
-from app.core.messages import UserMessage
-from tests.fakes import assistant, entries, file_store
-from tests.helpers import seed
+from app.agent.compaction import (
+    BranchPreparation,
+    collect_branch_entries,
+    summarize_branch,
+)
+from app.core.messages import SystemMessage, TextContent, UserMessage
+from tests.fakes import FakeLLM, assistant, entries, file_store
+from tests.helpers import SUMMARY, seed
+
+
+def test_a_system_message_does_not_take_the_branch_token_budget() -> None:
+    async def scenario() -> None:
+        branch = BranchPreparation(
+            entries=[
+                *entries(UserMessage(content="old question")),
+                *entries(assistant(TextContent(text="old answer"))),
+                *entries(SystemMessage(content="x" * 1000)),
+                *entries(UserMessage(content="new question")),
+                *entries(assistant(TextContent(text="new answer"))),
+            ],
+            common_ancestor_id=None,
+        )
+        llm = FakeLLM([assistant(TextContent(text=SUMMARY))])
+
+        await summarize_branch(llm, branch, token_budget=250)
+
+        prompt = llm.requests[0]["messages"][1].content
+        assert "old question" in prompt
+        assert "new question" in prompt
+        assert "x" * 1000 not in prompt
+
+    asyncio.run(scenario())
 
 
 def test_the_branch_is_everything_the_new_path_does_not_share(tmp_path: Path) -> None:

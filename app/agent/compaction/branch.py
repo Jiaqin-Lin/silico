@@ -16,6 +16,7 @@ from app.core.messages import (
     BranchSummaryMessage,
     CompactionSummaryMessage,
     Message,
+    SystemMessage,
     ToolResultMessage,
 )
 from app.core.tools import Tool
@@ -127,14 +128,16 @@ def _branch_messages(entries: Sequence[Entry], token_budget: int) -> list[Messag
     """Messages kept from newest to oldest until the budget is spent.
 
     Tool results are left out: what the tool did is already in the assistant's
-    call, and a summary does not need the output. Summaries stay even when they
-    overflow the budget, because they are the only record of what came before.
+    call, and a summary does not need the output. System messages are prompt
+    state, not conversation, so they neither reach the summary nor spend the
+    budget. Summaries stay even when they overflow the budget, because they are
+    the only record of what came before.
     """
     kept: list[Message] = []
     total = 0
     for entry in reversed(entries):
         message = entry_message(entry)
-        if message is None or isinstance(message, ToolResultMessage):
+        if message is None or isinstance(message, (ToolResultMessage, SystemMessage)):
             continue
 
         tokens = estimate_message_tokens(message)
