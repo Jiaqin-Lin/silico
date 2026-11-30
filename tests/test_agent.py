@@ -26,10 +26,14 @@ from app.core.messages import (
 )
 from tests.fakes import (
     FakeLLM,
-    FixedClock,
     assistant,
     make_tools,
 )
+
+
+def user_message(text: str) -> UserMessage:
+    """The message a test hands to `Agent.prompt`."""
+    return UserMessage(content=[TextContent(text=text)])
 
 
 def build(llm, **options: object) -> tuple[Agent, list[AgentEvent]]:  # type: ignore[no-untyped-def]
@@ -49,7 +53,7 @@ def test_an_agent_runs_a_whole_turn_without_any_storage() -> None:
         llm = FakeLLM([assistant(TextContent(text="hello"))])
         agent, events = build(llm)
 
-        await agent.prompt("hi")
+        await agent.prompt(user_message("hi"))
 
         assert [message.role for message in run_messages(events)] == [
             "user",
@@ -71,16 +75,17 @@ def test_an_agent_runs_a_whole_turn_without_any_storage() -> None:
     asyncio.run(scenario())
 
 
-def test_the_prompt_timestamp_comes_from_the_injected_clock() -> None:
+def test_the_prompt_message_reaches_the_run_unchanged() -> None:
     async def scenario() -> None:
         moment = datetime(2020, 5, 4, 3, 2, 1, tzinfo=UTC)
-        agent, events = build(
-            FakeLLM([assistant(TextContent(text="ok"))]), clock=FixedClock(moment)
-        )
+        prompt = UserMessage(content=[TextContent(text="hi")], timestamp=moment)
+        llm = FakeLLM([assistant(TextContent(text="ok"))])
+        agent, events = build(llm)
 
-        await agent.prompt("hi")
+        await agent.prompt(prompt)
 
-        assert run_messages(events)[0].timestamp == moment
+        assert run_messages(events)[0] == prompt
+        assert llm.requests[0]["messages"][0] == prompt
 
     asyncio.run(scenario())
 
@@ -102,7 +107,7 @@ def test_tool_results_keep_the_order_of_the_calls() -> None:
         events: list[AgentEvent] = []
         agent.subscribe(events.append)
 
-        await agent.prompt("both")
+        await agent.prompt(user_message("both"))
 
         results = [
             message
@@ -135,7 +140,7 @@ def test_abort_keeps_the_partial_answer_and_marks_it_aborted() -> None:
                 await asyncio.sleep(10)
 
         agent, events = build(HalfThenStuck())
-        task = asyncio.create_task(agent.prompt("go"))
+        task = asyncio.create_task(agent.prompt(user_message("go")))
         await asyncio.wait_for(started.wait(), timeout=1)
 
         task.cancel()
@@ -160,7 +165,7 @@ def test_a_follow_up_keeps_the_run_alive_after_a_plain_answer() -> None:
         )
         agent, events = build(llm, get_follow_up_messages=lambda: _drain(queue))
 
-        await agent.prompt("go")
+        await agent.prompt(user_message("go"))
 
         assert (
             content_text(llm.requests[1]["messages"][-1].content)
@@ -196,7 +201,7 @@ def test_finish_turn_can_end_the_run_before_another_request() -> None:
         )
         agent, events = build(llm, finish_turn=finish_turn)
 
-        await agent.prompt("go")
+        await agent.prompt(user_message("go"))
 
         assert calls == 1
         assert len(llm.requests) == 1
@@ -224,7 +229,7 @@ def test_every_subscriber_sees_every_event() -> None:
         agent.subscribe(first)
         agent.subscribe(second)
 
-        await agent.prompt("go")
+        await agent.prompt(user_message("go"))
 
         assert seen[:4] == [
             "sync:agent_start",

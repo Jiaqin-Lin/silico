@@ -526,7 +526,6 @@ class AgentSession:
         agent = Agent(
             AgentOptions(
                 stream_fn=self._stream_fn,
-                clock=self._clock,
                 tools=selected_tools,
                 get_request_options=get_request_options,
                 tool_context=ToolContext(

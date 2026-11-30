@@ -121,10 +121,10 @@ app/agent/transcript.py    内存事件怎么变成文件里的 entry
    - 这些回调就是“内核遇到不知道的事，回头问会话层”的接口。
 
 8. **组装 `Agent`**（`app/core/agent.py`）
-   - `AgentOptions` 继承 `AgentLoopConfig`，再加一个 `clock` 和一组初始 `tools`。
+   - `AgentOptions` 继承 `AgentLoopConfig`，再加一组初始 `tools`。
    - `Agent` 订阅监听器：`Transcript.handle` 写文件，`record` 累计结果。
 
-9. **`agent.prompt(text)`** 进入 `app/core/agent_loop.py::run_agent_loop`。
+9. **`agent.prompt(message)`** 进入 `app/core/agent_loop.py::run_agent_loop`。
 
 ### 3.3 循环本身
 

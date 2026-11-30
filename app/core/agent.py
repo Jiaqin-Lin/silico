@@ -12,9 +12,8 @@ from collections.abc import Awaitable, Callable
 from dataclasses import dataclass, field
 
 from .agent_loop import AgentContext, AgentLoopConfig, run_agent_loop
-from .clock import SYSTEM_CLOCK, Clock
 from .events import AgentEvent
-from .messages import Message, TextContent, UserMessage
+from .messages import Message
 from .tools.registry import Tool
 
 AgentEventListener = Callable[[AgentEvent], Awaitable[None] | None]
@@ -22,9 +21,8 @@ AgentEventListener = Callable[[AgentEvent], Awaitable[None] | None]
 
 @dataclass(frozen=True, slots=True)
 class AgentOptions(AgentLoopConfig):
-    """The loop's hooks plus what the first turn needs: a clock and tools."""
+    """The loop's hooks plus the tools the first turn starts with."""
 
-    clock: Clock = SYSTEM_CLOCK
     tools: list[Tool] = field(default_factory=list)
 
 
@@ -43,11 +41,10 @@ class Agent:
 
         return unsubscribe
 
-    async def prompt(self, message: str | Message | list[Message]) -> None:
+    async def prompt(self, message: Message) -> None:
         """Run until the agent would stop and no follow-up remains."""
-        prompts = _normalize(message, self._options.clock)
         await run_agent_loop(
-            prompts,
+            [message],
             AgentContext(messages=[], tools=list(self._options.tools)),
             self._options,
             self._process,
@@ -58,14 +55,6 @@ class Agent:
             result = listener(event)
             if asyncio.iscoroutine(result):
                 await result
-
-
-def _normalize(message: str | Message | list[Message], clock: Clock) -> list[Message]:
-    if isinstance(message, str):
-        return [UserMessage(content=[TextContent(text=message)], timestamp=clock.now())]
-    if isinstance(message, list):
-        return list(message)
-    return [message]
 
 
 __all__ = [

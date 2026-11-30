@@ -220,7 +220,6 @@ class AgentLoopConfig:  # app/core/agent_loop.py
 
 
 class AgentOptions(AgentLoopConfig):  # app/core/agent.py
-    clock: Clock
     tools: list[Tool]  # 只用来建第一轮的 `AgentContext`，循环不读
 ```
 
@@ -241,7 +240,7 @@ class AgentOptions(AgentLoopConfig):  # app/core/agent.py
 | `get_follow_up_messages` | 没有工具调用、也没有 steering 时 |
 | `before_tool_call` / `after_tool_call` | 每个工具调用的前后 |
 
-`Agent` 的公开方法：`prompt(text)`、`subscribe(handler)`。它不保存对话：一轮 run 的 `messages`
+`Agent` 的公开方法：`prompt(message: Message)`、`subscribe(handler)`。它不保存对话：一轮 run 的 `messages`
 放在 `AgentEnd` 事件里，后续请求的上下文由 `prepare_request` 交给它；取消 run 靠取消正在
 `await` 的那个任务，`session.say()` 就是这么做的。
 

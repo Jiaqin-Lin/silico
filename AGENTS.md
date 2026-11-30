@@ -119,7 +119,7 @@ def word_count(args: WordCountArgs, ctx: ToolContext) -> str:
 
 钩子是“内核遇到不知道怎么处理的事，回头问组合层”的接口。字面位置在
 `app/core/agent_loop.py::AgentLoopConfig`，调用点也在那个文件；
-`app/core/agent.py::AgentOptions` 继承它，只多一个 `clock` 和一个 `tools`，
+`app/core/agent.py::AgentOptions` 继承它，只多一个 `tools`，
 不用再抄一遍字段。
 
 1. 在 `AgentLoopConfig` 加字段，docstring 写明什么时候被调用。
