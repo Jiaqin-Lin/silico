@@ -1,6 +1,10 @@
 import asyncio
+import re
+import tempfile
 from pathlib import Path
 from typing import Any
+
+import pytest
 
 from app.core.agent_loop import AgentContext
 from app.core.messages import AssistantMessage, ToolCallContent, content_text
@@ -29,6 +33,13 @@ def run_tool(tool: Tool, arguments: dict[str, Any], cwd: Path) -> ToolResult:
             tool_context=ToolContext(cwd=cwd),
         )
     )
+
+
+def saved_output_path(result: ToolResult) -> Path:
+    """The file the truncation notice named, so a test can read it."""
+    match = re.search(r"Full output: (.+?)\]", content_text(result.content))
+    assert match is not None, content_text(result.content)
+    return Path(match.group(1))
 
 
 def test_write_creates_parents_and_replaces_content(tmp_path: Path) -> None:
@@ -201,12 +212,46 @@ def test_bash_timeout_kills_the_command(tmp_path: Path) -> None:
     assert "timed out after" in content_text(result.content)
 
 
-def test_bash_truncation_keeps_the_tail(tmp_path: Path) -> None:
+def test_bash_truncation_keeps_the_tail(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setattr(tempfile, "tempdir", str(tmp_path))
+
     result = run_tool(bash_tool, {"command": "seq 1 3000"}, tmp_path)
 
     assert result.is_error is False
     assert content_text(result.content).startswith("1001\n")
-    assert "[Showing lines 1001-3000 of 3000.]" in content_text(result.content)
+    assert "[Showing lines 1001-3000 of 3000. Full output: " in content_text(
+        result.content
+    )
+
+
+def test_bash_saves_the_whole_output_when_it_truncates(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setattr(tempfile, "tempdir", str(tmp_path))
+
+    result = run_tool(bash_tool, {"command": "seq 1 3000"}, tmp_path)
+
+    saved = saved_output_path(result)
+    assert saved.read_text(encoding="utf-8") == "".join(
+        f"{number}\n" for number in range(1, 3001)
+    )
+
+
+def test_bash_says_why_the_full_output_could_not_be_saved(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    blocked = tmp_path / "not-a-directory"
+    blocked.write_text("", encoding="utf-8")
+    monkeypatch.setattr(tempfile, "tempdir", str(blocked))
+
+    result = run_tool(bash_tool, {"command": "seq 1 3000"}, tmp_path)
+
+    assert result.is_error is False
+    text = content_text(result.content)
+    assert text.startswith("1001\n")
+    assert "Could not save the full output: " in text
 
 
 def test_builtin_tools_declare_the_paths_they_touch() -> None:

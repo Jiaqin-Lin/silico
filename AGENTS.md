@@ -90,7 +90,9 @@ bootstrap.py   依赖全部，是唯一的组装点
 2. 声明 `resources(args) -> (读过, 改过)`。这是压缩摘要里文件清单的唯一来源，
    `agent/compaction` 不按工具名猜。`bash` 这种无法从参数推断的工具就留空。
 3. 输出可能很长时，在 handler 里自己用 `truncate_head` / `truncate_tail` 截断，
-   并在文本里说明保留了哪些行。外面没有第二道统一截断。
+   并在文本里说明保留了哪些行。外面没有第二道统一截断。输出是流、事后再也读不到
+   的时候（`bash`），用 `app/core/output_capture.py` 的 `OutputCapture`：
+   它只留尾部，超过限制就把全文写进临时文件，notice 里带路径。
 4. 在 `app/bootstrap.py` 的默认工具里注册它。
 5. 在 `tests/` 加测试，覆盖成功、参数错误、执行失败三种情况。
 
