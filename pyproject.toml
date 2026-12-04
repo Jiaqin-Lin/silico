@@ -1,7 +1,7 @@
 [project]
-name = "reuben-agent"
+name = "silico"
 version = "0.1.0"
-description = "A small agent runtime: a tool-calling loop, a session tree, and an event trace"
+description = "A small research agent runtime: a tool-calling loop, a session tree, and an event trace"
 requires-python = ">=3.13"
 dependencies = [
     "litellm>=1.109.1",

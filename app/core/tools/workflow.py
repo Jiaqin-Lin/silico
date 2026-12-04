@@ -89,7 +89,7 @@ def workflow_tool(
 def _output(workflow: str, payload: dict[str, Any]) -> ToolOutput:
     """Serialize the result, spilling the full JSON when the model sees a tail."""
     text = json.dumps(payload, ensure_ascii=False, indent=2, default=str)
-    captured = _capture("reuben-workflow", text)
+    captured = _capture("silico-workflow", text)
     truncation = captured.truncation
     if not truncation.truncated:
         return ToolOutput(content=[TextContent(text=text)], details=payload)
@@ -159,7 +159,7 @@ def _failure(error: WorkflowFailed) -> ToolFailure:
 def _bounded_outputs(outputs: dict[str, Any]) -> str:
     """Show the completed prefix, spilling the full JSON when it is cut."""
     text = json.dumps(outputs, ensure_ascii=False, indent=2, default=str)
-    captured = _capture("reuben-workflow-failure", text)
+    captured = _capture("silico-workflow-failure", text)
     truncated = truncate_head(text)
     if not truncated.truncated:
         return text

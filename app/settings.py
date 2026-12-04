@@ -29,7 +29,7 @@ class Settings:
         """Where session files live, unless `SESSIONS_DIR` says otherwise."""
         if self.sessions_dir:
             return Path(self.sessions_dir).expanduser()
-        return Path.home() / ".reuben-agent" / "sessions"
+        return Path.home() / ".silico" / "sessions"
 
     def require_model(self) -> str:
         """The default model; a runtime without one cannot answer anything."""

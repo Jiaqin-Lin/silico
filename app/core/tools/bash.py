@@ -56,7 +56,7 @@ async def bash_tool(args: BashArgs, ctx: ToolContext) -> str:
     )
     assert process.stdout is not None
 
-    capture = OutputCapture("reuben-bash")
+    capture = OutputCapture("silico-bash")
     collector = asyncio.create_task(_drain(process.stdout, capture))
     timed_out = False
     try:

@@ -92,7 +92,7 @@ class _OpenSession:
 
 
 class FileSessionStore:
-    """The session store backed by `~/.reuben-agent/sessions`-style files."""
+    """The session store backed by `~/.silico/sessions`-style files."""
 
     def __init__(
         self,

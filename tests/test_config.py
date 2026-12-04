@@ -42,7 +42,7 @@ def test_the_default_session_directory_lives_under_home(monkeypatch: Any) -> Non
 
     settings = Settings.from_env()
 
-    assert settings.sessions_path() == Path("/home/tester/.reuben-agent/sessions")
+    assert settings.sessions_path() == Path("/home/tester/.silico/sessions")
 
 
 def test_required_values_raise_a_readable_error() -> None:
