@@ -11,6 +11,7 @@ from .registry import (
     ToolResult,
     tool,
 )
+from .workflow import WorkflowArgs, workflow_tool
 from .write import WriteArgs, write_tool
 
 __all__ = [
@@ -24,11 +25,13 @@ __all__ = [
     "ToolOutput",
     "ToolRegistry",
     "ToolResult",
+    "WorkflowArgs",
     "WriteArgs",
     "bash_tool",
     "edit_tool",
     "read_tool",
     "resolve_path",
     "tool",
+    "workflow_tool",
     "write_tool",
 ]

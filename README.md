@@ -23,13 +23,15 @@
 | 分支摘要 | 切回旧位置时，可以把离开的那段对话摘要成一条带回来 |
 | 内置智能体 | 每个 YAML 一个智能体，随版本发布；会话记住自己用哪个，重开自动找回 |
 | 内置技能 | Markdown 技能说明随版本发布，注入提示词，模型也能自己读 |
+| 工作流工具 | 把固定的多节点流程包成一个普通 Tool；可从指定节点开始、在指定节点停下，下次调用接着跑 |
 
 ## 不做什么
 
 - 不提供命令行、HTTP 服务或终端界面；它是一组可导入的库。
 - 不做并行工具调用，不接 MCP / 插件 / 扩展。
 - 不允许用户添加或修改智能体、技能：它们是发布内容，改内容等于发新版。
-- 不做 YAML 工作流、节点编排。
+- 不做可视化工作流设计器、YAML 工作流、并行/环形节点或独立的 Workflow 服务；工作流是
+  代码里的顺序节点，作为普通 Tool 注册。
 - 不保存运行事件：`AgentEvent` 只在进程内分发给界面，没有第二套持久记录。
 - 不跨进程协调：第二个进程打开同一会话文件会直接失败。
 
@@ -105,7 +107,7 @@ await session.say("继续")
 
 ```
 settings.py     只读环境变量，不 import 其它 app 模块
-core/           内核：消息、循环、工具、事件、时钟与 id；只依赖 core/ 自己
+core/           内核：消息、循环、工作流、工具、事件、时钟与 id；只依赖 core/ 自己
 llm/            模型访问：litellm 客户端、消息转换、token 估算、错误分类；依赖 core/
 store/          存储：会话文件、条目、投影；依赖 core/
 agent/          组合层：会话、注册表、智能体清单、压缩、技能、转录；依赖 core/、llm/、store/
@@ -269,11 +271,121 @@ sessions = await runtime.store.list(cwd=os.getcwd())  # 这个工作区的全部
 mine = await runtime.store.list(cwd=os.getcwd(), agent="example")  # 只要这个智能体的
 ```
 
+## 工作流工具
+
+固定的多节点流程可以写成 `Workflow`，再用 `workflow_tool()` 包成普通 Tool。Agent 看到的
+仍然只是一个工具调用；节点内部是代码、模型还是别的工具，由写节点的人决定。
+
+节点是普通函数，同步或 `async` 都行。它收到一个只读映射（调用方输入 + 已经跑完的节点
+输出）和本次调用的 `ToolContext`（`session_id`、`cwd`），返回一个映射合并进本次 run，
+或返回 `None` 表示没有新输出。后一个节点能看到前面所有输出；同名键以后面的节点为准。
+
+```python
+from app.bootstrap import build_runtime
+from app.core.tools import ToolRegistry, workflow_tool
+from app.core.workflow import Node, Workflow
+
+
+def generate(inputs, ctx):
+    return {"candidates": ["ACDEF", "ACDWF"]}
+
+
+async def score(inputs, ctx):
+    return {"scores": [len(item) for item in inputs["candidates"]]}
+
+
+workflow = Workflow(
+    name="peptide_workflow",
+    description="生成候选多肽并打分。",
+    nodes=[
+        Node(name="generate", description="生成候选序列。", handler=generate),
+        Node(name="score", description="给候选打分。", handler=score),
+    ],
+)
+
+runtime = await build_runtime(tools=ToolRegistry([workflow_tool(workflow)]))
+```
+
+Agent 的 YAML 里把 `peptide_workflow` 写进 `tools`，模型才会看到它；工具名就是
+`Workflow.name`。
+
+一次调用按顺序跑完全部节点。
+
+工具返回 JSON：`steps` 是每个节点收到的 `inputs` 和自己的 `outputs`，`outputs` 是合并后的
+结果。结果太长时只保留尾部，完整 JSON 写进系统临时目录（通常是 `/tmp`）下的文件，文本里
+给出路径；用 `read` 工具读那个文件就能拿到全部内容。
+
+例如 `generate` 输出 `sequence`，`evaluate` 的 `inputs` 里就会带上它：
+
+```json
+{
+  "workflow": "peptide_workflow",
+  "steps": [
+    {
+      "node": "generate",
+      "inputs": {"target": "PD-L1"},
+      "outputs": {"sequence": "ACD"}
+    },
+    {
+      "node": "evaluate",
+      "inputs": {"target": "PD-L1", "sequence": "ACD"},
+      "outputs": {"score": 3}
+    }
+  ],
+  "outputs": {"target": "PD-L1", "sequence": "ACD", "score": 3}
+}
+```
+
+每个 step 的 `inputs` 是节点执行前收到的完整状态；后一个节点的 `inputs` 已经合并了前一个
+节点的 `outputs`，模型不用自己还原。
+
+节点的 `print()` / `logging` 是给人看的，只写到进程输出，不进模型上下文；节点失败时
+Runtime 会记录带堆栈的错误日志。模型需要用来决策的信息，应作为结构化字段放进返回的
+mapping（例如 `{"qc": {...}}`），不要塞日志流。
+
+节点失败会停在那个节点，后面的节点不执行；工具结果里会写明 workflow 和 node 名，并
+带上已完成节点的 `inputs`/`outputs` 和失败前的整体状态。状态太长时同样会把完整 JSON
+写进临时文件，文本里给出路径。失败节点可能已经跑了一部分，重跑前先检查它的副作用；
+再一次调用从第一个节点重新开始，不从失败处续跑。
+
+参数不合法（节点名重复、没有节点、节点缺描述）在构造时抛 `ValueError`；节点内部抛出的
+异常都算这次 run 失败，包装成 `WorkflowFailed`。
+
+边界：
+
+- 只有顺序节点。条件分支、并行、环形图、DAG 编辑器都没有；需要时在节点内部做判断，
+  或者拆成多次工具调用。
+- 不保存中间状态，也不能从中间节点开始：一次 run 要么跑完，要么停在失败的节点。
+  跨进程暂停、恢复、重试要由调用方自己持久化状态；当前没有 checkpointer。
+- 整次 run 受 `workflow_tool(..., timeout_s=...)` 的总超时约束，默认 600 秒。
+- 节点进度不产生 `AgentEvent`；只有整个工具调用开始和结束。
+- 节点需要模型或底层工具时，在构造节点时注入闭包；调用工具时把 handler 收到的
+  `ToolContext` 传进去。Runtime 不替节点决定用哪个模型。
+- 同步节点在线程里跑；整次 run 超时只会让工具调用返回，已经开始的同步节点不会被强行
+  停止。
+- 跨工具调用继续时，`outputs` 会经过 JSON；需要在下一段使用的节点状态应保持可序列化。
+- 工作流作为一个 Tool 不声明文件读写；节点内部碰过的文件不会进入压缩摘要的文件清单。
+  需要保留时，让节点把路径写进输出，再由 Agent 用 `read` / `write` 显式操作。
+
+### 为什么现在不接 LangGraph
+
+LangGraph 1.x 提供图状态、条件边、并行 fan-out、checkpointer 和 `interrupt()`，这些在
+需要持久暂停/恢复或复杂路由时确实省事。现在不接的原因：
+
+- 当前需求是线性节点，自己实现约一百行，测试和依赖都可控。
+- 它会引入 `langgraph` / `langchain-core` 和一套独立的状态模型；本仓库的持久化只有会话
+  文件，再接一套 checkpoint 会出现两份状态，谁是真源很难说清。
+- 工作流的对外契约是普通 Tool。以后真需要图能力，可以在 `Workflow.run()` 后面换实现，
+  Agent 侧不用改。
+
+如果以后要跨天等待湿实验、断点续跑，优先考虑任务队列/持久化作业，而不是把 Agent Loop
+改成图执行器。
+
 ## 目录
 
 ```
 app/
-  core/           内核：消息、循环、工具、事件、时钟与 id
+  core/           内核：消息、循环、工作流、工具、事件、时钟与 id
   llm/            litellm 客户端、消息转换、token 估算、错误分类
   store/          会话文件、条目、投影
   agent/          会话、注册表、智能体清单、压缩、分支摘要、技能、转录
@@ -315,5 +427,7 @@ docker run --rm -it \
 ## 其它
 
 - [`AGENTS.md`](AGENTS.md)：改这个仓库要遵守的规则。
+- [`docs/research-agents.md`](docs/research-agents.md)：四个科研智能体的业务需求记录
+  （尚未实现）。
 
 仓库目前没有 `LICENSE` 文件。要对外使用，请先补一份。

@@ -8,13 +8,7 @@ from pathlib import Path
 
 from pydantic import BaseModel, Field
 
-from ..output_capture import (
-    CapturedOutput,
-    OutputCapture,
-    Spill,
-    SpillFailed,
-    SpillSaved,
-)
+from ..output_capture import CapturedOutput, OutputCapture, spill_clause
 from ..truncate import DEFAULT_MAX_BYTES, DEFAULT_MAX_LINES, format_size
 from .registry import ToolContext, ToolFailure, tool
 
@@ -113,20 +107,9 @@ def _model_output(captured: CapturedOutput) -> str:
     )
     notice = (
         f"[Showing lines {first}-{truncation.total_lines} of "
-        f"{truncation.total_lines}{limit}.{_spill_clause(captured.spill)}]"
+        f"{truncation.total_lines}{limit}.{spill_clause(captured.spill)}]"
     )
     return f"{truncation.content}\n\n{notice}" if truncation.content else notice
-
-
-def _spill_clause(spill: Spill | None) -> str:
-    """The sentence inside the notice that points at the complete output."""
-    match spill:
-        case SpillSaved(path=path):
-            return f" Full output: {path}"
-        case SpillFailed(error=error):
-            return f" Could not save the full output: {error}"
-        case _:
-            return ""
 
 
 __all__ = ["BashArgs", "bash_tool"]

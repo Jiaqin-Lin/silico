@@ -30,6 +30,7 @@ __all__ = [
     "Spill",
     "SpillFailed",
     "SpillSaved",
+    "spill_clause",
 ]
 
 # Twice the visible size: the retained tail has to hold every line the notice
@@ -221,3 +222,14 @@ class OutputCapture:
         if self._path is not None:
             return SpillSaved(self._path)
         return None
+
+
+def spill_clause(spill: Spill | None) -> str:
+    """The sentence inside a truncation notice that points at the complete output."""
+    match spill:
+        case SpillSaved(path=path):
+            return f" Full output: {path}"
+        case SpillFailed(error=error):
+            return f" Could not save the full output: {error}"
+        case _:
+            return ""

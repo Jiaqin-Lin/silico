@@ -2,11 +2,11 @@ import asyncio
 import inspect
 from collections.abc import Awaitable, Callable, Iterable
 from dataclasses import dataclass
-from pathlib import Path
 from typing import Any
 
 from pydantic import BaseModel
 
+from ..context import ToolContext
 from ..messages import Content, ContentBlock
 
 
@@ -24,14 +24,6 @@ class ToolOutput:
 
     content: list[ContentBlock]
     details: Any = None
-
-
-@dataclass(slots=True, frozen=True)
-class ToolContext:
-    """What a tool may know about the call it serves."""
-
-    session_id: str = ""
-    cwd: Path | None = None
 
 
 class ToolFailure(Exception):
