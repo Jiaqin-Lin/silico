@@ -224,6 +224,33 @@ def test_list_is_newest_first_and_uses_the_latest_name(tmp_path: Path) -> None:
     asyncio.run(scenario())
 
 
+def test_list_can_narrow_to_one_agent(tmp_path: Path) -> None:
+    async def scenario() -> None:
+        store = file_store(tmp_path / "sessions")
+        writer = await store.create(agent="writer", cwd=CWD)
+        await store.append(
+            writer.id,
+            entries(UserMessage(content=[TextContent(text="one")]), ids=["w1"]),
+        )
+        tester = await store.create(agent="tester", cwd=CWD)
+        await store.append(
+            tester.id,
+            entries(UserMessage(content=[TextContent(text="two")]), ids=["t1"]),
+        )
+
+        narrowed = await store.list(cwd=CWD, agent="writer")
+
+        assert [record.id for record in narrowed] == [writer.id]
+        assert await store.list(cwd=CWD, agent="retired") == []
+        assert {record.id for record in await store.list(cwd=CWD)} == {
+            writer.id,
+            tester.id,
+        }
+        await store.close()
+
+    asyncio.run(scenario())
+
+
 def test_delete_removes_the_session_and_its_entries(tmp_path: Path) -> None:
     async def scenario() -> None:
         store = file_store(tmp_path / "sessions")

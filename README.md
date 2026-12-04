@@ -169,6 +169,10 @@ providers:
 写错的键直接报错，不会被忽略。模型和思考强度不属于智能体配置，由会话用 `set_model` /
 `set_thinking_level` 选择，记在会话文件里。
 
+会话归属于 `(工作区, 智能体)` 这一对：同一工作区里不同智能体的会话互不可见，
+`store.list(cwd=..., agent=...)` 只列其中一个；文件里记录的 agent 决定谁能继续它，
+别的智能体接不上，agent 下架了就只能读。
+
 ## 常用操作
 
 以下片段假设 `runtime` 已建好，`session` 来自 `registry.create` 或 `registry.open`。
@@ -261,7 +265,8 @@ finally:
 
 ```python
 entries = await runtime.store.path(session.id)  # 当前分支，按顺序
-sessions = await runtime.store.list(cwd=os.getcwd())
+sessions = await runtime.store.list(cwd=os.getcwd())  # 这个工作区的全部会话
+mine = await runtime.store.list(cwd=os.getcwd(), agent="example")  # 只要这个智能体的
 ```
 
 ## 目录

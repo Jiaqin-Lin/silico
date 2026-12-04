@@ -194,12 +194,14 @@ class FileSessionStore:
             raise UnknownEntry(f"entry {entry_id} is not in session {session_id}")
         return entry
 
-    async def list(self, *, cwd: str, limit: int = 50) -> list[SessionRecord]:
+    async def list(
+        self, *, cwd: str, agent: str | None = None, limit: int = 50
+    ) -> list[SessionRecord]:
         """This directory's sessions, newest file first, with their latest names."""
         if limit <= 0:
             raise ValueError("limit must be positive")
         directory = self._directory(cwd)
-        records = await asyncio.to_thread(self._list_blocking, directory)
+        records = await asyncio.to_thread(self._list_blocking, directory, agent)
         records.sort(key=lambda record: (record.updated_at, record.id), reverse=True)
         return records[:limit]
 
@@ -408,7 +410,7 @@ class FileSessionStore:
         path.reverse()
         return path
 
-    def _list_blocking(self, directory: Path) -> list[SessionRecord]:
+    def _list_blocking(self, directory: Path, agent: str | None) -> list[SessionRecord]:
         if not directory.is_dir():
             return []
         records: list[SessionRecord] = []
@@ -419,6 +421,10 @@ class FileSessionStore:
                 if not lines or not lines[0].strip():
                     continue
                 header = _header_from_bytes(lines[0], path)
+                # The header already says whose session this is, so a narrowed
+                # listing never pays to read the entries of another agent's file.
+                if agent is not None and header.agent != agent:
+                    continue
                 entries, leaf_id, _ = _entries_from_lines(lines[1:], path)
                 records.append(_record_from(header, path, entries, leaf_id))
             except (OSError, ValueError, FileSessionError):

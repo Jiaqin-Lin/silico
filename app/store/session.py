@@ -262,7 +262,11 @@ class SessionReader(Protocol):
 
     async def get_entry(self, session_id: str, entry_id: str) -> Entry: ...
 
-    async def list(self, *, cwd: str, limit: int = 50) -> list[SessionRecord]: ...
+    async def list(
+        self, *, cwd: str, agent: str | None = None, limit: int = 50
+    ) -> list[SessionRecord]:
+        """This workspace's sessions, narrowed to one agent when `agent` is given."""
+        ...
 
 
 class SessionStore(SessionReader, Protocol):

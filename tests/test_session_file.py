@@ -387,6 +387,37 @@ def test_list_uses_the_latest_name_and_delete_removes_the_file(
     asyncio.run(scenario())
 
 
+def test_list_narrows_to_the_sessions_of_one_agent(tmp_path: Path) -> None:
+    async def scenario() -> None:
+        cwd = str(tmp_path / "work")
+        store = FileSessionStore(tmp_path)
+        writer = await store.create(agent="writer", cwd=cwd)
+        await store.append(
+            writer.id,
+            entries(UserMessage(content=[TextContent(text="one")]), ids=["w1"]),
+        )
+        tester = await store.create(agent="tester", cwd=cwd)
+        await store.append(
+            tester.id,
+            entries(UserMessage(content=[TextContent(text="two")]), ids=["t1"]),
+        )
+
+        assert [record.id for record in await store.list(cwd=cwd, agent="writer")] == [
+            writer.id
+        ]
+        assert [record.id for record in await store.list(cwd=cwd, agent="tester")] == [
+            tester.id
+        ]
+        assert await store.list(cwd=cwd, agent="retired") == []
+        assert {record.id for record in await store.list(cwd=cwd)} == {
+            writer.id,
+            tester.id,
+        }
+        await store.close()
+
+    asyncio.run(scenario())
+
+
 def test_delete_refuses_a_file_another_opener_holds(tmp_path: Path) -> None:
     async def scenario() -> None:
         cwd = str(tmp_path / "work")
