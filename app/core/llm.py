@@ -44,6 +44,26 @@ class ModelCatalog(Protocol):
 
 
 @dataclass(frozen=True, slots=True)
+class ModelOption:
+    """One model a build allows, as a picker needs to show it."""
+
+    model: str
+    info: ModelInfo
+    available: bool = True
+
+
+@dataclass(frozen=True, slots=True)
+class ProviderOption:
+    """One provider and whether the settings page has a usable key for it."""
+
+    name: str
+    base_url: str | None = None
+    requires_key: bool = True
+    configured: bool = False
+    key_hint: str | None = None
+
+
+@dataclass(frozen=True, slots=True)
 class StreamOptions:
     """One request's model plus the settings the provider may ignore."""
 
@@ -87,6 +107,8 @@ __all__ = [
     "DeltaHandler",
     "ModelCatalog",
     "ModelInfo",
+    "ModelOption",
+    "ProviderOption",
     "StreamFn",
     "StreamOptions",
     "StreamRequest",

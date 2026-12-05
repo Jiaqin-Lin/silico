@@ -25,12 +25,13 @@ uv run pytest -q && uv run ruff check
 依赖只能单向，外层可以依赖内层，反过来不行：
 
 ```
-settings.py    只读环境变量，不 import 其它 app 模块
+settings.py    只有部署参数，不读环境变量，不 import 其它 app 模块
 core/          只依赖 core/ 自己
 llm/           依赖 core/
 store/         依赖 core/
 agent/         依赖 core/、llm/、store/
 resources/     随版本发布的智能体 YAML 和技能，只由 bootstrap 定位
+ui/            依赖 core/、agent/、store/、bootstrap；只读快照，不碰会话文件
 bootstrap.py   依赖全部，是唯一的组装点
 ```
 
@@ -45,6 +46,10 @@ bootstrap.py   依赖全部，是唯一的组装点
 
 - 只有 `app/store` 能碰会话文件、`flock`、`fsync`。其它包通过 `SessionStore`
   协议访问历史；`app/store/session_file.py` 是唯一实现。
+- 只有 `app/llm/key_store.py` 能碰 `~/.silico/provider-keys.json`。界面通过
+  `Runtime.set_provider_key()` 保存，不自己读文件，也不把明文 Key 放进快照或日志。
+- `app/ui` 只通过 `UiService` 的 JSON 快照和事件队列读会话，不自己拼 entry，也不在
+  前端做第二套会话逻辑；`app/ui/bridge.py` 只做线程/参数/信封的转换。
 - `app/core` 不碰会话文件。`Agent` 必须能用假 `stream_fn` 和假订阅者单独跑完一场 run。
 - 一个概念一个文件，文件按概念命名，不按大小拆。同一个文件里出现第二个概念就拆出去。
 - 会话文件格式版本是 3（读取仍接受 1、2）；要改格式就加新版本，并按 `version` 拒绝或升级，
@@ -148,12 +153,22 @@ bootstrap.py   依赖全部，是唯一的组装点
 - 不要在 `app/agent` 里 `import app.llm.litellm`。要模型就收一个 `StreamFn`。
 - 不要在 `app/store/session_file.py` 之外碰会话文件、`flock` 或 `fsync`。
 - 不要在 `app/store` 之外拼 `Entry` 的 JSON 行，也不要在加载后改写已有行。
-- 不要在环境变量里放一个全局 `API_KEY` 再套给所有模型：凭证只能由 `providers.yaml`
-  按 provider 声明，查不到就报错，不做回退。
+- 不要加环境变量入口：凭证只来自用户在设置里保存的 `provider-keys.json`，部署配置只来自
+  仓库根目录的 `providers.yaml` / `models.yaml`。`providers.yaml` 只声明 `requires_key`
+  和端点，查不到就报错，不回退到别的 Provider 或别的目录。
+- 不要在仓库根目录之外找 `providers.yaml` / `models.yaml`：默认路径按 `app/` 的位置算，
+  不按当前工作目录，也不按环境变量。
+- 不要在 `app/llm/key_store.py` 之外读写 `provider-keys.json`，也不要把明文 Key 返回给
+  页面、写进会话文件或日志；页面只能拿到 `mask_key()` 的掩码。
 - 不要让工具名出现在压缩逻辑里（例如 `if call.name == "read"`）。用 `Tool.resources`。
 - 不要在工具外面再做一层统一截断，也不要让工具返回没有说明的截断文本。
 - 不要把工作流节点分成 LLM Node、Code Node、Tool Node 再设计三套接口；节点只是业务步骤。
 - 不要给工作流加 YAML 定义、可视化编辑器或独立于 Agent Loop 的服务，除非业务真的需要。
+- 不要在 `app/ui` 里直接读写会话文件，也不要在页面里重新实现压缩或分叉规则；它们来自
+  `UiService` 快照和 AgentSession。
+- 不要给桌面页面加构建步骤或 CDN 依赖：`app/ui/assets/` 里的文件就是发布内容。
+- 页面 CSP 的 `script-src` 必须保留 `'unsafe-eval'`：pywebview 用 `new Function`
+  注入 JS API，去掉它桥接会整个消失。仍然不允许 inline script、远程脚本或 CDN。
 - 不要加并行工具调用：工具一次只跑一个，也不加“是否并行”这种开关参数。
 - 不要用“这个会话正在跑”的内存标志代替 run 锁；跨进程由文件锁挡住，不留快速路径。
 - 不要在队列里放不属于当前 run token 的消息：上一场 run 没读走的消息不能喂给下一场。

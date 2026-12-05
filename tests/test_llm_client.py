@@ -14,7 +14,7 @@ from app.llm import (
     ProviderConfig,
 )
 
-PROVIDERS = {"fake": ProviderConfig(name="fake")}
+PROVIDERS = {"fake": ProviderConfig(name="fake", requires_key=False)}
 MODELS = {
     "fake/configured-model": ModelInfo(input=("text", "image")),
     "fake/o3": ModelInfo(input=("text",)),

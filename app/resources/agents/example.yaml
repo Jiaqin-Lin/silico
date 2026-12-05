@@ -15,5 +15,7 @@ system_prompt: |
 tools:
   - read
   - bash
+skills:
+  - explore-code  # shipped under app/resources/skills/; resolved by bootstrap
 max_steps: 8  # tool rounds, not answers: an answer on the last one completes
 temperature: 0.2

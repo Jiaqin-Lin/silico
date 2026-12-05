@@ -8,6 +8,7 @@ from .config import (
     load_providers,
     model_key,
 )
+from .key_store import ProviderKeyError, ProviderKeyStore, mask_key
 from .litellm import LLMClient
 
 __all__ = [
@@ -17,7 +18,10 @@ __all__ = [
     "LLMClient",
     "LLMConfig",
     "ProviderConfig",
+    "ProviderKeyError",
+    "ProviderKeyStore",
     "load_models",
     "load_providers",
+    "mask_key",
     "model_key",
 ]

@@ -1,21 +1,19 @@
 # Which credentials a model uses.
 #
 # `LLMClient` picks the entry by the prefix of the model name, so
-# `deepseek/deepseek-chat` uses `providers.deepseek` and `openai/gpt-4o-mini`
+# `deepseek/deepseek-flash` uses `providers.deepseek` and `openai/gpt-4o-mini`
 # uses `providers.openai`. Switching a session to a model with a different
 # prefix therefore switches the key with it; a provider that is not listed here
 # is an error, not a fallback to whichever key happens to be configured.
 #
-# Keys are never written in this file. `api_key_env` names the environment
-# variable to read (see .env.example). Leave `api_key_env` out for a provider
-# that needs no key, such as a local server.
+# Keys are never written in this file and never read from the environment: the
+# desktop app keeps them per provider in ~/.silico/provider-keys.json, written
+# only by the settings page. Every provider needs a key unless it sets
+# `requires_key: false`, as a local server without authentication does.
 providers:
   deepseek:
-    api_key_env: DEEPSEEK_API_KEY
     base_url: https://api.deepseek.com/v1
 
-  openai:
-    api_key_env: OPENAI_API_KEY
+  openai: {}
 
-  anthropic:
-    api_key_env: ANTHROPIC_API_KEY
+  anthropic: {}

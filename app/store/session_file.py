@@ -29,7 +29,7 @@ from pydantic import TypeAdapter, ValidationError
 from app.core.clock import SYSTEM_CLOCK, Clock
 from app.core.ids import DEFAULT_IDS, IdSource
 from app.core.llm import THINKING_LEVELS
-from app.core.messages import Message
+from app.core.messages import Message, UserMessage, content_text
 
 from .session import (
     BranchSummaryEntry,
@@ -183,7 +183,9 @@ class FileSessionStore:
                 raise UnknownEntry(f"entry {entry_id} is not in session {session_id}")
             session.leaf_id = entry_id
             session.record = replace(
-                session.record, name=_latest_name(session.entries, entry_id)
+                session.record,
+                name=_latest_name(session.entries, entry_id),
+                first_user_text=_first_user_text(session.entries, entry_id),
             )
 
     async def get_entry(self, session_id: str, entry_id: str) -> Entry:
@@ -382,6 +384,7 @@ class FileSessionStore:
         session.record = replace(
             session.record,
             name=_latest_name(session.entries, session.leaf_id),
+            first_user_text=_first_user_text(session.entries, session.leaf_id),
             updated_at=entries[-1].timestamp,
         )
 
@@ -765,9 +768,36 @@ def _record_from(
         agent=header.agent,
         cwd=header.cwd,
         name=name,
+        first_user_text=_first_user_text(entries, leaf_id),
         created_at=header.timestamp,
         updated_at=updated_at,
     )
+
+
+def _first_user_text(entries: dict[str, Entry], leaf_id: str | None) -> str | None:
+    """The first question on this path, for a listing that has no name yet."""
+    path = _walk_ids(entries, leaf_id)
+    for entry_id in path:
+        entry = entries.get(entry_id)
+        if isinstance(entry, MessageEntry) and isinstance(entry.message, UserMessage):
+            return content_text(entry.message.content)
+    return None
+
+
+def _walk_ids(entries: dict[str, Entry], leaf_id: str | None) -> list[str]:
+    """Entry ids from root to leaf; malformed links stop the walk."""
+    path: list[str] = []
+    cursor = leaf_id
+    seen: set[str] = set()
+    while cursor is not None and cursor not in seen:
+        entry = entries.get(cursor)
+        if entry is None:
+            break
+        seen.add(cursor)
+        path.append(cursor)
+        cursor = entry.parent_id
+    path.reverse()
+    return path
 
 
 def _latest_name(entries: dict[str, Entry], leaf_id: str | None) -> str | None:

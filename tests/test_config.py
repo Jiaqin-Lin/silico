@@ -1,4 +1,4 @@
-"""Settings are read once, and required values fail where they are used."""
+"""Settings carry deployment parameters and never read the environment."""
 
 from __future__ import annotations
 
@@ -9,45 +9,24 @@ import pytest
 from pydantic import ValidationError
 
 from app.agent.config import load_agent_config
-from app.settings import Settings
+from app.settings import DEFAULT_SESSIONS_DIR, Settings
 
 
-def test_from_env_reads_every_value(monkeypatch: Any) -> None:
-    monkeypatch.setenv("MODEL", "openai/test-model")
+def test_settings_ignore_the_environment(monkeypatch: Any) -> None:
+    monkeypatch.setenv("SILICO_TEST_MODEL", "openai/test-model")
     monkeypatch.setenv("PROVIDERS_FILE", "config/providers.yaml")
     monkeypatch.setenv("MODELS_FILE", "config/models.yaml")
     monkeypatch.setenv("SESSIONS_DIR", "./sessions")
 
-    settings = Settings.from_env()
-
-    assert settings.model == "openai/test-model"
-    assert settings.providers_file == "config/providers.yaml"
-    assert settings.models_file == "config/models.yaml"
-    assert settings.sessions_dir == "./sessions"
-    assert settings.sessions_path() == Path("./sessions")
-
-
-def test_blank_values_are_treated_as_unset(monkeypatch: Any) -> None:
-    monkeypatch.setenv("MODEL", "")
-    monkeypatch.delenv("SESSIONS_DIR", raising=False)
-
-    settings = Settings.from_env()
+    settings = Settings()
 
     assert settings.model is None
+    assert settings.providers_file is None
+    assert settings.models_file is None
 
 
-def test_the_default_session_directory_lives_under_home(monkeypatch: Any) -> None:
-    monkeypatch.delenv("SESSIONS_DIR", raising=False)
-    monkeypatch.setenv("HOME", "/home/tester")
-
-    settings = Settings.from_env()
-
-    assert settings.sessions_path() == Path("/home/tester/.silico/sessions")
-
-
-def test_required_values_raise_a_readable_error() -> None:
-    with pytest.raises(RuntimeError, match="MODEL"):
-        Settings().require_model()
+def test_the_session_directory_lives_under_home() -> None:
+    assert Path.home() / ".silico" / "sessions" == DEFAULT_SESSIONS_DIR
 
 
 def test_a_config_is_read_from_yaml(tmp_path: Path) -> None:

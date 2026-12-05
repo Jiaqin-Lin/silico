@@ -72,6 +72,10 @@ def test_agent_depends_on_the_stream_protocol_not_litellm() -> None:
     assert _forbidden(APP / "agent", ("app.llm.litellm",)) == []
 
 
+def test_ui_reads_sessions_through_the_service() -> None:
+    assert _forbidden(APP / "ui", ("app.store.session_file", "app.llm.litellm")) == []
+
+
 def test_settings_is_the_bottom_layer() -> None:
     path = APP / "settings.py"
     assert not [module for module in _imports(path) if module.startswith("app.")]

@@ -1,40 +1,31 @@
+"""Deployment parameters, passed explicitly by whoever builds the runtime.
+
+Nothing here is read from the environment: the provider and model tables are
+files that ship with the code, and the session directory is fixed for this
+build. Tests and scripts pass a `Settings` value or a `sessions_dir` argument
+instead of exporting variables, so a running app cannot be reconfigured behind
+the desktop's back.
+"""
+
 from __future__ import annotations
 
-import os
 from dataclasses import dataclass
 from pathlib import Path
 
-from dotenv import load_dotenv
+DEFAULT_SESSIONS_DIR = Path.home() / ".silico" / "sessions"
 
 
 @dataclass(frozen=True, slots=True)
 class Settings:
+    """Which tables to load and which model a non-desktop caller starts with.
+
+    `model` is only a default: the desktop picks from the picker and the keys
+    the user saved, so it never sets this field.
+    """
+
     model: str | None = None
     providers_file: str | None = None
     models_file: str | None = None
-    sessions_dir: str | None = None
 
-    @classmethod
-    def from_env(cls) -> Settings:
-        """Read the environment once; blank values count as unset."""
-        load_dotenv()
-        return cls(
-            model=os.getenv("MODEL") or None,
-            providers_file=os.getenv("PROVIDERS_FILE") or None,
-            models_file=os.getenv("MODELS_FILE") or None,
-            sessions_dir=os.getenv("SESSIONS_DIR") or None,
-        )
 
-    def sessions_path(self) -> Path:
-        """Where session files live, unless `SESSIONS_DIR` says otherwise."""
-        if self.sessions_dir:
-            return Path(self.sessions_dir).expanduser()
-        return Path.home() / ".silico" / "sessions"
-
-    def require_model(self) -> str:
-        """The default model; a runtime without one cannot answer anything."""
-        if not self.model:
-            raise RuntimeError(
-                "MODEL is not set; copy .env.example to .env and fill it in"
-            )
-        return self.model
+__all__ = ["DEFAULT_SESSIONS_DIR", "Settings"]

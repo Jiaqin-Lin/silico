@@ -10,6 +10,9 @@ from .queue import InputQueue, NotRunning, QueuedInput, UnknownInput
 from .registry import SessionRegistry
 from .session import (
     AgentSession,
+    CompactionNotice,
+    CompactionPreview,
+    ContextStats,
     NotABranchPoint,
     RunResult,
     RunStopReason,
@@ -24,7 +27,10 @@ __all__ = [
     "AgentSession",
     "AgentSummary",
     "CompactionError",
+    "CompactionNotice",
+    "CompactionPreview",
     "CompactionResult",
+    "ContextStats",
     "InputQueue",
     "NotABranchPoint",
     "NotRunning",

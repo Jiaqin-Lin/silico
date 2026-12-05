@@ -1,0 +1,288 @@
+<!doctype html>
+<html lang="zh-CN">
+  <head>
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1" />
+    <meta
+      http-equiv="Content-Security-Policy"
+      content="default-src 'self'; img-src 'self' data: blob:; style-src 'self' 'unsafe-inline'; script-src 'self' 'unsafe-eval'; connect-src 'self'; font-src 'self'; object-src 'none'; base-uri 'none'; form-action 'none'"
+    />
+    <title>Silico</title>
+    <link rel="stylesheet" href="app.css" />
+  </head>
+  <body>
+    <div id="boot-screen" class="boot-screen">
+      <div class="boot-mark"><span class="logo-glyph"></span></div>
+      <div class="boot-word">Silico</div>
+      <div id="boot-message" class="boot-message">正在准备本地运行时…</div>
+      <button id="boot-retry" class="ghost-btn" hidden>重试</button>
+    </div>
+
+    <section id="agent-screen" class="screen" hidden>
+      <div class="picker wide">
+        <header class="picker-head">
+          <div class="brand-lockup">
+            <span class="logo-glyph small"></span>
+            <span>Silico</span>
+          </div>
+          <h1>选择一个智能体</h1>
+          <p>每个智能体有自己的工具、技能和边界。选定之后再挑一个工作区。</p>
+          <div id="key-banner" class="key-banner" hidden>
+            <span class="key-banner-dot"></span>
+            <span id="key-banner-text">还没有配置 API Key</span>
+            <button id="key-banner-btn" class="ghost-btn">配置 API Key</button>
+          </div>
+        </header>
+        <div id="agent-grid" class="agent-grid"></div>
+        <footer class="picker-foot">
+          <span class="foot-dot"></span>
+          本地运行 · 会话留在磁盘 · 不上传工作区
+        </footer>
+      </div>
+    </section>
+
+    <section id="workspace-screen" class="screen" hidden>
+      <div class="picker narrow">
+        <button id="workspace-back" class="back-btn">
+          <span class="icon-slot" data-icon="chevron-left"></span>
+          返回智能体
+        </button>
+        <div class="workspace-card">
+          <div id="workspace-agent" class="agent-line"></div>
+          <div class="workspace-icon">
+            <span class="icon-slot" data-icon="folder"></span>
+          </div>
+          <h1>选择工作区</h1>
+          <p class="workspace-copy">
+            会话、文件和工具都以这个目录为根。Silico 不会离开它去读别的项目。
+          </p>
+          <label class="field-label" for="workspace-input">目录</label>
+          <div class="workspace-path-row">
+            <input
+              id="workspace-input"
+              class="path-input"
+              type="text"
+              spellcheck="false"
+              autocomplete="off"
+              placeholder="/Users/you/Documents/project"
+            />
+            <button id="workspace-browse" class="secondary-btn">浏览…</button>
+          </div>
+          <div id="workspace-recent" class="recent-workspaces"></div>
+          <button id="workspace-continue" class="primary-btn wide" disabled>
+            进入工作区
+            <span class="icon-slot" data-icon="arrow-right"></span>
+          </button>
+          <p id="workspace-hint" class="workspace-hint"></p>
+        </div>
+      </div>
+    </section>
+
+    <div id="shell" class="shell" hidden>
+      <aside class="sidebar">
+        <div class="sidebar-top">
+          <button id="brand-btn" class="brand-btn" title="Silico">
+            <span class="logo-glyph small"></span>
+            <span>Silico</span>
+          </button>
+          <button id="new-session" class="icon-btn" title="新对话 (⌘N)">
+            <span class="icon-slot" data-icon="plus"></span>
+          </button>
+        </div>
+        <div class="sidebar-context">
+          <button id="agent-switch" class="context-line" title="切换智能体">
+            <span id="sidebar-agent-dot" class="mini-dot"></span>
+            <span id="sidebar-agent" class="context-name"></span>
+          </button>
+          <button id="workspace-switch" class="context-line dim" title="切换工作区">
+            <span class="icon-slot tiny" data-icon="folder"></span>
+            <span id="sidebar-workspace" class="context-path"></span>
+          </button>
+        </div>
+        <div class="sidebar-section-label">对话</div>
+        <div id="session-list" class="session-list"></div>
+        <div class="sidebar-foot">
+          <button id="change-workspace" class="row-btn">
+            <span class="icon-slot" data-icon="folder"></span>
+            <span>切换工作区</span>
+          </button>
+          <button id="back-to-agents" class="row-btn">
+            <span class="icon-slot" data-icon="layers"></span>
+            <span>切换智能体</span>
+          </button>
+          <button id="chat-settings" class="row-btn">
+            <span class="icon-slot" data-icon="settings"></span>
+            <span>API Key 设置</span>
+          </button>
+        </div>
+      </aside>
+
+      <main class="main">
+        <header class="chat-header">
+          <div class="chat-heading">
+            <div id="chat-breadcrumb" class="chat-breadcrumb"></div>
+            <div id="chat-title" class="chat-title">新对话</div>
+          </div>
+          <div class="chat-actions">
+            <button id="compact-btn" class="pill-btn" title="压缩上下文">
+              <span class="icon-slot" data-icon="archive"></span>
+              <span class="pill-label">压缩</span>
+            </button>
+            <div id="context-ring-wrap" class="context-ring-wrap" tabindex="0" aria-label="上下文用量">
+              <div id="context-ring" class="context-ring"></div>
+              <div id="context-tip" class="context-tip"></div>
+            </div>
+          </div>
+        </header>
+
+        <div id="run-banner" class="run-banner" hidden>
+          <span class="spinner"></span>
+          <span id="run-label">Silico 正在工作</span>
+          <div id="compaction-progress" class="compaction-progress" hidden>
+            <div class="compaction-track"><span class="compaction-fill"></span></div>
+            <span id="compaction-label">正在压缩上下文…</span>
+          </div>
+        </div>
+
+        <div id="transcript" class="transcript">
+          <div id="message-list" class="message-list"></div>
+          <div id="empty-state" class="empty-state">
+            <div class="empty-mark"><span class="logo-glyph"></span></div>
+            <h2>从一个问题开始</h2>
+            <p>可以读文件、跑命令、加载技能。所有工具都在当前工作区里执行。</p>
+            <div class="empty-hints">
+              <button class="hint-chip" data-fill="先看看这个仓库的结构，告诉我它是做什么的">
+                看看这个仓库
+              </button>
+              <button class="hint-chip" data-fill="找一下最近改动里可能有问题的地方">
+                找可能的问题
+              </button>
+              <button class="hint-chip" data-fill="解释一下这个项目里最重要的一段代码">
+                解释关键代码
+              </button>
+            </div>
+          </div>
+          <article id="stream-live" class="message message-assistant live" hidden>
+            <div class="assistant-head">
+              <span class="agent-avatar tiny-dot"></span>
+              <span id="live-name" class="assistant-name">Silico</span>
+              <span class="live-tag">正在生成</span>
+            </div>
+            <div class="bubble assistant-bubble">
+              <div id="live-thinking" class="live-thinking" hidden></div>
+              <div id="live-text" class="live-text"></div>
+              <span class="caret"></span>
+            </div>
+          </article>
+          <div class="scroll-tail"></div>
+        </div>
+
+        <div class="composer-zone">
+          <div id="queue-strip" class="queue-strip" hidden></div>
+          <div id="attachment-strip" class="attachment-strip" hidden></div>
+          <div id="composer" class="composer">
+            <textarea
+              id="composer-input"
+              class="composer-input"
+              rows="1"
+              spellcheck="false"
+              placeholder="问点什么，或者输入 /skill: 选择技能"
+            ></textarea>
+            <div class="composer-bar">
+              <div class="composer-left">
+                <button id="attach-btn" class="icon-btn" title="添加图片">
+                  <span class="icon-slot" data-icon="paperclip"></span>
+                </button>
+                <button id="skill-btn" class="pill-btn" title="选择技能">
+                  <span class="icon-slot" data-icon="sparkle"></span>
+                  <span class="pill-label">技能</span>
+                </button>
+                <span id="active-skill" class="active-skill" hidden></span>
+                <span class="composer-divider"></span>
+                <button id="model-btn" class="pill-btn model-btn" title="切换模型">
+                  <span id="model-label" class="pill-label">模型</span>
+                  <span class="icon-slot tiny" data-icon="chevron-down"></span>
+                </button>
+                <button id="thinking-btn" class="pill-btn" title="切换推理强度">
+                  <span class="icon-slot tiny" data-icon="brain"></span>
+                  <span id="thinking-label" class="pill-label">推理</span>
+                  <span class="icon-slot tiny" data-icon="chevron-down"></span>
+                </button>
+              </div>
+              <div class="composer-right">
+                <span id="key-hint" class="key-hint"></span>
+                <button id="followup-btn" class="secondary-btn followup-btn" hidden>
+                  跟进
+                </button>
+                <button id="send-btn" class="send-btn" disabled>
+                  <span id="send-label">发送</span>
+                  <span class="icon-slot" data-icon="arrow-up"></span>
+                </button>
+              </div>
+            </div>
+            <input id="file-input" type="file" accept="image/*" multiple hidden />
+          </div>
+          <div class="composer-foot">
+            <span id="send-hint">Enter 发送 · Shift+Enter 换行</span>
+            <span id="composer-mode" class="composer-mode">当前会话</span>
+          </div>
+        </div>
+      </main>
+    </div>
+
+    <button id="edge-btn" class="edge-btn" hidden title="条目 (⌘B)">
+      <span class="icon-slot" data-icon="layers"></span>
+      <span id="edge-count" class="edge-count"></span>
+    </button>
+
+    <div id="drawer-layer" class="drawer-layer" hidden>
+      <div id="drawer-scrim" class="drawer-scrim"></div>
+      <aside id="drawer" class="drawer" aria-label="条目">
+        <header class="drawer-head">
+          <div>
+            <div class="drawer-kicker">会话地图</div>
+            <h2>条目 <span id="drawer-count" class="drawer-count">0</span></h2>
+          </div>
+          <button id="drawer-close" class="icon-btn" title="关闭 (Esc)">
+            <span class="icon-slot" data-icon="close"></span>
+          </button>
+        </header>
+        <div class="drawer-legend">
+          悬停在 AI 消息上，点 <span class="plus-badge">+</span> 从这里另开分支
+        </div>
+        <div id="entry-list" class="entry-list"></div>
+        <footer class="drawer-foot">
+          <span class="legend-dot user"></span> 你
+          <span class="legend-dot assistant"></span> AI
+          <span class="legend-dot tool"></span> 工具
+          <span class="legend-line"></span>
+          <span class="legend-dot leaf"></span> 当前
+        </footer>
+      </aside>
+    </div>
+
+    <div id="modal-layer" class="modal-layer" hidden>
+      <div id="modal-scrim" class="modal-scrim"></div>
+      <div id="modal" class="modal" role="dialog" aria-modal="true"></div>
+    </div>
+
+    <div id="popup-layer" class="popup-layer" hidden></div>
+    <div id="toast-layer" class="toast-layer"></div>
+
+    <button id="settings-fab" class="settings-fab" hidden title="API Key 设置">
+      <span class="icon-slot" data-icon="settings"></span>
+      <span>设置</span>
+    </button>
+
+    <div id="lightbox" class="lightbox" hidden>
+      <button id="lightbox-close" class="icon-btn lightbox-close" title="关闭">
+        <span class="icon-slot" data-icon="close"></span>
+      </button>
+      <img id="lightbox-img" alt="" />
+    </div>
+
+    <script src="util.js"></script>
+    <script src="bridge.js"></script>
+    <script src="app.js"></script>
+  </body>
+</html>

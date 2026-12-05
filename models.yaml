@@ -8,13 +8,9 @@
 # still sees the conversation, but every image is replaced with a text
 # placeholder before the request is sent.
 models:
-  deepseek/deepseek-chat:
-    input: [text]
   deepseek/deepseek-flash:
     input: [text, image]
   deepseek/deepseek-v4-pro:
-    input: [text]
-  deepseek/deepseek-reasoner:
     input: [text]
 
   openai/gpt-4o-mini:
@@ -22,9 +18,9 @@ models:
   openai/gpt-4o:
     input: [text, image]
   openai/o3:
-    input: [text]
+    input: [text, image]
 
-  anthropic/claude-sonnet-4:
+  anthropic/claude-sonnet-4-6:
     input: [text, image]
   anthropic/claude-sonnet-4-5:
     input: [text, image]

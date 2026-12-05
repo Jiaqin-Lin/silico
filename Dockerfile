@@ -36,7 +36,6 @@ COPY providers.yaml ./providers.yaml
 COPY models.yaml ./models.yaml
 
 ENV PATH="/app/.venv/bin:$PATH" \
-    PYTHONUNBUFFERED=1 \
-    SESSIONS_DIR=/sessions
+    PYTHONUNBUFFERED=1
 
 CMD ["python"]

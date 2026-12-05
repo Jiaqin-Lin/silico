@@ -10,8 +10,8 @@
 ## 能力
 
 - 模型接入：基于 LiteLLM 统一接入不同 Provider 提供的模型，通过 `models.yaml` 管理模型
-  配置，通过 `providers.yaml` 管理 Provider 凭证。支持在会话中切换模型和思考强度，切换
-  记录会持久化到会话文件中。
+  配置，通过 `providers.yaml` 管理 Provider 路由；桌面设置把 Provider Key 存在本机。
+  支持在会话中切换模型和思考强度，切换记录会持久化到会话文件中。
 - Agent Loop：支持标准的多轮工具调用流程。模型可以直接返回文本结束本轮，也可以发起 Tool
   调用，由 Runtime 执行并将结果返回模型，继续后续推理。工具串行执行，一次只跑一个。
 - Tool 系统：支持通过 Pydantic 定义 Tool 参数，并自动生成参数 Schema。目前提供 read、
@@ -54,35 +54,77 @@
 
 ```bash
 uv sync
-cp .env.example .env
+uv run silico-ui
 ```
 
-`.env` 至少填 `MODEL`，以及该模型所属 Provider 的密钥变量。`MODEL` 是 litellm 的模型名，
-斜杠前那段决定用 `providers.yaml` 里的哪个 Provider：`deepseek/deepseek-chat` 读
-`DEEPSEEK_API_KEY`、走 `https://api.deepseek.com/v1`。`MODEL` 还必须登记在 `models.yaml`
-里，否则启动就报错。
+第一次打开会出现“还没有配置 API Key”，点右上角设置（或在对话侧栏点“API Key 设置”），
+给要用的 Provider 填 Key 即可。Key 只写到本机 `~/.silico/provider-keys.json`，页面只显示掩码。
+
+**没有任何环境变量。** 这个应用只有三样东西可配，各有明确的主人：
+
+| 配置 | 谁改 | 在哪 |
+|---|---|---|
+| 允许哪些模型（含能不能看图） | 开发者 | `models.yaml` |
+| Provider 前缀、是否需要 Key、请求地址 | 开发者 | `providers.yaml` |
+| API Key | 用户 | 设置页 → `~/.silico/provider-keys.json` |
+
+两个 YAML 文件跟着代码走，启动时从 `app/` 的上一级目录读（就是仓库根目录），和你从哪个
+目录启动无关。默认模型是 `models.yaml` 里有 Key 的第一个；要在脚本里指定，传
+`Settings(model="deepseek/deepseek-flash")`，不是设环境变量。
 
 `models.yaml` 是允许使用的模型清单，也是“模型能不能看图”的唯一来源：
 
 ```yaml
 models:
-  deepseek/deepseek-chat:
+  deepseek/deepseek-v4-pro:
     input: [text]
   deepseek/deepseek-flash:
     input: [text, image]
 ```
 
-`providers.yaml` 存每个模型前缀对应的密钥变量和地址，密钥本身只放环境变量：
+`providers.yaml` 只声明前缀对应哪个 Provider、要不要 Key、请求发到哪个地址：
 
 ```yaml
 providers:
   deepseek:
-    api_key_env: DEEPSEEK_API_KEY
     base_url: https://api.deepseek.com/v1
+  openai: {}
+  anthropic: {}
 ```
 
-前缀不在表里、或者声明的变量为空，都直接报错，不会退回到别的 Provider 的 key。
-`api_key_env` 留空的 Provider 不发密钥，给不用鉴权的本地服务用。
+前缀不在表里、或者需要 Key 但设置里没填，调用模型时才报错，不会退回到别的 Provider 的
+key。Key 只来自 `~/.silico/provider-keys.json`。`requires_key: false` 的 Provider 不发密钥，
+给不用鉴权的本地服务用。`base_url` 只在 litellm 不认识这个端点（自建、代理、本地服务）或者
+要覆盖它的默认地址时写，OpenAI、Anthropic 这类 litellm 内置端点不用写。
+
+## 桌面界面
+
+不需要前端构建步骤。窗口是 pywebview，页面是 `app/ui/assets/` 下的原生 HTML/CSS/JS，
+业务数据全部来自 `UiService` 的 JSON 快照；页面只轮询 `drain_events()`，不直接碰会话文件。
+页面只加载本地脚本；pywebview 用 `new Function` 注入 JS API，所以 CSP 的 `script-src`
+保留了 `'unsafe-eval'`，但仍然禁止 inline script、远程脚本和 CDN。
+
+```bash
+uv run silico-ui
+```
+
+启动后先选智能体，再选工作区：
+
+- 工作区里的会话列在左侧，标题取首条用户消息；鼠标悬停时过长的标题会横向滚动。
+- 输入框下面可以切模型和思考强度，选择从下一次请求生效。没配 Key 的 Provider 下的模型
+  在菜单里置灰；当前模型没有 Key 时发送按钮不可用。
+- 右上角设置（或侧栏“API Key 设置”）可以保存/清除每个 Provider 的 Key；保存后模型可用性
+  立即刷新，当前会话模型不可用时会自动切到有 Key 的模型。
+- 运行中可以按 Enter 插话（`steer`），按 `Cmd+Enter` 跟进（`follow_up`）。队列状态显示在输入框上方。
+- 图片可以粘贴、拖入或点回形针，随消息一起写进会话文件。
+- 输入 `/skill:` 可以搜索技能，上下键选择、Enter/Tab 确认；用户主动选的技能和被动的
+  `read` 都会在消息里标出。
+- 回复里的 Markdown 在 Python 侧渲染并消毒；远程图片只显示占位文字，不联网抓取。
+- 右侧悬浮按钮打开 entry 抽屉；在说完的 AI 回复上点 `+` 可以分叉，离开的分支可以摘要后带入。
+- 上下文圆环显示当前请求会占多少窗口；旁边的“压缩”按钮可以手动压缩，压缩过程也有进度条。
+
+页面的本地存储写在 `~/.silico/ui`；会话文件在 `~/.silico/sessions`。API Key 单独存在
+`~/.silico/provider-keys.json`，目录和文件权限只给当前用户。
 
 ## 跑一场对话
 
@@ -114,7 +156,8 @@ asyncio.run(main())
 uv run python demo.py
 ```
 
-会话写在 `~/.silico/sessions/<编码后的工作目录>/`，`SESSIONS_DIR` 可以改位置。
+会话写在 `~/.silico/sessions/<编码后的工作目录>/`。目录固定，只有自己写的脚本可以给
+`build_runtime(sessions_dir=...)` 传别的路径（测试就是这么做的）。
 `registry.create(agent_id, cwd)` 只接受清单里存在的 id，先给 id 和 header，第一条消息写进
 去时才建文件。接着聊：
 
@@ -265,10 +308,10 @@ app/
   store/          会话文件、条目、投影
   agent/          会话、注册表、智能体清单、压缩、分支摘要、技能、转录
   resources/      随版本发布的 agents/ 和 skills/
-  settings.py     环境变量
+  settings.py     部署参数的默认值（表路径、默认模型）
   bootstrap.py    唯一的组装点
 models.yaml       允许使用的模型和输入能力
-providers.yaml    每个模型前缀的密钥变量和地址
+providers.yaml    每个模型前缀的端点、是否需要 Key
 tests/            测试
 ```
 
@@ -289,20 +332,21 @@ uv run ruff format --check      # 格式检查（含 Markdown 里的 Python 代�
 
 ## Docker
 
-镜像把会话目录定在 `/sessions`，必须挂卷，否则容器一停会话就没了：
+容器里的路径和本机一样（`~/.silico` 就是 `/root/.silico`），所以直接挂这两个目录，
+不加任何环境变量：
 
 ```bash
 docker build -t silico .
 docker run --rm -it \
-  -e MODEL=deepseek/deepseek-chat \
-  -e DEEPSEEK_API_KEY \
-  -v "$HOME/.silico/sessions:/sessions" \
+  -v "$HOME/.silico/provider-keys.json:/root/.silico/provider-keys.json:ro" \
+  -v "$HOME/.silico/sessions:/root/.silico/sessions" \
   -v "$PWD/demo.py:/app/demo.py" \
   silico python demo.py
 ```
 
-`SESSIONS_DIR=/sessions` 已经写在镜像的 `ENV` 里，换挂载点时用 `-e SESSIONS_DIR=` 覆盖。
-智能体和技能打进镜像，启动不访问网络。
+Key 文件只读挂载，容器不会改写它；会话目录不挂的话，容器一停会话就没了。
+镜像里还打包了 `providers.yaml` 和 `models.yaml`，换部署配置就是重新构建镜像。
+智能体和技能也打进镜像，启动不访问网络。
 
 ## 其它
 

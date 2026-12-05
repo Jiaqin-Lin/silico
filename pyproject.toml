@@ -4,12 +4,19 @@ version = "0.1.0"
 description = "A small research agent runtime: a tool-calling loop, a session tree, and an event trace"
 requires-python = ">=3.13"
 dependencies = [
+    "linkify-it-py>=2.2.0",
     "litellm>=1.109.1",
+    "markdown-it-py>=4.3.0",
+    "nh3>=0.3.8",
     "pillow>=13.0.0",
     "pydantic>=2.12",
-    "python-dotenv>=1.2.4",
+    "pygments>=2.21.0",
+    "pywebview>=6.2.1",
     "pyyaml>=6.0",
 ]
+
+[project.scripts]
+silico-ui = "app.ui.desktop:main"
 
 [dependency-groups]
 dev = [

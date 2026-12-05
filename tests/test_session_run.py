@@ -977,7 +977,7 @@ def test_set_model_refuses_a_model_outside_the_catalog(tmp_path: Path) -> None:
     async def scenario() -> None:
         catalog = LLMConfig(
             model="fake/known",
-            providers={"fake": ProviderConfig(name="fake")},
+            providers={"fake": ProviderConfig(name="fake", requires_key=False)},
             models={"fake/known": ModelInfo(input=("text",))},
         )
         store = file_store(tmp_path / "sessions")

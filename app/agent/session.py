@@ -87,6 +87,7 @@ from .prompt import prepare_attachments, user_content
 from .queue import InputCloseReason, InputQueue, NotRunning, QueuedInput, UnknownInput
 from .skills import (
     LoadedSkills,
+    Skill,
     find_skill,
     format_skill_block,
     load_skills,
@@ -136,6 +137,42 @@ class TreeResult:
     summary_error: str | None
 
 
+@dataclass(frozen=True, slots=True)
+class ContextStats:
+    """The context the next request would send, and the window it must fit."""
+
+    tokens: int
+    window: int | None
+    reserve_tokens: int
+    model: str
+    thinking_level: ThinkingLevel | None
+    usage: Usage
+
+
+@dataclass(frozen=True, slots=True)
+class CompactionPreview:
+    """What a manual compaction would replace, before any model is called."""
+
+    messages: int
+    tokens_before: int
+    keep_recent_tokens: int
+
+
+@dataclass(frozen=True, slots=True)
+class CompactionNotice:
+    """One compaction's start or end, for a window that draws progress."""
+
+    phase: Literal["start", "end"]
+    reason: CompactionReason
+    tokens_before: int = 0
+    tokens_after: int = 0
+    entry_id: str | None = None
+    error: str | None = None
+
+
+CompactionListener = Callable[[CompactionNotice], None]
+
+
 class AgentSession:
     """One session file, one run at a time, and the events its window sees."""
 
@@ -174,6 +211,7 @@ class AgentSession:
         # before any window hears about it. `close()` rebuilds this list to
         # that single entry instead of emptying it.
         self._listeners: list[AgentEventListener] = [self._transcript.handle]
+        self._compaction_listeners: list[CompactionListener] = []
         self._run_lock = asyncio.Lock()
         self._run_started_at: datetime | None = None
 
@@ -201,6 +239,65 @@ class AgentSession:
                 self._listeners.remove(listener)
 
         return unsubscribe
+
+    def subscribe_compaction(self, listener: CompactionListener) -> Callable[[], None]:
+        """Report compaction start and end to `listener`; returns the unsubscribe."""
+        self._compaction_listeners.append(listener)
+
+        def unsubscribe() -> None:
+            if listener in self._compaction_listeners:
+                self._compaction_listeners.remove(listener)
+
+        return unsubscribe
+
+    @property
+    def is_running(self) -> bool:
+        """Whether this process's session object currently holds the run lock."""
+        return self._run_lock.locked()
+
+    async def skills(self) -> list[Skill]:
+        """Every skill this session's agent may use, loaded from the build."""
+        config = self._agent_config()
+        if not config.skills:
+            return []
+        if self._skills_root is None:
+            raise ValueError("config declares skills but this build has no skills dir")
+        loaded = await asyncio.to_thread(
+            load_skills, config.skills, cwd=self._skills_root
+        )
+        return loaded.skills
+
+    async def context_stats(self) -> ContextStats:
+        """The token count the next request would start with, without running."""
+        config = self._agent_config()
+        path = await self._store.path(self.id)
+        _, system_prompt, selected_tools = await self._prepare(config)
+        messages = context_messages(project(path))
+        tokens = context_tokens(
+            with_system_prompt(system_prompt, messages),
+            [tool.spec() for tool in selected_tools],
+        )
+        return ContextStats(
+            tokens=tokens,
+            window=config.context_window,
+            reserve_tokens=config.reserve_tokens,
+            model=_model_on_path(path) or self._stream_fn.model,
+            thinking_level=_level_on_path(path),
+            usage=_usage_on_path(path),
+        )
+
+    async def compaction_preview(self) -> CompactionPreview | None:
+        """The turns a manual compaction would summarize, or None if too little."""
+        config = self._agent_config()
+        entries = await self._store.path(self.id)
+        preparation = prepare(entries, keep_recent_tokens=config.keep_recent_tokens)
+        if preparation is None:
+            return None
+        return CompactionPreview(
+            messages=len(preparation.messages),
+            tokens_before=preparation.tokens_before,
+            keep_recent_tokens=config.keep_recent_tokens,
+        )
 
     async def say(
         self,
@@ -656,6 +753,14 @@ class AgentSession:
         if preparation is None:
             raise NothingToCompact("nothing to compact in this session")
 
+        self._notify_compaction(
+            CompactionNotice(
+                phase="start",
+                reason=reason,
+                tokens_before=preparation.tokens_before,
+            )
+        )
+
         try:
             summary = await summarize(
                 self._stream_fn,
@@ -664,9 +769,25 @@ class AgentSession:
                 model=_model_on_path(entries) or self._stream_fn.model,
                 instructions=instructions,
             )
-        except CompactionError:
+        except CompactionError as exc:
+            self._notify_compaction(
+                CompactionNotice(
+                    phase="end",
+                    reason=reason,
+                    tokens_before=preparation.tokens_before,
+                    error=str(exc) or type(exc).__name__,
+                )
+            )
             raise
         except Exception as exc:
+            self._notify_compaction(
+                CompactionNotice(
+                    phase="end",
+                    reason=reason,
+                    tokens_before=preparation.tokens_before,
+                    error=str(exc) or type(exc).__name__,
+                )
+            )
             raise CompactionError(str(exc)) from exc
 
         entry_id = self._ids.new_id()
@@ -684,6 +805,15 @@ class AgentSession:
         # the projection that contains it, and a written line cannot be fixed.
         tokens_after = conversation_tokens(project([*entries, entry]))
         await self._store.append(self.id, [replace(entry, tokens_after=tokens_after)])
+        self._notify_compaction(
+            CompactionNotice(
+                phase="end",
+                reason=reason,
+                tokens_before=preparation.tokens_before,
+                tokens_after=tokens_after,
+                entry_id=entry_id,
+            )
+        )
 
         return CompactionResult(
             entry_id=entry_id,
@@ -691,6 +821,14 @@ class AgentSession:
             tokens_before=preparation.tokens_before,
             tokens_after=tokens_after,
         )
+
+    def _notify_compaction(self, notice: CompactionNotice) -> None:
+        """Tell every subscribed window what compaction is doing."""
+        for listener in list(self._compaction_listeners):
+            try:
+                listener(notice)
+            except Exception:
+                logger.exception("compaction listener failed for session %s", self.id)
 
 
 def _input_reason(stop_reason: RunStopReason) -> InputCloseReason | None:
@@ -725,6 +863,17 @@ def _level_on_path(path: Sequence[Entry]) -> ThinkingLevel | None:
         if isinstance(entry, ThinkingLevelChangeEntry):
             return entry.level  # type: ignore[return-value]
     return None
+
+
+def _usage_on_path(path: Sequence[Entry]) -> Usage:
+    """Every answer's usage on this path, added up for a session total."""
+    total = Usage()
+    for entry in path:
+        if isinstance(entry, MessageEntry) and isinstance(
+            entry.message, AssistantMessage
+        ):
+            total = total + entry.message.usage
+    return total
 
 
 def _trailing_assistant_call(
@@ -784,7 +933,18 @@ def _branch_summary_entry(
     )
 
 
+def is_branch_point(entry: Entry) -> bool:
+    """Whether `tree` may start below `entry`: a finished assistant answer."""
+    return (
+        isinstance(entry, MessageEntry)
+        and isinstance(entry.message, AssistantMessage)
+        and not entry.message.tool_calls
+    )
+
+
 def _require_branch_point(entry: Entry) -> None:
+    if is_branch_point(entry):
+        return
     if not isinstance(entry, MessageEntry) or not isinstance(
         entry.message, AssistantMessage
     ):
@@ -794,11 +954,10 @@ def _require_branch_point(entry: Entry) -> None:
             f"entry {entry.id} is a {kind} {what}; a tree starts below "
             "an assistant answer"
         )
-    if entry.message.tool_calls:
-        raise NotABranchPoint(
-            f"entry {entry.id} is a tool call, not a finished answer; wait for "
-            "the answer it leads to and call tree there"
-        )
+    raise NotABranchPoint(
+        f"entry {entry.id} is a tool call, not a finished answer; wait for "
+        "the answer it leads to and call tree there"
+    )
 
 
 @dataclass(slots=True)
@@ -820,6 +979,9 @@ class _RunState:
 
 __all__ = [
     "AgentSession",
+    "CompactionNotice",
+    "CompactionPreview",
+    "ContextStats",
     "INTERRUPTED_TOOL_RESULT",
     "NotABranchPoint",
     "NotRunning",
@@ -828,4 +990,5 @@ __all__ = [
     "SessionBusy",
     "TreeResult",
     "UnknownInput",
+    "is_branch_point",
 ]

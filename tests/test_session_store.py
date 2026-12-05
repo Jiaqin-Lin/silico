@@ -472,3 +472,30 @@ def test_concurrent_appends_stay_on_one_chain(tmp_path: Path) -> None:
         await store.close()
 
     asyncio.run(scenario())
+
+
+def test_a_record_remembers_the_first_question_on_the_current_path(
+    tmp_path: Path,
+) -> None:
+    async def scenario() -> None:
+        store = file_store(tmp_path / "sessions", clock=FixedClock())
+        record = await store.create(agent="tester", cwd=CWD)
+        assert record.first_user_text is None
+
+        await store.append(
+            record.id,
+            entries(UserMessage(content=[TextContent(text="first")]), ids=["u1"]),
+        )
+        await store.append(
+            record.id, entries(assistant(TextContent(text="hi")), ids=["a1"])
+        )
+        await store.append(
+            record.id,
+            entries(UserMessage(content=[TextContent(text="second")]), ids=["u2"]),
+        )
+
+        listed = await store.list(cwd=CWD)
+        assert listed[0].first_user_text == "first"
+        await store.close()
+
+    asyncio.run(scenario())
