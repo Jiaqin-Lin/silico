@@ -188,6 +188,7 @@ def _assistant_item(
         "loaded_skills": loaded,
         "model": message.model,
         "usage": message.usage.model_dump(mode="json"),
+        "cache_hit_rate": message.usage.cache_hit_rate,
         "stop_reason": message.stop_reason,
         "error_message": message.error_message,
         "duration_ms": message.duration_ms,

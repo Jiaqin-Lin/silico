@@ -475,12 +475,22 @@ def _map_usage(raw: Any, *, cost_usd: float | None = None) -> Usage:
     details = _get(raw, "prompt_tokens_details")
     cache_read_tokens = int(
         _get(details, "cached_tokens")
+        or _get(raw, "cache_read_input_tokens")
         or _get(raw, "prompt_cache_hit_tokens")
         or _get(raw, "cached_tokens")
         or 0
     )
-    cache_write_tokens = int(_get(details, "cache_write_tokens") or 0)
+    cache_write_tokens = int(
+        _get(details, "cache_write_tokens")
+        or _get(details, "cache_creation_tokens")
+        or _get(raw, "cache_creation_input_tokens")
+        or 0
+    )
 
+    # LiteLLM normalizes prompt_tokens to the full prompt: OpenAI, DeepSeek and
+    # Gemini already include cached tokens, while Anthropic's raw input_tokens
+    # excludes cache reads and writes (LiteLLM adds them back). Keep this
+    # package's input_tokens uncached so total_tokens stays the provider total.
     input_tokens = max(0, prompt_tokens - cache_read_tokens - cache_write_tokens)
 
     return Usage(

@@ -269,6 +269,10 @@ class SessionReader(Protocol):
         """This workspace's sessions, narrowed to one agent when `agent` is given."""
         ...
 
+    async def workspaces(self, *, agent: str | None = None) -> list[str]:
+        """Every workspace that has a session file, narrowed to one agent."""
+        ...
+
 
 class SessionStore(SessionReader, Protocol):
     """One append-only transcript per session, with every way it can change."""

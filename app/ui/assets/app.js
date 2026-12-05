@@ -12,23 +12,12 @@
     bootRetry: $("boot-retry"),
     agentScreen: $("agent-screen"),
     agentGrid: $("agent-grid"),
-    workspaceScreen: $("workspace-screen"),
-    workspaceBack: $("workspace-back"),
-    workspaceAgent: $("workspace-agent"),
-    workspaceInput: $("workspace-input"),
-    workspaceBrowse: $("workspace-browse"),
-    workspaceRecent: $("workspace-recent"),
-    workspaceContinue: $("workspace-continue"),
-    workspaceHint: $("workspace-hint"),
+    agentsBack: $("agents-back"),
     shell: $("shell"),
     sidebarAgent: $("sidebar-agent"),
     sidebarAgentDot: $("sidebar-agent-dot"),
-    sidebarWorkspace: $("sidebar-workspace"),
-    sessionList: $("session-list"),
+    projectList: $("project-list"),
     agentSwitch: $("agent-switch"),
-    workspaceSwitch: $("workspace-switch"),
-    newSession: $("new-session"),
-    changeWorkspace: $("change-workspace"),
     backToAgents: $("back-to-agents"),
     brandBtn: $("brand-btn"),
     chatBreadcrumb: $("chat-breadcrumb"),
@@ -44,6 +33,7 @@
     transcript: $("transcript"),
     messageList: $("message-list"),
     emptyState: $("empty-state"),
+    emptyAddWorkspace: $("empty-add-workspace"),
     streamLive: $("stream-live"),
     liveName: $("live-name"),
     liveThinking: $("live-thinking"),
@@ -52,6 +42,7 @@
     attachmentStrip: $("attachment-strip"),
     composer: $("composer"),
     input: $("composer-input"),
+    addWorkspace: $("add-workspace"),
     attachBtn: $("attach-btn"),
     skillBtn: $("skill-btn"),
     activeSkill: $("active-skill"),
@@ -97,8 +88,8 @@
     keyStoreError: null,
     thinkingLevels: [],
     agent: null,
-    workspace: null,
-    sessions: [],
+    project: null,
+    projects: [],
     snapshot: null,
     session: null,
     running: false,
@@ -114,7 +105,6 @@
     drawerOpen: false,
     modalOpen: false,
     popup: null,
-    workspaceFromChat: false,
     refreshTimer: null,
     refreshing: false,
     refreshAgain: false,
@@ -179,14 +169,17 @@
     state.screen = name;
     el.bootScreen.hidden = name !== "boot";
     el.agentScreen.hidden = name !== "agents";
-    el.workspaceScreen.hidden = name !== "workspace";
     el.shell.hidden = name !== "chat";
-    el.edgeBtn.hidden = name !== "chat";
+    el.edgeBtn.hidden = name !== "chat" || !state.session;
     el.settingsFab.hidden = name === "chat" || name === "boot";
-    if (name === "agents") renderAgents();
-    if (name === "workspace") renderWorkspaceScreen();
+    if (name === "agents") {
+      el.agentsBack.hidden = !state.session;
+      renderAgents();
+    }
     if (name === "chat") {
       renderHeader();
+      renderProjects();
+      syncEmptyState();
       syncComposer();
     }
   }
@@ -235,11 +228,6 @@
             <div class="agent-name">${escapeHtml(agent.name)}</div>
             <div class="agent-desc">${escapeHtml(agent.description || "没有描述")}</div>
           </div>
-          <div class="agent-meta">
-            <span>${escapeHtml(agent.id)}</span>
-            <span class="dot"></span>
-            <span>本地运行</span>
-          </div>
         </button>`;
       })
       .join("");
@@ -252,170 +240,161 @@
     state.agent = agent;
     LS.write("silico.agent", agent.id);
     clearAgentDependent();
-    const last = LS.read("silico.workspace", "");
-    el.workspaceInput.value = typeof last === "string" ? last : "";
-    showScreen("workspace");
+    showScreen("chat");
+    restoreAgent().catch((error) => toast(error.message || error, "error"));
   }
 
   function clearAgentDependent() {
     state.snapshot = null;
     state.session = null;
-    state.sessions = [];
+    state.project = null;
+    state.projects = [];
     state.queues.clear();
     state.live = null;
     resetComposer();
-    renderSessions();
+    renderProjects();
     renderQueueStrip();
+    renderMessages();
+    renderRing();
     renderLive();
+    syncEmptyState();
   }
 
-  function renderWorkspaceScreen() {
-    if (!state.agent) {
-      showScreen("agents");
-      return;
-    }
-    const agent = state.agent;
-    el.workspaceAgent.innerHTML = `<span class="agent-icon" style="--hue:${U.agentHue(agent.id)}">${escapeHtml(U.agentInitial(agent.name))}</span>
-      <span>${escapeHtml(agent.name)}</span><span class="muted">·</span>
-      <span class="muted">${escapeHtml(U.collapse(agent.description || "", 70))}</span>`;
-    const showBackToChat = state.workspaceFromChat && state.snapshot;
-    el.workspaceBack.innerHTML = `${icon("chevron-left", 14)} ${showBackToChat ? "返回对话" : "返回智能体"}`;
-    renderRecentWorkspaces();
-    updateWorkspaceContinue();
-    setTimeout(() => {
-      if (state.screen === "workspace") el.workspaceInput.focus();
-    }, 50);
-  }
-
-  function renderRecentWorkspaces() {
-    const recent = LS.read("silico.workspaces", []);
-    const items = Array.isArray(recent) ? recent.slice(0, 5) : [];
-    el.workspaceRecent.innerHTML = items
-      .map(
-        (path) => `<button class="recent-chip" data-workspace="${attr(path)}" title="${attr(path)}">
-          ${icon("clock", 11)}<span>${escapeHtml(U.shortPath(path))}</span>
-        </button>`,
-      )
-      .join("");
-  }
-
-  function updateWorkspaceContinue() {
-    const value = el.workspaceInput.value.trim();
-    el.workspaceContinue.disabled = !value;
-    const last = LS.read("silico.workspace", "");
-    if (value && value === last) {
-      setWorkspaceHint("上次使用的工作区", false);
-    } else {
-      setWorkspaceHint("", false);
-    }
-  }
-
-  function setWorkspaceHint(text, isError = true) {
-    el.workspaceHint.textContent = text;
-    el.workspaceHint.classList.toggle("ok", !isError && Boolean(text));
-    el.workspaceHint.classList.toggle("error", isError && Boolean(text));
-  }
-
-  function rememberWorkspace(path) {
-    LS.write("silico.workspace", path);
-    const recent = LS.read("silico.workspaces", []);
-    const next = [path, ...(Array.isArray(recent) ? recent : []).filter((item) => item !== path)].slice(0, 5);
-    LS.write("silico.workspaces", next);
-  }
-
-  async function browseWorkspace() {
-    try {
-      const chosen = await bridge.chooseWorkspace(
-        el.workspaceInput.value.trim() || LS.read("silico.workspace", "") || "",
-      );
-      if (chosen) {
-        el.workspaceInput.value = chosen;
-        updateWorkspaceContinue();
-        setWorkspaceHint("");
-      }
-    } catch (error) {
-      toast(error.message || error, "error");
-    }
-  }
-
-  async function enterWorkspace() {
+  async function restoreAgent() {
     if (!state.agent) return;
-    const path = el.workspaceInput.value.trim();
-    if (!path) return;
-    el.workspaceContinue.disabled = true;
-    setWorkspaceHint("正在检查目录…", false);
-    try {
-      const info = await bridge.workspace(path);
-      state.workspace = info.path;
-      rememberWorkspace(info.path);
-      await enterChat();
-      state.workspaceFromChat = false;
-    } catch (error) {
-      setWorkspaceHint(error.message || String(error), true);
-    } finally {
-      el.workspaceContinue.disabled = false;
+    await refreshProjects();
+    const last = lastSessionFor(state.agent.id);
+    if (last) {
+      const group = state.projects.find((item) => item.path === last.cwd);
+      const found = group && group.sessions.some((item) => item.id === last.id);
+      if (found) {
+        await openSession(last.cwd, last.id);
+        return;
+      }
     }
+    /* Landing in the newest conversation keeps the picker to one click;
+       starting a fresh one stays an explicit + action. */
+    const recent = state.projects.find((group) => group.sessions.length);
+    if (recent) {
+      await openSession(recent.path, recent.sessions[0].id);
+      return;
+    }
+    el.input.focus();
   }
 
-  async function enterChat() {
-    if (!state.agent || !state.workspace) return;
-    el.workspaceContinue.disabled = true;
-    setWorkspaceHint("正在打开工作区…", false);
-    try {
-      state.sessions = await bridge.listSessions(state.workspace, state.agent.id);
-      /* Reuse the newest conversation instead of leaving an empty one behind
-         every time this workspace is opened. The sidebar has "新会话" for
-         starting over. */
-      const latest = state.sessions[0];
-      const snapshot = latest
-        ? await bridge.openSession(state.workspace, latest.id)
-        : await bridge.createSession(state.agent.id, state.workspace);
-      applySnapshot(snapshot, { scroll: true, resetComposer: true });
-      showScreen("chat");
-      await refreshSessions();
-    } catch (error) {
-      setWorkspaceHint(error.message || String(error), true);
-      toast(error.message || error, "error");
-    } finally {
-      el.workspaceContinue.disabled = false;
-    }
-  }
+  /* ---------- projects ---------- */
 
-  /* ---------- sessions ---------- */
-
-  async function refreshSessions() {
-    if (!state.agent || !state.workspace) return;
+  async function refreshProjects() {
+    if (!state.agent) return;
+    let groups = [];
     try {
-      state.sessions = await bridge.listSessions(state.workspace, state.agent.id);
-      renderSessions();
+      groups = await bridge.listProjects(state.agent.id);
     } catch (_) {
-      /* a listing failure must not break the conversation */
+      /* the remembered workspaces still render when discovery fails */
     }
+    mergeProjects(Array.isArray(groups) ? groups : []);
+    renderProjects();
+    syncEmptyState();
   }
 
-  function renderSessions() {
-    if (!state.session) {
-      el.sessionList.innerHTML = "";
+  function mergeProjects(groups) {
+    const incoming = new Map(groups.map((group) => [group.path, group]));
+    const next = [];
+    for (const group of state.projects) {
+      const fresh = incoming.get(group.path);
+      if (fresh) {
+        next.push(fresh);
+        incoming.delete(group.path);
+      } else {
+        next.push(group);
+      }
+    }
+    next.unshift(...incoming.values());
+    const additions = [];
+    for (const path of rememberedWorkspaces()) {
+      if (next.some((group) => group.path === path)) continue;
+      additions.push({ path, name: workspaceName(path), sessions: [] });
+    }
+    next.unshift(...additions);
+    state.projects = next;
+    mergeCurrentSession();
+  }
+
+  function mergeCurrentSession() {
+    if (!state.session) return;
+    const path = state.session.cwd;
+    let group = state.projects.find((item) => item.path === path);
+    if (!group) {
+      group = { path, name: workspaceName(path), sessions: [] };
+      state.projects.unshift(group);
+    }
+    const existing = group.sessions.find((item) => item.id === state.session.id);
+    if (existing) {
+      existing.title = state.session.title || existing.title;
+      existing.updated_at = state.session.updated_at || existing.updated_at;
+    } else {
+      group.sessions = [
+        {
+          id: state.session.id,
+          agent: state.session.agent,
+          cwd: state.session.cwd,
+          title: state.session.title || "新对话",
+          created_at: state.session.created_at,
+          updated_at: state.session.updated_at,
+        },
+        ...group.sessions,
+      ];
+    }
+    state.project = path;
+  }
+
+  function renderProjects() {
+    if (!state.agent) {
+      el.projectList.innerHTML = "";
       return;
     }
-    if (!state.sessions.length) {
-      el.sessionList.innerHTML = `<div class="session-empty">这个工作区还没有对话。<br />发出第一条消息就会建一个会话文件。</div>`;
+    if (!state.projects.length) {
+      el.projectList.innerHTML = `<div class="session-empty">还没有工作目录。<br />点输入框上方的 + 添加一个。</div>`;
       return;
     }
-    el.sessionList.innerHTML = state.sessions
-      .map((session) => {
-        const active = state.session && session.id === state.session.id;
-        const title = escapeHtml(session.title || "新对话");
-        const full = attr(session.title || "新对话");
-        return `<button class="session-item ${active ? "active" : ""}" data-session-id="${attr(session.id)}" title="${full}">
-          <span class="session-title"><span class="session-title-inner">
-            <span class="session-title-copy">${title}</span><span class="session-title-copy" aria-hidden="true">${title}</span>
-          </span></span>
-          <span class="session-time">${U.timeAgo(session.updated_at)}</span>
-        </button>`;
+    el.projectList.innerHTML = state.projects
+      .map((group) => {
+        const sessions = Array.isArray(group.sessions) ? group.sessions : [];
+        const activeGroup = state.session
+          ? state.session.cwd === group.path
+          : state.project === group.path;
+        const rows = sessions.length
+          ? sessions.map((session) => sessionRow(session, group)).join("")
+          : `<div class="project-empty">还没有对话</div>`;
+        return `<section class="project-group ${activeGroup ? "is-active" : ""}" data-project-path="${attr(group.path)}">
+          <div class="project-head">
+            <button class="project-open" data-project-open="${attr(group.path)}" title="${attr(group.path)}">
+              <span class="icon-slot tiny">${icon("folder", 12)}</span>
+              <span class="project-name">${escapeHtml(group.name || workspaceName(group.path))}</span>
+            </button>
+            <button class="project-new" data-project-new="${attr(group.path)}" title="在这个目录新开对话">${icon("plus", 12)}</button>
+          </div>
+          <div class="project-sessions">${rows}</div>
+        </section>`;
       })
       .join("");
-    el.sessionList.querySelectorAll(".session-item").forEach((item) => {
+    enhanceSessionMarquees();
+  }
+
+  function sessionRow(session, group) {
+    const active = state.session && session.id === state.session.id;
+    const title = escapeHtml(session.title || "新对话");
+    const full = attr(session.title || "新对话");
+    return `<button class="session-item ${active ? "active" : ""}" data-session-id="${attr(session.id)}" data-project-path="${attr(group.path)}" title="${full}">
+      <span class="session-title"><span class="session-title-inner">
+        <span class="session-title-copy">${title}</span><span class="session-title-copy" aria-hidden="true">${title}</span>
+      </span></span>
+      <span class="session-time">${U.timeAgo(session.updated_at)}</span>
+    </button>`;
+  }
+
+  function enhanceSessionMarquees() {
+    el.projectList.querySelectorAll(".session-item").forEach((item) => {
       const title = item.querySelector(".session-title");
       const copy = item.querySelector(".session-title-copy");
       if (!title || !copy) return;
@@ -430,39 +409,112 @@
     });
   }
 
-  async function openSession(sessionId) {
+  function workspaceName(path) {
+    const trimmed = String(path || "").replace(/[\\/]+$/, "");
+    const parts = trimmed.split(/[\\/]/);
+    return parts[parts.length - 1] || trimmed || "工作目录";
+  }
+
+  function rememberedWorkspaces() {
+    const recent = LS.read("silico.workspaces", []);
+    if (!Array.isArray(recent)) return [];
+    return recent.filter((item) => typeof item === "string" && item);
+  }
+
+  function rememberWorkspace(path) {
+    LS.write("silico.workspace", path);
+    const next = [path, ...rememberedWorkspaces().filter((item) => item !== path)].slice(0, 8);
+    LS.write("silico.workspaces", next);
+  }
+
+  function lastSessionFor(agentId) {
+    const map = LS.read("silico.lastSessions", {});
+    if (!map || typeof map !== "object" || Array.isArray(map)) return null;
+    const value = map[agentId];
+    if (!value || typeof value.cwd !== "string" || typeof value.id !== "string") return null;
+    return value;
+  }
+
+  function rememberLastSession(session) {
+    if (!session || !session.id || !session.cwd) return;
+    const agent = session.agent || (state.agent && state.agent.id);
+    if (!agent) return;
+    const map = LS.read("silico.lastSessions", {});
+    const next = map && typeof map === "object" && !Array.isArray(map) ? { ...map } : {};
+    next[agent] = { cwd: session.cwd, id: session.id };
+    LS.write("silico.lastSessions", next);
+  }
+
+  /* ---------- sessions ---------- */
+
+  async function openSession(path, sessionId, keepDraft = false) {
     if (state.running || state.starting) {
       toast("这一轮还在运行，结束后再切换会话", "info");
       return;
     }
     try {
-      const snapshot = await bridge.openSession(state.workspace, sessionId);
-      applySnapshot(snapshot, { scroll: true, resetComposer: true });
-      renderSessions();
+      const snapshot = await bridge.openSession(path, sessionId);
+      rememberWorkspace(path);
+      applySnapshot(snapshot, { scroll: true, resetComposer: !keepDraft });
+      await refreshProjects();
     } catch (error) {
       toast(error.message || error, "error");
     }
   }
 
-  async function newSession() {
-    if (!state.session) return;
+  async function createSessionIn(path, keepDraft = false) {
+    if (!state.agent) return;
     if (state.running || state.starting) {
       toast("这一轮还在运行，结束后再新开对话", "info");
       return;
     }
-    if (state.snapshot && !state.snapshot.entries.length) {
-      toast("当前已经是新会话", "info");
-      el.input.focus();
-      return;
-    }
     try {
-      const snapshot = await bridge.createSession(state.session.agent, state.session.cwd);
-      applySnapshot(snapshot, { scroll: true, resetComposer: true });
-      await refreshSessions();
+      const snapshot = await bridge.createSession(state.agent.id, path);
+      rememberWorkspace(path);
+      applySnapshot(snapshot, { scroll: true, resetComposer: !keepDraft });
+      await refreshProjects();
       el.input.focus();
     } catch (error) {
       toast(error.message || error, "error");
     }
+  }
+
+  async function enterProject(path) {
+    await refreshProjects();
+    if (state.session && state.session.cwd === path) {
+      el.input.focus();
+      return;
+    }
+    const group = state.projects.find((item) => item.path === path);
+    const latest = group && group.sessions.length ? group.sessions[0] : null;
+    /* Adding a workspace is a detour on the way to asking; the draft typed
+       before the picker opened is still the message the user meant to send. */
+    if (latest) {
+      await openSession(path, latest.id, true);
+    } else {
+      await createSessionIn(path, true);
+    }
+  }
+
+  function newSession() {
+    const path =
+      (state.session && state.session.cwd) ||
+      state.project ||
+      (state.projects[0] && state.projects[0].path);
+    if (!path) {
+      openAddWorkspace();
+      return;
+    }
+    if (state.running || state.starting) {
+      toast("这一轮还在运行，结束后再新开对话", "info");
+      return;
+    }
+    if (state.session && state.session.cwd === path && state.snapshot && !state.snapshot.entries.length) {
+      toast("当前已经是新会话", "info");
+      el.input.focus();
+      return;
+    }
+    createSessionIn(path);
   }
 
   function switchAgent() {
@@ -470,27 +522,118 @@
       toast("这一轮还在运行，结束后再切换智能体", "info");
       return;
     }
-    state.workspaceFromChat = false;
     showScreen("agents");
   }
 
-  function switchWorkspace() {
+  /* ---------- add workspace ---------- */
+
+  function openAddWorkspace() {
+    if (!state.agent) return;
     if (state.running || state.starting) {
-      toast("这一轮还在运行，结束后再切换工作区", "info");
+      toast("这一轮还在运行，结束后再添加工作目录", "info");
       return;
     }
-    state.workspaceFromChat = Boolean(state.snapshot);
-    el.workspaceInput.value = state.workspace || "";
-    updateWorkspaceContinue();
-    showScreen("workspace");
+    const recent = rememberedWorkspaces();
+    const last = LS.read("silico.workspace", "");
+    const initial = typeof last === "string" ? last : "";
+    const chips = recent
+      .map(
+        (path) => `<button type="button" class="recent-chip" data-workspace="${attr(path)}" title="${attr(path)}">
+          ${icon("clock", 11)}<span>${escapeHtml(U.shortPath(path))}</span>
+        </button>`,
+      )
+      .join("");
+    openModal(
+      `<div class="modal-head">
+        <div>
+          <div class="modal-kicker">工作目录</div>
+          <h2 class="modal-title">添加一个工作目录</h2>
+          <p class="modal-sub">会话、文件和工具都以这个目录为根。添加后会出现在左侧的项目列表里；不会复制或移动任何文件。</p>
+        </div>
+        <button class="icon-btn modal-close" data-close-modal="1" title="关闭">${icon("close", 16)}</button>
+      </div>
+      <div class="modal-body">
+        <label class="field-label" for="add-workspace-input">目录</label>
+        <div class="workspace-path-row">
+          <input id="add-workspace-input" class="path-input" type="text" spellcheck="false" autocomplete="off"
+            placeholder="/Users/you/Documents/project" value="${attr(initial)}" />
+          <button id="add-workspace-browse" class="secondary-btn" type="button">浏览…</button>
+        </div>
+        <div id="add-workspace-recent" class="recent-workspaces">${chips}</div>
+        <div id="add-workspace-hint" class="workspace-hint"></div>
+      </div>
+      <div class="modal-foot">
+        <button class="secondary-btn" data-close-modal="1">取消</button>
+        <button id="add-workspace-submit" class="primary-btn">添加并进入 ${icon("arrow-right", 14)}</button>
+      </div>`,
+    );
+    const input = $("add-workspace-input");
+    const hint = $("add-workspace-hint");
+    const button = $("add-workspace-submit");
+    const run = () => addWorkspace(input, hint, button);
+    button.addEventListener("click", run);
+    input.addEventListener("keydown", (event) => {
+      if (event.key !== "Enter") return;
+      event.preventDefault();
+      run();
+    });
+    $("add-workspace-browse").addEventListener("click", async () => {
+      try {
+        const chosen = await bridge.chooseWorkspace(
+          input.value.trim() || LS.read("silico.workspace", "") || "",
+        );
+        if (!chosen) return;
+        input.value = chosen;
+        hint.className = "workspace-hint";
+        hint.textContent = "";
+        input.focus();
+      } catch (error) {
+        hint.className = "workspace-hint error";
+        hint.textContent = error.message || String(error);
+      }
+    });
+    $("add-workspace-recent").addEventListener("click", (event) => {
+      const chip = event.target.closest("[data-workspace]");
+      if (!chip) return;
+      input.value = chip.dataset.workspace;
+      input.focus();
+    });
+    setTimeout(() => {
+      input.focus();
+      input.select();
+    }, 60);
   }
 
-  function workspaceBack() {
-    if (state.workspaceFromChat && state.snapshot) {
-      showScreen("chat");
+  async function addWorkspace(input, hint, button) {
+    if (button.disabled) return;
+    const path = input.value.trim();
+    if (!path) {
+      hint.className = "workspace-hint error";
+      hint.textContent = "工作目录路径不能为空";
+      input.focus();
       return;
     }
-    showScreen("agents");
+    const label = button.innerHTML;
+    button.disabled = true;
+    button.innerHTML = `<span class="spinner"></span> 正在检查`;
+    hint.className = "workspace-hint ok";
+    hint.textContent = "正在检查目录…";
+    try {
+      const info = await bridge.workspace(path);
+      rememberWorkspace(info.path);
+      closeModal();
+      await enterProject(info.path);
+    } catch (error) {
+      hint.className = "workspace-hint error";
+      hint.textContent = error.message || String(error);
+      button.disabled = false;
+      button.innerHTML = label;
+    }
+  }
+
+  function syncEmptyState() {
+    if (!el.emptyAddWorkspace) return;
+    el.emptyAddWorkspace.hidden = Boolean(state.session || state.project);
   }
 
   /* ---------- snapshots ---------- */
@@ -514,7 +657,8 @@
           description: "",
         };
     }
-    if (!state.workspace) state.workspace = snapshot.session.cwd;
+    state.project = snapshot.session.cwd;
+    rememberLastSession(state.session);
     if (snapshot.models && snapshot.models.length) state.models = snapshot.models;
     if (!state.thinkingLevels.length) {
       state.thinkingLevels = ["off", "minimal", "low", "medium", "high", "xhigh", "max"];
@@ -530,8 +674,10 @@
       state.activeSkill = null;
     }
 
+    mergeCurrentSession();
     renderHeader();
-    renderSessions();
+    renderProjects();
+    syncEmptyState();
     renderMessages({ nearBottom, previousTop, forceBottom: options.scroll });
     renderRing();
     syncComposer();
@@ -549,16 +695,15 @@
   }
 
   function renderHeader() {
-    if (!state.session) return;
-    const agent = state.agent || { name: state.session.agent, id: state.session.agent };
+    const agent = state.agent || { name: "Silico", id: "silico" };
     const hue = U.agentHue(agent.id);
-    el.chatTitle.textContent = state.session.title || "新对话";
-    el.chatTitle.title = state.session.title || "";
-    const workspace = U.shortPath(state.session.cwd || state.workspace || "");
-    el.chatBreadcrumb.innerHTML = `<span class="accent">${escapeHtml(agent.name)}</span><span>·</span><span title="${attr(state.session.cwd || "")}">${escapeHtml(workspace)}</span>`;
+    const title = (state.session && state.session.title) || "新对话";
+    el.chatTitle.textContent = title;
+    el.chatTitle.title = title === "新对话" ? "" : title;
+    const path = (state.session && state.session.cwd) || state.project || "";
+    const label = path ? workspaceName(path) : "未选择工作目录";
+    el.chatBreadcrumb.innerHTML = `<span class="accent">${escapeHtml(agent.name)}</span><span>·</span><span title="${attr(path)}">${escapeHtml(label)}</span>`;
     el.sidebarAgent.textContent = agent.name;
-    el.sidebarWorkspace.textContent = workspace;
-    el.sidebarWorkspace.title = state.session.cwd || "";
     el.sidebarAgentDot.style.setProperty("--hue", hue);
     el.liveName.textContent = agent.name;
     const avatar = el.streamLive.querySelector(".agent-avatar");
@@ -585,17 +730,31 @@
         transform="rotate(-90 13 13)"></circle>
     </svg>`;
     const usage = context ? context.usage || {} : {};
+    const totalInput =
+      (Number(usage.input_tokens) || 0) +
+      (Number(usage.cache_read_tokens) || 0) +
+      (Number(usage.cache_write_tokens) || 0);
     const rows = [
       `<div class="tip-head">上下文窗口</div>`,
       `<div class="tip-row"><span>已用</span><span>${U.formatTokens(tokens)}${windowSize ? ` / ${U.formatTokens(windowSize)}` : ""}</span></div>`,
       `<div class="tip-row"><span>占比</span><span>${windowSize ? U.formatPercent(tokens / windowSize) : "未设置窗口"}</span></div>`,
       `<div class="tip-row"><span>预留回复</span><span>${U.formatTokens(context ? context.reserve_tokens : 0)}</span></div>`,
-      `<div class="tip-row"><span>累计输入</span><span>${U.formatTokens(usage.input_tokens || 0)}</span></div>`,
+      `<div class="tip-row"><span>累计输入</span><span>${U.formatTokens(totalInput)}</span></div>`,
       `<div class="tip-row"><span>累计输出</span><span>${U.formatTokens(usage.output_tokens || 0)}</span></div>`,
     ];
     if (usage.cache_read_tokens) {
       rows.push(
         `<div class="tip-row"><span>缓存读取</span><span>${U.formatTokens(usage.cache_read_tokens)}</span></div>`,
+      );
+    }
+    if (usage.cache_write_tokens) {
+      rows.push(
+        `<div class="tip-row"><span>缓存写入</span><span>${U.formatTokens(usage.cache_write_tokens)}</span></div>`,
+      );
+    }
+    if (context && context.cache_hit_rate != null) {
+      rows.push(
+        `<div class="tip-row"><span>缓存命中</span><span>${U.formatPercent(context.cache_hit_rate)}</span></div>`,
       );
     }
     if (usage.cost_usd != null) {
@@ -675,10 +834,19 @@
     else if (message.stop_reason === "aborted") tags.push(`<span class="status-tag">已中止</span>`);
     else if (message.stop_reason === "length") tags.push(`<span class="status-tag warn">输出被截断</span>`);
     const usage = message.usage || {};
+    const cacheTotal =
+      (Number(usage.input_tokens) || 0) +
+      (Number(usage.cache_read_tokens) || 0) +
+      (Number(usage.cache_write_tokens) || 0);
+    const cacheHit =
+      message.cache_hit_rate != null && (usage.cache_read_tokens || usage.cache_write_tokens)
+        ? `<span class="meta-dot">·</span><span title="缓存命中率 ${U.formatPercent(message.cache_hit_rate)}（${U.formatTokens(usage.cache_read_tokens || 0)} / ${U.formatTokens(cacheTotal)} tokens）">缓存命中 ${U.formatPercent(message.cache_hit_rate)}</span>`
+        : "";
     const meta = [
       `<span>${U.clockTime(message.timestamp)}</span>`,
       message.model ? `<span class="meta-dot">·</span><span title="${attr(message.model)}">${escapeHtml(U.modelId(message.model))}</span>` : "",
       usage.total_tokens ? `<span class="meta-dot">·</span><span>${U.formatTokens(usage.total_tokens)} tokens</span>` : "",
+      cacheHit,
       message.duration_ms ? `<span class="meta-dot">·</span><span>${U.formatDuration(message.duration_ms)}</span>` : "",
       message.copy_text ? copyButton(message.id, "复制") : "",
     ]
@@ -1051,7 +1219,7 @@
     const currentUsable = !state.snapshot || modelAvailable(state.snapshot.model);
     const anyUsable = anyModelAvailable();
 
-    el.sendBtn.disabled = !state.session || busy || !hasInput || !currentUsable;
+    el.sendBtn.disabled = busy || !hasInput || !currentUsable;
     el.sendLabel.textContent = running ? "插话" : "发送";
     el.followupBtn.hidden = !running;
     el.followupBtn.disabled = !state.session || busy || !hasInput || !currentUsable;
@@ -1069,24 +1237,25 @@
         ? "正在压缩上下文"
         : running
           ? "运行中 · 可插话"
-          : state.agent
-            ? state.agent.name
-            : "当前会话";
+          : !state.session
+            ? "未选择工作目录"
+            : "";
+    el.composerMode.hidden = !el.composerMode.textContent;
     el.input.placeholder = !currentUsable
       ? "先打开设置填写当前模型的 API Key"
       : running
         ? "说点什么插进当前这一轮；Enter 插话，⌘Enter 跟进"
-        : "问点什么，或者输入 /skill: 选择技能";
+        : !state.session
+          ? "先添加一个工作目录，或者从左侧选一个对话"
+          : "问点什么";
     el.modelBtn.disabled = !state.session || running || busy || !anyUsable;
     el.thinkingBtn.disabled = !state.session || running || busy;
     el.skillBtn.disabled = !state.session || running || busy || !(state.snapshot && state.snapshot.skills.length);
     el.attachBtn.disabled = !state.session || busy;
-    el.compactBtn.disabled = !state.session || running || busy || !currentUsable || !state.snapshot || !state.snapshot.compaction;
-    el.newSession.disabled = running || busy;
-    el.changeWorkspace.disabled = running || busy;
+    el.compactBtn.disabled = !state.session || running || busy;
+    el.addWorkspace.disabled = running || busy;
     el.backToAgents.disabled = running || busy;
     el.agentSwitch.disabled = running || busy;
-    el.workspaceSwitch.disabled = running || busy;
 
     el.modelLabel.textContent = state.snapshot && state.snapshot.model ? U.modelId(state.snapshot.model) : "模型";
     el.modelBtn.title = state.snapshot && state.snapshot.model ? state.snapshot.model : "切换模型";
@@ -1164,18 +1333,14 @@
     syncComposer();
   }
 
-  function parseSkillCommand(raw, fallbackSkill) {
-    const match = /^\s*\/skill:([a-zA-Z0-9-]+)(?:\s+([\s\S]*))?$/.exec(raw);
-    if (match) return { text: match[2] || "", skill: match[1] };
-    return { text: raw, skill: fallbackSkill || null };
-  }
-
   async function submit(kind) {
-    if (!state.session || state.starting || state.queuing) return;
-    const raw = el.input.value;
-    const parsed = parseSkillCommand(raw, state.activeSkill);
-    const text = parsed.text;
-    const skill = parsed.skill;
+    if (state.starting || state.queuing) return;
+    if (!state.session) {
+      openAddWorkspace();
+      return;
+    }
+    const text = el.input.value;
+    const skill = state.activeSkill;
     const images = state.attachments.map((image) => ({
       mime_type: image.mime_type,
       data: image.data,
@@ -1191,7 +1356,7 @@
       return;
     }
     const draft = {
-      raw,
+      raw: text,
       images: state.attachments.slice(),
       skill: state.activeSkill,
     };
@@ -1232,7 +1397,6 @@
       state.live = null;
       renderLive();
       applySnapshot(result.state);
-      await refreshSessions();
       pollQueues();
     } catch (error) {
       state.running = false;
@@ -1359,7 +1523,6 @@
       renderLive();
       setRunning(false);
       scheduleRefresh(0);
-      refreshSessions();
       pollQueues();
       bridge.setRate(state.compacting);
       return;
@@ -1371,7 +1534,6 @@
         renderLive();
       } else {
         scheduleRefresh(50);
-        refreshSessions();
       }
       return;
     }
@@ -1514,6 +1676,7 @@
     const count = state.snapshot ? state.snapshot.entries.length : 0;
     el.edgeCount.textContent = count ? String(count) : "";
     el.edgeBtn.title = `条目 · ${count} 条 (⌘B)`;
+    if (state.screen === "chat") el.edgeBtn.hidden = !state.session;
   }
 
   /* ---------- drawer ---------- */
@@ -1547,9 +1710,9 @@
       .map((row) => {
         const iconName = entryIcon(row);
         const leaf = row.is_leaf ? `<span class="entry-leaf">当前</span>` : "";
-        const branchDisabled = state.running || Boolean(state.snapshot && !modelAvailable(state.snapshot.model));
-        const branch = row.can_branch
-          ? `<button class="entry-branch" data-branch-id="${attr(row.id)}" title="${branchDisabled ? (state.running ? "这一轮结束后才能分叉" : "先配置当前模型的 API Key") : "从这里分叉"}" ${branchDisabled ? "disabled" : ""}>${icon("plus", 12)}</button>`
+        const branchDisabled = state.running || state.starting;
+        const branch = row.can_branch && !row.is_leaf
+          ? `<button class="entry-branch" data-branch-id="${attr(row.id)}" title="${branchDisabled ? "这一轮结束后才能分叉" : "从这里分叉"}" ${branchDisabled ? "disabled" : ""}>${icon("plus", 12)}</button>`
           : "";
         return `<div class="entry-row ${row.is_leaf ? "is-leaf" : ""}" role="button" tabindex="0"
           data-entry-id="${attr(row.id)}" data-type="${attr(row.type)}" data-role="${attr(row.role || "")}"
@@ -1622,7 +1785,7 @@
           <div>
             <div class="modal-kicker">会话分叉</div>
             <h2 class="modal-title">从这里分叉</h2>
-            <p class="modal-sub">从这条回复之后重新开始。原来的分支不会删除，仍然留在文件里。</p>
+            <p class="modal-sub">切换后，下一句话会从这条回复之后接着开始，在输入框里正常发送。原来的分支不会删除，仍然留在文件里。</p>
           </div>
           <button class="icon-btn modal-close" data-close-modal="1" title="关闭">${icon("close", 16)}</button>
         </div>
@@ -1630,10 +1793,6 @@
           <div class="branch-target">
             <div class="target-label">分叉点</div>
             <div class="target-text">${escapeHtml(preview.at_head ? "当前分支末尾" : target)}</div>
-          </div>
-          <div class="field">
-            <div class="field-label-row"><label for="branch-input">新分支的第一句话</label><span class="field-hint">必填</span></div>
-            <textarea id="branch-input" class="textarea" placeholder="换个角度继续，或者接着这里往下走…"></textarea>
           </div>
           <label class="toggle-row ${preview.can_summarize ? "" : "disabled"}" id="branch-summary-row">
             <input type="checkbox" id="branch-summary" ${preview.can_summarize ? "" : "disabled"} />
@@ -1654,70 +1813,51 @@
         </div>
         <div class="modal-foot">
           <button class="secondary-btn" data-close-modal="1">取消</button>
-          <button id="branch-submit" class="primary-btn" ${preview.branchable ? "" : "disabled"}>创建分叉 ${icon("arrow-right", 14)}</button>
+          <button id="branch-submit" class="primary-btn" ${preview.branchable ? "" : "disabled"}>切换到这个分支 ${icon("arrow-right", 14)}</button>
         </div>`,
         { wide: true },
       );
-      const input = $("branch-input");
       const button = $("branch-submit");
       const checkbox = $("branch-summary");
       const error = $("branch-error");
-      setTimeout(() => input && input.focus(), 40);
       if (!preview.branchable) {
         error.hidden = false;
         error.textContent = "这个条目不是分叉点：只能从一条说完的 AI 回复处分叉。";
       }
       if (!checkbox) return;
-      button.addEventListener("click", () => submitBranch(entryId, input, checkbox, button, error));
-      input.addEventListener("keydown", (event) => {
-        if (event.key === "Enter" && (event.metaKey || event.ctrlKey)) {
-          event.preventDefault();
-          submitBranch(entryId, input, checkbox, button, error);
-        }
-      });
+      button.addEventListener("click", () => submitBranch(entryId, checkbox, button, error));
     } catch (error) {
       toast(error.message || error, "error");
     }
   }
 
-  async function submitBranch(entryId, input, checkbox, button, errorNode) {
-    const raw = input.value;
-    if (!raw.trim()) {
-      errorNode.hidden = false;
-      errorNode.textContent = "写一句新分支里要问的话。";
-      input.focus();
-      return;
-    }
-    const parsed = parseSkillCommand(raw, null);
+  async function submitBranch(entryId, checkbox, button, errorNode) {
     button.disabled = true;
-    button.innerHTML = `<span class="spin-inline"></span> 正在创建`;
+    button.innerHTML = `<span class="spin-inline"></span> 正在切换`;
     errorNode.hidden = true;
     try {
-      const result = await bridge.branch(
+      const result = await bridge.switchBranch(
         entryId,
-        parsed.text,
         Boolean(checkbox && checkbox.checked),
-        null,
-        parsed.skill,
         null,
       );
       closeModal();
       applySnapshot(result.state);
-      await refreshSessions();
       closeDrawer();
       scrollToBottom(true);
-      if (result.tree.summary_error) {
-        toast(`分叉完成，但摘要失败：${result.tree.summary_error}`, "error");
-      } else if (result.tree.summary_entry_id) {
-        toast("已创建分叉，并带上了分支摘要", "success");
+      el.input.focus();
+      if (result.summary_error) {
+        toast(`已切换到这个分支，但摘要失败：${result.summary_error}`, "error");
+      } else if (result.summary_entry_id) {
+        toast("已切换到这个分支，并带上了分支摘要", "success");
       } else {
-        toast("已创建分叉", "success");
+        toast("已切换到这个分支", "success");
       }
     } catch (error) {
       errorNode.hidden = false;
       errorNode.textContent = error.message || String(error);
       button.disabled = false;
-      button.innerHTML = `创建分叉 ${icon("arrow-right", 14)}`;
+      button.innerHTML = `切换到这个分支 ${icon("arrow-right", 14)}`;
     }
   }
 
@@ -1725,6 +1865,11 @@
 
   function openCompactionModal() {
     if (!state.snapshot || state.running) return;
+    if (!modelAvailable(state.snapshot.model)) {
+      toast("当前模型还没有配置 API Key，先打开设置填写", "info");
+      openSettings();
+      return;
+    }
     const preview = state.snapshot.compaction;
     if (!preview) {
       toast("现在还没有可以压缩的内容，再多聊几轮试试", "info");
@@ -1863,7 +2008,6 @@
     const skills = state.snapshot ? state.snapshot.skills : [];
     state.popup = {
       kind: "skills",
-      mode: "button",
       query: "",
       items: filterSkills(""),
       activeIndex: 0,
@@ -1894,7 +2038,7 @@
         <span class="query">${query ? escapeHtml(query) : ""}</span>
         <span style="margin-left:auto">${items.length} 个</span>
       </div>
-      ${popup.mode === "button" ? `<div style="padding:7px 8px 0"><input id="skill-search" class="path-input" style="height:30px" placeholder="搜索技能…" autocomplete="off" spellcheck="false" /></div>` : ""}
+      <div style="padding:7px 8px 0"><input id="skill-search" class="path-input" style="height:30px" placeholder="搜索技能…" autocomplete="off" spellcheck="false" /></div>
       <div class="skill-popup-list" id="skill-list">${renderSkillList()}</div>
       <div class="skill-popup-foot"><span><kbd>↑</kbd><kbd>↓</kbd> 选择</span><span><kbd>Enter</kbd> 选中</span><span><kbd>Esc</kbd> 关闭</span></div>
     </div>`;
@@ -1917,38 +2061,6 @@
         </button>`,
       )
       .join("");
-  }
-
-  function openSkillCommandPopup(query, anchorRect) {
-    const existing = state.popup;
-    if (existing && existing.kind === "skills" && existing.mode === "command") {
-      existing.query = query;
-      existing.items = filterSkills(query);
-      if (existing.activeIndex >= existing.items.length) existing.activeIndex = Math.max(0, existing.items.length - 1);
-      const list = el.popupLayer.querySelector("#skill-list");
-      if (list) list.innerHTML = renderSkillList();
-      return;
-    }
-    closePopup();
-    const skills = state.snapshot ? state.snapshot.skills : [];
-    state.popup = {
-      kind: "skills",
-      mode: "command",
-      query,
-      items: filterSkills(query),
-      activeIndex: 0,
-      anchorRect,
-    };
-    el.popupLayer.hidden = false;
-    el.popupLayer.innerHTML = renderSkillPopup();
-    const node = el.popupLayer.querySelector(".skill-popup");
-    node.style.left = "-9999px";
-    node.style.top = "-9999px";
-    requestAnimationFrame(() => positionPopup(node, anchorRect, Math.min(430, anchorRect.width || 430)));
-    bindSkillListEvents();
-    if (!skills.length) {
-      /* the empty state is rendered in the popup body */
-    }
   }
 
   function bindSkillPopupEvents() {
@@ -2035,38 +2147,11 @@
 
   function selectSkill(name) {
     if (!state.popup) return;
-    const mode = state.popup.mode;
+    state.activeSkill = name;
     closePopup();
-    if (mode === "button") {
-      state.activeSkill = name;
-      renderActiveSkill();
-      syncComposer();
-      el.input.focus();
-      return;
-    }
-    const caret = el.input.selectionStart;
-    const before = el.input.value.slice(0, caret);
-    const after = el.input.value.slice(caret);
-    const replaced = before.replace(/(^|\n)\/skill:[^\s]*$/, `$1/skill:${name} `);
-    if (replaced === before) return;
-    el.input.value = replaced + after;
-    el.input.selectionStart = el.input.selectionEnd = replaced.length;
-    autoResize();
+    renderActiveSkill();
     syncComposer();
     el.input.focus();
-  }
-
-  function syncSkillCommandPopup() {
-    if (!state.session) return;
-    const caret = el.input.selectionStart;
-    const before = el.input.value.slice(0, caret);
-    const match = /(^|\n)\/skill:([^\s]*)$/.exec(before);
-    if (!match) {
-      if (state.popup && state.popup.kind === "skills" && state.popup.mode === "command") closePopup();
-      return;
-    }
-    const rect = el.composer.getBoundingClientRect();
-    openSkillCommandPopup(match[2], rect);
   }
 
   /* ---------- model / thinking menus ---------- */
@@ -2265,7 +2350,7 @@
       applyBootstrap(data.bootstrap);
       if (data.state) applySnapshot(data.state);
       else {
-        renderSessions();
+        renderProjects();
         syncComposer();
       }
       openSettings();
@@ -2391,35 +2476,30 @@
       const card = event.target.closest("[data-agent-id]");
       if (card) chooseAgent(card.dataset.agentId);
     });
-
-    el.workspaceBack.addEventListener("click", workspaceBack);
-    el.workspaceBrowse.addEventListener("click", browseWorkspace);
-    el.workspaceContinue.addEventListener("click", enterWorkspace);
-    el.workspaceInput.addEventListener("input", updateWorkspaceContinue);
-    el.workspaceInput.addEventListener("keydown", (event) => {
-      if (event.key === "Enter") {
-        event.preventDefault();
-        enterWorkspace();
-      }
-    });
-    el.workspaceRecent.addEventListener("click", (event) => {
-      const chip = event.target.closest("[data-workspace]");
-      if (!chip) return;
-      el.workspaceInput.value = chip.dataset.workspace;
-      updateWorkspaceContinue();
-      el.workspaceInput.focus();
-    });
+    el.agentsBack.addEventListener("click", () => showScreen("chat"));
 
     el.brandBtn.addEventListener("click", switchAgent);
     el.agentSwitch.addEventListener("click", switchAgent);
     el.backToAgents.addEventListener("click", switchAgent);
-    el.workspaceSwitch.addEventListener("click", switchWorkspace);
-    el.changeWorkspace.addEventListener("click", switchWorkspace);
-    el.newSession.addEventListener("click", newSession);
+    el.addWorkspace.addEventListener("click", openAddWorkspace);
+    el.emptyAddWorkspace.addEventListener("click", openAddWorkspace);
 
-    el.sessionList.addEventListener("click", (event) => {
+    el.projectList.addEventListener("click", (event) => {
+      const newButton = event.target.closest("[data-project-new]");
+      if (newButton) {
+        event.stopPropagation();
+        createSessionIn(newButton.dataset.projectNew);
+        return;
+      }
+      const openButton = event.target.closest("[data-project-open]");
+      if (openButton) {
+        const group = state.projects.find((item) => item.path === openButton.dataset.projectOpen);
+        if (group && group.sessions.length) openSession(group.path, group.sessions[0].id);
+        else createSessionIn(openButton.dataset.projectOpen);
+        return;
+      }
       const item = event.target.closest("[data-session-id]");
-      if (item) openSession(item.dataset.sessionId);
+      if (item) openSession(item.dataset.projectPath, item.dataset.sessionId);
     });
 
     el.compactBtn.addEventListener("click", openCompactionModal);
@@ -2457,15 +2537,9 @@
 
     el.input.addEventListener("input", () => {
       autoResize();
-      syncSkillCommandPopup();
       syncComposer();
     });
-    el.input.addEventListener("click", syncSkillCommandPopup);
     el.input.addEventListener("keydown", (event) => {
-      if (state.popup && state.popup.kind === "skills" && state.popup.mode === "command") {
-        handleSkillPopupKeydown(event);
-        if (event.defaultPrevented) return;
-      }
       if (event.isComposing) return;
       if (event.key === "Enter" && (event.metaKey || event.ctrlKey) && state.running) {
         event.preventDefault();
@@ -2581,13 +2655,6 @@
         bridge.openExternal(link.href).catch((error) => toast(error.message || error, "error"));
         return;
       }
-      const hint = event.target.closest("[data-fill]");
-      if (hint) {
-        el.input.value = hint.dataset.fill;
-        autoResize();
-        syncComposer();
-        el.input.focus();
-      }
     });
 
     document.addEventListener("toggle", (event) => {
@@ -2626,12 +2693,14 @@
       const meta = event.metaKey || event.ctrlKey;
       if (meta && event.key.toLowerCase() === "b") {
         event.preventDefault();
-        if (state.session) state.drawerOpen ? closeDrawer() : openDrawer();
+        if (state.screen === "chat" && state.session) {
+          state.drawerOpen ? closeDrawer() : openDrawer();
+        }
         return;
       }
       if (meta && event.key.toLowerCase() === "n") {
         event.preventDefault();
-        newSession();
+        if (state.screen === "chat") newSession();
         return;
       }
       if (!state.popup || state.popup.kind !== "menu") return;
@@ -2663,7 +2732,7 @@
       if (state.popup) closePopup();
     });
     el.transcript.addEventListener("scroll", () => {
-      if (state.popup && state.popup.mode !== "command") closePopup();
+      if (state.popup) closePopup();
     }, { passive: true });
   }
 

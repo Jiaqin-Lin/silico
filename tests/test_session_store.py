@@ -251,6 +251,30 @@ def test_list_can_narrow_to_one_agent(tmp_path: Path) -> None:
     asyncio.run(scenario())
 
 
+def test_workspaces_lists_directories_that_hold_a_session(tmp_path: Path) -> None:
+    async def scenario() -> None:
+        store = file_store(tmp_path / "sessions")
+        tester = await store.create(agent="tester", cwd=CWD)
+        await store.append(
+            tester.id,
+            entries(UserMessage(content=[TextContent(text="one")]), ids=["t1"]),
+        )
+        writer = await store.create(agent="writer", cwd="/Users/reuben/other")
+        await store.append(
+            writer.id,
+            entries(UserMessage(content=[TextContent(text="two")]), ids=["w1"]),
+        )
+        # A created session has no file until its first append.
+        await store.create(agent="tester", cwd="/Users/reuben/empty")
+
+        assert set(await store.workspaces()) == {CWD, "/Users/reuben/other"}
+        assert await store.workspaces(agent="tester") == [CWD]
+        assert await store.workspaces(agent="retired") == []
+        await store.close()
+
+    asyncio.run(scenario())
+
+
 def test_delete_removes_the_session_and_its_entries(tmp_path: Path) -> None:
     async def scenario() -> None:
         store = file_store(tmp_path / "sessions")

@@ -23,6 +23,14 @@ class Usage(BaseModel):
     cost_usd: float | None = None
     estimated: bool = False
 
+    @property
+    def cache_hit_rate(self) -> float | None:
+        """Cached reads as a share of all input tokens; None without input."""
+        prompt = self.input_tokens + self.cache_read_tokens + self.cache_write_tokens
+        if prompt <= 0:
+            return None
+        return self.cache_read_tokens / prompt
+
     def __add__(self, other: Usage) -> Usage:
         if self.cost_usd is None and other.cost_usd is None:
             cost_usd = None

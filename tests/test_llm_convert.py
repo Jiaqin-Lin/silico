@@ -148,6 +148,59 @@ def test_from_response_maps_text_tool_calls_and_usage() -> None:
     assert message.usage.cost_usd is None
 
 
+def test_cached_tokens_are_subtracted_from_openai_prompt_tokens() -> None:
+    response = make_response(
+        usage=SimpleNamespace(
+            prompt_tokens=2006,
+            completion_tokens=300,
+            prompt_tokens_details=SimpleNamespace(cached_tokens=1920),
+        )
+    )
+
+    message = from_litellm_response(response, requested_model="requested")
+
+    assert message.usage.input_tokens == 86
+    assert message.usage.cache_read_tokens == 1920
+    assert message.usage.cache_write_tokens == 0
+    assert message.usage.total_tokens == 2306
+
+
+def test_deepseek_cache_hits_are_subtracted_from_prompt_tokens() -> None:
+    response = make_response(
+        usage=SimpleNamespace(
+            prompt_tokens=100,
+            completion_tokens=20,
+            prompt_cache_hit_tokens=70,
+            prompt_cache_miss_tokens=30,
+        )
+    )
+
+    message = from_litellm_response(response, requested_model="requested")
+
+    assert message.usage.input_tokens == 30
+    assert message.usage.cache_read_tokens == 70
+    assert message.usage.cache_write_tokens == 0
+    assert message.usage.total_tokens == 120
+
+
+def test_cache_creation_tokens_are_read_from_the_anthropic_field() -> None:
+    response = make_response(
+        usage=SimpleNamespace(
+            prompt_tokens=100,
+            completion_tokens=20,
+            prompt_tokens_details=SimpleNamespace(cached_tokens=30),
+            cache_creation_input_tokens=10,
+        )
+    )
+
+    message = from_litellm_response(response, requested_model="requested")
+
+    assert message.usage.input_tokens == 60
+    assert message.usage.cache_read_tokens == 30
+    assert message.usage.cache_write_tokens == 10
+    assert message.usage.total_tokens == 120
+
+
 def test_invalid_tool_arguments_are_kept_as_an_error() -> None:
     response = make_response(
         tool_calls=[

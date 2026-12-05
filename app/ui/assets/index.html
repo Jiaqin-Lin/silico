@@ -21,12 +21,14 @@
     <section id="agent-screen" class="screen" hidden>
       <div class="picker wide">
         <header class="picker-head">
-          <div class="brand-lockup">
-            <span class="logo-glyph small"></span>
-            <span>Silico</span>
+          <div class="picker-topbar">
+            <div class="brand-lockup">
+              <span class="logo-glyph small"></span>
+              <span>Silico</span>
+            </div>
+            <button id="agents-back" class="ghost-btn" hidden>返回对话</button>
           </div>
           <h1>选择一个智能体</h1>
-          <p>每个智能体有自己的工具、技能和边界。选定之后再挑一个工作区。</p>
           <div id="key-banner" class="key-banner" hidden>
             <span class="key-banner-dot"></span>
             <span id="key-banner-text">还没有配置 API Key</span>
@@ -34,47 +36,6 @@
           </div>
         </header>
         <div id="agent-grid" class="agent-grid"></div>
-        <footer class="picker-foot">
-          <span class="foot-dot"></span>
-          本地运行 · 会话留在磁盘 · 不上传工作区
-        </footer>
-      </div>
-    </section>
-
-    <section id="workspace-screen" class="screen" hidden>
-      <div class="picker narrow">
-        <button id="workspace-back" class="back-btn">
-          <span class="icon-slot" data-icon="chevron-left"></span>
-          返回智能体
-        </button>
-        <div class="workspace-card">
-          <div id="workspace-agent" class="agent-line"></div>
-          <div class="workspace-icon">
-            <span class="icon-slot" data-icon="folder"></span>
-          </div>
-          <h1>选择工作区</h1>
-          <p class="workspace-copy">
-            会话、文件和工具都以这个目录为根。Silico 不会离开它去读别的项目。
-          </p>
-          <label class="field-label" for="workspace-input">目录</label>
-          <div class="workspace-path-row">
-            <input
-              id="workspace-input"
-              class="path-input"
-              type="text"
-              spellcheck="false"
-              autocomplete="off"
-              placeholder="/Users/you/Documents/project"
-            />
-            <button id="workspace-browse" class="secondary-btn">浏览…</button>
-          </div>
-          <div id="workspace-recent" class="recent-workspaces"></div>
-          <button id="workspace-continue" class="primary-btn wide" disabled>
-            进入工作区
-            <span class="icon-slot" data-icon="arrow-right"></span>
-          </button>
-          <p id="workspace-hint" class="workspace-hint"></p>
-        </div>
       </div>
     </section>
 
@@ -85,27 +46,16 @@
             <span class="logo-glyph small"></span>
             <span>Silico</span>
           </button>
-          <button id="new-session" class="icon-btn" title="新对话 (⌘N)">
-            <span class="icon-slot" data-icon="plus"></span>
-          </button>
         </div>
         <div class="sidebar-context">
           <button id="agent-switch" class="context-line" title="切换智能体">
             <span id="sidebar-agent-dot" class="mini-dot"></span>
             <span id="sidebar-agent" class="context-name"></span>
           </button>
-          <button id="workspace-switch" class="context-line dim" title="切换工作区">
-            <span class="icon-slot tiny" data-icon="folder"></span>
-            <span id="sidebar-workspace" class="context-path"></span>
-          </button>
         </div>
-        <div class="sidebar-section-label">对话</div>
-        <div id="session-list" class="session-list"></div>
+        <div class="sidebar-section-label">项目</div>
+        <div id="project-list" class="project-list"></div>
         <div class="sidebar-foot">
-          <button id="change-workspace" class="row-btn">
-            <span class="icon-slot" data-icon="folder"></span>
-            <span>切换工作区</span>
-          </button>
           <button id="back-to-agents" class="row-btn">
             <span class="icon-slot" data-icon="layers"></span>
             <span>切换智能体</span>
@@ -149,16 +99,10 @@
           <div id="empty-state" class="empty-state">
             <div class="empty-mark"><span class="logo-glyph"></span></div>
             <h2>从一个问题开始</h2>
-            <p>可以读文件、跑命令、加载技能。所有工具都在当前工作区里执行。</p>
             <div class="empty-hints">
-              <button class="hint-chip" data-fill="先看看这个仓库的结构，告诉我它是做什么的">
-                看看这个仓库
-              </button>
-              <button class="hint-chip" data-fill="找一下最近改动里可能有问题的地方">
-                找可能的问题
-              </button>
-              <button class="hint-chip" data-fill="解释一下这个项目里最重要的一段代码">
-                解释关键代码
+              <button id="empty-add-workspace" class="hint-chip accent">
+                <span class="icon-slot" data-icon="plus"></span>
+                添加工作目录
               </button>
             </div>
           </div>
@@ -186,10 +130,14 @@
               class="composer-input"
               rows="1"
               spellcheck="false"
-              placeholder="问点什么，或者输入 /skill: 选择技能"
+              placeholder="问点什么"
             ></textarea>
             <div class="composer-bar">
               <div class="composer-left">
+                <button id="add-workspace" class="pill-btn add-workspace-btn" title="添加工作目录">
+                  <span class="icon-slot" data-icon="plus"></span>
+                  <span class="pill-label">添加工作目录</span>
+                </button>
                 <button id="attach-btn" class="icon-btn" title="添加图片">
                   <span class="icon-slot" data-icon="paperclip"></span>
                 </button>
@@ -224,7 +172,7 @@
           </div>
           <div class="composer-foot">
             <span id="send-hint">Enter 发送 · Shift+Enter 换行</span>
-            <span id="composer-mode" class="composer-mode">当前会话</span>
+            <span id="composer-mode" class="composer-mode" hidden></span>
           </div>
         </div>
       </main>

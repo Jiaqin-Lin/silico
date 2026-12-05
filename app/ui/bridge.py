@@ -49,6 +49,10 @@ class DesktopApi:
         """This workspace's sessions, optionally narrowed to one agent."""
         return self._envelope("list_sessions", cwd, agent)
 
+    def list_projects(self, agent: str) -> dict[str, Any]:
+        """Every workspace with sessions for this agent, grouped by workspace."""
+        return self._envelope("list_projects", agent)
+
     def workspace(self, path: str) -> dict[str, Any]:
         """Validate a typed workspace path."""
         return self._envelope("workspace", path)
@@ -102,19 +106,14 @@ class DesktopApi:
         """The abandoned branch a fork would summarize."""
         return self._envelope("branch_preview", entry_id)
 
-    def branch(
+    def switch_branch(
         self,
         entry_id: str,
-        text: str,
         summarize: bool = False,
         instructions: str | None = None,
-        skill: str | None = None,
-        images: list[dict[str, Any]] | None = None,
     ) -> dict[str, Any]:
-        """Fork below an answer and answer the new question."""
-        return self._envelope(
-            "branch", entry_id, text, summarize, instructions, skill, images
-        )
+        """Fork below an answer; the next question comes from the composer."""
+        return self._envelope("switch_branch", entry_id, summarize, instructions)
 
     def set_model(self, model: str) -> dict[str, Any]:
         """Use another model from the next request on."""

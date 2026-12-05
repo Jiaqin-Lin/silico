@@ -816,6 +816,34 @@ def test_a_reopened_session_keeps_the_model_chosen_earlier(tmp_path: Path) -> No
     asyncio.run(scenario())
 
 
+@pytest.mark.parametrize("echoed", ["fake", "other/echoed"])
+def test_an_answer_model_does_not_change_the_session_model(
+    tmp_path: Path, echoed: str
+) -> None:
+    async def scenario() -> None:
+        store = file_store(tmp_path / "sessions")
+        record = await store.create(agent="test", cwd=str(tmp_path))
+        first = assistant(TextContent(text="one")).model_copy(update={"model": echoed})
+        llm = FakeLLM([first, assistant(TextContent(text="two"))])
+        llm.model = "fake/configured"
+        session = session_for(store, record, llm, config=make_config(tools=()))
+
+        await session.say("hi")
+        stats = await session.context_stats()
+        await session.say("again")
+
+        # Providers echo their own id ("deepseek-flash" for
+        # "deepseek/deepseek-flash"); only a model_change entry may replace
+        # the configured model.
+        assert stats.model == "fake/configured"
+        assert [request["model"] for request in llm.requests] == [
+            "fake/configured",
+            "fake/configured",
+        ]
+
+    asyncio.run(scenario())
+
+
 def test_set_model_affects_the_running_run_at_its_next_request(
     tmp_path: Path,
 ) -> None:

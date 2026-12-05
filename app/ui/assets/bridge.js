@@ -130,8 +130,6 @@
   }
 
   UI.bridge = {
-    branch: (id, text, summarize, instructions, skill, images) =>
-      invoke("branch", id, text, summarize, instructions, skill, images),
     branchPreview: (id) => invoke("branch_preview", id),
     bootstrap: () => invoke("bootstrap"),
     chooseWorkspace: (path) => invoke("choose_workspace", path),
@@ -144,6 +142,7 @@
     followUp: (text, images) => invoke("follow_up", text, images),
     inputState: (id) => invoke("input_state", id),
     invoke,
+    listProjects: (agent) => invoke("list_projects", agent),
     listSessions: (cwd, agent) => invoke("list_sessions", cwd, agent),
     onEvent,
     openExternal: (url) => invoke("open_external", url),
@@ -156,6 +155,8 @@
     start,
     state: () => invoke("state"),
     steer: (text, images) => invoke("steer", text, images),
+    switchBranch: (id, summarize, instructions) =>
+      invoke("switch_branch", id, summarize, instructions),
     workspace: (path) => invoke("workspace", path),
   };
 })();

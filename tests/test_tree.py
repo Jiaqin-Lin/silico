@@ -141,6 +141,61 @@ def test_tree_without_a_summary_makes_no_extra_model_call(tmp_path: Path) -> Non
     asyncio.run(scenario())
 
 
+def test_switching_a_branch_moves_the_leaf_without_a_model_call(
+    tmp_path: Path,
+) -> None:
+    async def scenario() -> None:
+        loop, llm, store, record = await open_session(
+            tmp_path,
+            [],
+            declared_registry(),
+            config=make_config(tools=("look", "change")),
+        )
+        target = await seed_branch(store, record)
+
+        result = await loop.switch_branch(from_entry_id=target)
+
+        assert result.summary_entry_id is None
+        assert result.summary_error is None
+        assert len(llm.requests) == 0
+        assert await store.leaf(record.id) == target
+        assert [entry.id for entry in await store.path(record.id)] == ["u0", "a0"]
+
+    asyncio.run(scenario())
+
+
+def test_switching_a_branch_can_store_the_summary_without_answering(
+    tmp_path: Path,
+) -> None:
+    async def scenario() -> None:
+        loop, llm, store, record = await open_session(
+            tmp_path,
+            [assistant(TextContent(text="the branch summary"))],
+            declared_registry(),
+            config=make_config(tools=("look", "change")),
+        )
+        target = await seed_branch(store, record)
+
+        result = await loop.switch_branch(from_entry_id=target, summarize=True)
+
+        assert result.summary_error is None
+        assert result.summary_entry_id is not None
+        assert len(llm.requests) == 1
+        path = await store.path(record.id)
+        assert [entry.type for entry in path] == [
+            "message",
+            "message",
+            "branch_summary",
+        ]
+        summary = path[2]
+        assert summary.id == result.summary_entry_id
+        assert summary.parent_id == target
+        assert isinstance(summary, BranchSummaryEntry)
+        assert await store.leaf(record.id) == result.summary_entry_id
+
+    asyncio.run(scenario())
+
+
 def test_treeing_at_the_leaf_with_summarize_is_a_caller_mistake(
     tmp_path: Path,
 ) -> None:

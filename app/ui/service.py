@@ -21,7 +21,6 @@ from app.agent.session import (
     CompactionPreview,
     ContextStats,
     RunResult,
-    TreeResult,
     is_branch_point,
 )
 from app.agent.skills import Skill
@@ -94,9 +93,29 @@ class UiService:
 
     async def list_sessions(self, cwd: str, agent: str | None = None) -> list[dict]:
         """This workspace's sessions, newest first, titled by their first question."""
-        resolved = _workspace(cwd)
-        records = await self._runtime.store.list(cwd=str(resolved), agent=agent or None)
+        path = _existing_workspace(cwd)
+        records = await self._runtime.store.list(cwd=str(path), agent=agent or None)
         return [self._record_view(record) for record in records]
+
+    async def list_projects(self, agent: str) -> list[dict[str, Any]]:
+        """Every workspace with sessions for this agent, newest activity first."""
+        groups: list[dict[str, Any]] = []
+        for cwd in await self._runtime.store.workspaces(agent=agent):
+            records = await self._runtime.store.list(cwd=cwd, agent=agent)
+            if not records:
+                continue
+            groups.append(
+                {
+                    "path": cwd,
+                    "name": Path(cwd).name or cwd,
+                    "sessions": [self._record_view(record) for record in records],
+                    "updated_at": _stamp(records[0].updated_at),
+                }
+            )
+        groups.sort(
+            key=lambda group: (group["updated_at"], group["path"]), reverse=True
+        )
+        return groups
 
     async def workspace(self, path: str) -> dict[str, str]:
         """Validate an absolute directory and return its display name."""
@@ -108,18 +127,16 @@ class UiService:
 
     async def create_session(self, agent_id: str, cwd: str) -> dict:
         """Start a session in `cwd` and make it this window's current one."""
-        resolved = _workspace(cwd)
-        session = await self._runtime.registry.create(
-            agent_id=agent_id, cwd=str(resolved)
-        )
+        path = _existing_workspace(cwd)
+        session = await self._runtime.registry.create(agent_id=agent_id, cwd=str(path))
         self._use(session)
         return await self.state()
 
     async def open_session(self, cwd: str, session_id: str) -> dict:
         """Open an existing session in its own workspace and show it."""
-        resolved = _workspace(cwd)
+        path = _existing_workspace(cwd)
         session = await self._runtime.registry.open(
-            cwd=str(resolved), session_id=session_id
+            cwd=str(path), session_id=session_id
         )
         self._use(session)
         return await self.state()
@@ -249,28 +266,22 @@ class UiService:
             "entries": rows,
         }
 
-    async def branch(
+    async def switch_branch(
         self,
         entry_id: str,
-        text: str,
         summarize: bool = False,
         instructions: str | None = None,
-        skill: str | None = None,
-        images: Sequence[dict[str, Any]] | None = None,
     ) -> dict[str, Any]:
-        """Fork below a finished answer and answer the new question from there."""
+        """Fork below a finished answer; the next question comes from the composer."""
         session = self._require_session()
-        await self._require_model_key(session)
-        result = await session.tree(
+        result = await session.switch_branch(
             from_entry_id=entry_id,
-            text=text or "",
-            skill=skill,
-            images=_images(images),
             summarize=bool(summarize),
             summary_instructions=instructions or None,
         )
         return {
-            "tree": _tree_view(result),
+            "summary_entry_id": result.summary_entry_id,
+            "summary_error": result.summary_error,
             "state": await self.state(),
         }
 
@@ -386,16 +397,21 @@ class UiService:
         return self._session
 
 
-def _workspace(path: str) -> Path:
+def _existing_workspace(path: str) -> Path:
+    """A checked absolute directory, kept as written so an old session is found."""
     if not path or not path.strip():
         raise ValueError("工作区路径不能为空")
-    resolved = Path(path).expanduser()
-    if not resolved.is_absolute():
+    candidate = Path(path).expanduser()
+    if not candidate.is_absolute():
         raise ValueError("工作区必须是绝对路径")
-    resolved = resolved.resolve()
-    if not resolved.is_dir():
-        raise ValueError(f"工作区不是目录: {resolved}")
-    return resolved
+    if not candidate.is_dir():
+        raise ValueError(f"工作区不是目录: {candidate}")
+    return candidate
+
+
+def _workspace(path: str) -> Path:
+    """The canonical directory a user picked, resolved once on the way in."""
+    return _existing_workspace(path).resolve()
 
 
 def _images(values: Sequence[dict[str, Any]] | None) -> list[ImageContent]:
@@ -427,6 +443,7 @@ def _context_view(stats: ContextStats) -> dict[str, Any]:
         "reserve_tokens": stats.reserve_tokens,
         "percent": percent,
         "usage": stats.usage.model_dump(mode="json"),
+        "cache_hit_rate": stats.usage.cache_hit_rate,
     }
 
 
@@ -441,14 +458,6 @@ def _run_view(result: RunResult) -> dict[str, Any]:
         "stop_reason": result.stop_reason,
         "duration_ms": result.duration_ms,
         "error_message": result.error_message,
-    }
-
-
-def _tree_view(result: TreeResult) -> dict[str, Any]:
-    return {
-        "run": _run_view(result.run),
-        "summary_entry_id": result.summary_entry_id,
-        "summary_error": result.summary_error,
     }
 
 

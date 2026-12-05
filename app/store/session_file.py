@@ -176,7 +176,7 @@ class FileSessionStore:
             return session.leaf_id
 
     async def set_leaf(self, session_id: str, entry_id: str | None) -> None:
-        """Move the in-memory leaf; `tree` uses this and writes no entry."""
+        """Move the leaf; a branch switch writes no message entry."""
         session = self._require(session_id)
         async with session.lock:
             if entry_id is not None and entry_id not in session.entries:
@@ -206,6 +206,10 @@ class FileSessionStore:
         records = await asyncio.to_thread(self._list_blocking, directory, agent)
         records.sort(key=lambda record: (record.updated_at, record.id), reverse=True)
         return records[:limit]
+
+    async def workspaces(self, *, agent: str | None = None) -> list[str]:
+        """Every workspace with a session file, narrowed to one agent."""
+        return await asyncio.to_thread(self._workspaces_blocking, agent)
 
     async def delete(self, *, cwd: str, session_id: str) -> None:
         """Delete the file after closing our handle; refuse one another opener holds."""
@@ -412,6 +416,27 @@ class FileSessionStore:
             cursor = entry.parent_id
         path.reverse()
         return path
+
+    def _workspaces_blocking(self, agent: str | None) -> list[str]:
+        if not self._root.is_dir():
+            return []
+        found: set[str] = set()
+        for directory in sorted(self._root.iterdir()):
+            if not directory.is_dir():
+                continue
+            for path in sorted(directory.glob("*.jsonl")):
+                try:
+                    header = _read_header(path)
+                except FileSessionError:
+                    logger.warning("skipping unreadable session file %s", path)
+                    continue
+                if header is None:
+                    continue
+                if agent is None or header.agent == agent:
+                    # One file is enough to know this directory's workspace.
+                    found.add(header.cwd)
+                    break
+        return sorted(found)
 
     def _list_blocking(self, directory: Path, agent: str | None) -> list[SessionRecord]:
         if not directory.is_dir():

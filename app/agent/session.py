@@ -105,7 +105,7 @@ INTERRUPTED_TOOL_RESULT = (
 
 
 class NotABranchPoint(SessionError):
-    """The entry a `tree` call named is not below a finished answer."""
+    """The entry a branch switch named is not below a finished answer."""
 
 
 class SessionBusy(SessionError):
@@ -126,6 +126,14 @@ class RunResult:
     duration_ms: float
     messages: list[Message]
     error_message: str | None = None
+
+
+@dataclass(slots=True)
+class BranchResult:
+    """A branch switch, plus the branch summary it did or did not store."""
+
+    summary_entry_id: str | None
+    summary_error: str | None
 
 
 @dataclass(slots=True)
@@ -311,6 +319,21 @@ class AgentSession:
         async with self._running():
             return await self._run(text, config, skill, images)
 
+    async def switch_branch(
+        self,
+        *,
+        from_entry_id: str,
+        summarize: bool = False,
+        summary_instructions: str | None = None,
+    ) -> BranchResult:
+        """Move the leaf to a finished answer without sending a request."""
+        async with self._running():
+            return await self._switch_branch(
+                from_entry_id=from_entry_id,
+                summarize=summarize,
+                summary_instructions=summary_instructions,
+            )
+
     async def tree(
         self,
         *,
@@ -324,60 +347,16 @@ class AgentSession:
         """Move the leaf to a finished answer and answer again from there."""
         config = self._agent_config()
         async with self._running():
-            target = await self._store.get_entry(self.id, from_entry_id)
-            _require_branch_point(target)
-            current_path = await self._store.path(self.id)
-            target_path = await self._store.path(self.id, up_to=from_entry_id)
-            branch = collect_branch_entries(current_path, target_path)
-            if summarize and not branch.entries:
-                # A tree at the head leaves nothing behind: the caller asked for
-                # a summary of an empty branch, which is a mistake worth
-                # reporting before the leaf moves or a model call is spent.
-                raise NothingToSummarize(
-                    f"entry {from_entry_id} ends the branch; there is nothing to "
-                    "summarize, so call tree without summarize=True"
-                )
-            await self._store.set_leaf(self.id, from_entry_id)
-
-            summary_entry_id: str | None = None
-            summary_error: str | None = None
-            if summarize:
-                try:
-                    summary = await summarize_branch(
-                        self._stream_fn,
-                        branch,
-                        tools=self._tools.select(self._tools.names()),
-                        model=_model_on_path(current_path) or self._stream_fn.model,
-                        instructions=summary_instructions,
-                        token_budget=_branch_token_budget(config),
-                    )
-                    entry_id = self._ids.new_id()
-                    await self._store.append(
-                        self.id,
-                        [
-                            _branch_summary_entry(
-                                summary,
-                                current_path,
-                                entry_id=entry_id,
-                                timestamp=self._clock.now(),
-                            )
-                        ],
-                    )
-                    summary_entry_id = entry_id
-                except Exception as exc:
-                    # A branch summary is context, not a precondition: the tree
-                    # still happens and the caller decides what to do about it.
-                    logger.warning(
-                        "branch summary failed for session %s: %s", self.id, exc
-                    )
-                    summary_error = str(exc) or type(exc).__name__
-
+            branch = await self._switch_branch(
+                from_entry_id=from_entry_id,
+                summarize=summarize,
+                summary_instructions=summary_instructions,
+            )
             run = await self._run(text, config, skill, images)
-
         return TreeResult(
             run=run,
-            summary_entry_id=summary_entry_id,
-            summary_error=summary_error,
+            summary_entry_id=branch.summary_entry_id,
+            summary_error=branch.summary_error,
         )
 
     async def compact(
@@ -454,6 +433,65 @@ class AgentSession:
         """Stop forwarding events to windows; the file keeps being written."""
         self._listeners = [self._transcript.handle]
         self._queue.finish_run("aborted")
+
+    async def _switch_branch(
+        self,
+        *,
+        from_entry_id: str,
+        summarize: bool,
+        summary_instructions: str | None,
+    ) -> BranchResult:
+        config = self._agent_config()
+        target = await self._store.get_entry(self.id, from_entry_id)
+        _require_branch_point(target)
+        current_path = await self._store.path(self.id)
+        target_path = await self._store.path(self.id, up_to=from_entry_id)
+        branch = collect_branch_entries(current_path, target_path)
+        if summarize and not branch.entries:
+            # A switch at the head leaves nothing behind: the caller asked for
+            # a summary of an empty branch, which is a mistake worth reporting
+            # before the leaf moves or a model call is spent.
+            raise NothingToSummarize(
+                f"entry {from_entry_id} ends the branch; there is nothing to "
+                "summarize, so call again without summarize=True"
+            )
+        await self._store.set_leaf(self.id, from_entry_id)
+
+        summary_entry_id: str | None = None
+        summary_error: str | None = None
+        if summarize:
+            try:
+                summary = await summarize_branch(
+                    self._stream_fn,
+                    branch,
+                    tools=self._tools.select(self._tools.names()),
+                    model=_model_on_path(current_path) or self._stream_fn.model,
+                    instructions=summary_instructions,
+                    token_budget=_branch_token_budget(config),
+                )
+                entry_id = self._ids.new_id()
+                await self._store.append(
+                    self.id,
+                    [
+                        _branch_summary_entry(
+                            summary,
+                            current_path,
+                            entry_id=entry_id,
+                            timestamp=self._clock.now(),
+                        )
+                    ],
+                )
+                summary_entry_id = entry_id
+            except Exception as exc:
+                # A branch summary is context, not a precondition: the switch
+                # still happens and the caller decides what to do about it.
+                logger.warning("branch summary failed for session %s: %s", self.id, exc)
+                summary_error = str(exc) or type(exc).__name__
+
+        return BranchResult(
+            summary_entry_id=summary_entry_id,
+            summary_error=summary_error,
+        )
 
     async def _append(self, entry: Entry) -> None:
         await self._store.append(self.id, [entry])
@@ -843,17 +881,10 @@ def _input_reason(stop_reason: RunStopReason) -> InputCloseReason | None:
 
 
 def _model_on_path(path: Sequence[Entry]) -> str | None:
-    """The newest `model_change`, else the newest answer's model."""
+    """The newest `model_change`, if the session has one."""
     for entry in reversed(path):
         if isinstance(entry, ModelChangeEntry):
             return entry.model
-    for entry in reversed(path):
-        if (
-            isinstance(entry, MessageEntry)
-            and isinstance(entry.message, AssistantMessage)
-            and entry.message.model
-        ):
-            return entry.message.model
     return None
 
 

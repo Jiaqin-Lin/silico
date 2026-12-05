@@ -14,7 +14,7 @@ from app.agent.skills import UnknownSkill
 from app.bootstrap import Runtime
 from app.core.clock import Clock
 from app.core.llm import ModelInfo, ModelOption, StreamFn
-from app.core.messages import TextContent, Usage
+from app.core.messages import TextContent, Usage, UserMessage
 from app.core.tools.read import read_tool
 from app.ui.service import UiService
 from tests.fakes import (
@@ -23,6 +23,7 @@ from tests.fakes import (
     GatedLLM,
     SequenceIds,
     assistant,
+    entries,
     file_store,
     make_config,
     make_registry,
@@ -170,7 +171,32 @@ def test_saying_a_message_returns_a_snapshot_titled_by_the_question(
     asyncio.run(scenario())
 
 
-def test_session_listing_and_opening_use_the_resolved_workspace(
+def test_the_snapshot_reports_the_cache_hit_rate(tmp_path: Path) -> None:
+    async def scenario() -> None:
+        reply = assistant(
+            TextContent(text="answer"),
+            usage=Usage(
+                input_tokens=86,
+                output_tokens=300,
+                cache_read_tokens=1920,
+                total_tokens=2306,
+            ),
+        )
+        service, _, _ = await _service(tmp_path, [reply])
+        try:
+            empty = await service.create_session("test", str(tmp_path))
+            assert empty["context"]["cache_hit_rate"] is None
+            state = (await service.say("hi"))["state"]
+
+            assert state["context"]["cache_hit_rate"] == 1920 / 2006
+            assert state["messages"][-1]["cache_hit_rate"] == 1920 / 2006
+        finally:
+            await service.close()
+
+    asyncio.run(scenario())
+
+
+def test_session_listing_and_opening_stay_in_the_session_workspace(
     tmp_path: Path,
 ) -> None:
     async def scenario() -> None:
@@ -186,6 +212,87 @@ def test_session_listing_and_opening_use_the_resolved_workspace(
             assert listed[0]["title"] == "hello"
 
             opened = await service.open_session(cwd, state["session"]["id"])
+            assert opened["session"]["id"] == state["session"]["id"]
+            assert [message["kind"] for message in opened["messages"]] == [
+                "user",
+                "assistant",
+            ]
+        finally:
+            await service.close()
+
+    asyncio.run(scenario())
+
+
+def test_projects_group_sessions_under_their_workspace_for_one_agent(
+    tmp_path: Path,
+) -> None:
+    async def scenario() -> None:
+        service, _, runtime = await _service(tmp_path, [_answer("one"), _answer("two")])
+        alpha = tmp_path / "alpha"
+        beta = tmp_path / "beta"
+        alpha.mkdir()
+        beta.mkdir()
+        try:
+            first = await service.create_session("test", str(alpha))
+            await service.say("first question")
+            second = await service.create_session("test", str(beta))
+            await service.say("second question")
+
+            other = await runtime.store.create(agent="other", cwd=str(beta))
+            await runtime.store.append(
+                other.id,
+                entries(
+                    UserMessage(content=[TextContent(text="elsewhere")]), ids=["o1"]
+                ),
+            )
+
+            projects = {
+                project["path"]: project
+                for project in await service.list_projects("test")
+            }
+
+            assert set(projects) == {str(alpha.resolve()), str(beta.resolve())}
+            assert [
+                session["title"]
+                for session in projects[str(alpha.resolve())]["sessions"]
+            ] == ["first question"]
+            assert [
+                session["title"]
+                for session in projects[str(beta.resolve())]["sessions"]
+            ] == ["second question"]
+            assert projects[str(alpha.resolve())]["name"] == "alpha"
+            assert (
+                projects[str(alpha.resolve())]["sessions"][0]["id"]
+                == first["session"]["id"]
+            )
+            assert (
+                projects[str(beta.resolve())]["sessions"][0]["id"]
+                == second["session"]["id"]
+            )
+            assert await service.list_projects("retired") == []
+        finally:
+            await service.close()
+
+    asyncio.run(scenario())
+
+
+def test_a_session_created_through_a_symlinked_workspace_can_be_reopened(
+    tmp_path: Path,
+) -> None:
+    async def scenario() -> None:
+        service, _, _ = await _service(tmp_path, [_answer("answer")])
+        real = tmp_path / "real"
+        real.mkdir()
+        link = tmp_path / "link"
+        link.symlink_to(real, target_is_directory=True)
+        try:
+            state = await service.create_session("test", str(link))
+            await service.say("hello")
+
+            projects = await service.list_projects("test")
+            assert [project["path"] for project in projects] == [str(link)]
+
+            opened = await service.open_session(str(link), state["session"]["id"])
             assert opened["session"]["id"] == state["session"]["id"]
             assert [message["kind"] for message in opened["messages"]] == [
                 "user",
@@ -342,39 +449,32 @@ def test_branch_preview_at_the_head_has_nothing_to_summarize(tmp_path: Path) -> 
     asyncio.run(scenario())
 
 
-def test_branching_reuses_the_finished_answer_and_answers_again(
-    tmp_path: Path,
-) -> None:
+def test_switching_a_branch_does_not_ask_the_model(tmp_path: Path) -> None:
     async def scenario() -> None:
-        service, _, _ = await _service(
-            tmp_path,
-            [_answer("first answer"), _answer("second answer")],
-        )
+        service, llm, _ = await _service(tmp_path, [_answer("first answer")])
         try:
             await service.create_session("test", str(tmp_path))
             await service.say("first question")
             state = await service.state()
             assistant_id = state["entries"][-1]["id"]
 
-            result = await service.branch(assistant_id, "second question")
-            assert result["tree"]["run"]["output"] == "second answer"
-            assert result["tree"]["summary_entry_id"] is None
+            result = await service.switch_branch(assistant_id)
+            assert result["summary_entry_id"] is None
+            assert len(llm.requests) == 1
 
-            branched = await service.state()
-            assert [message["kind"] for message in branched["messages"]] == [
-                "user",
-                "assistant",
+            switched = await service.state()
+            assert switched["leaf_id"] == assistant_id
+            assert [message["kind"] for message in switched["messages"]] == [
                 "user",
                 "assistant",
             ]
-            assert branched["messages"][2]["text"] == "second question"
         finally:
             await service.close()
 
     asyncio.run(scenario())
 
 
-def test_branching_from_an_older_answer_can_include_a_summary(
+def test_switching_from_an_older_answer_can_include_a_summary(
     tmp_path: Path,
 ) -> None:
     async def scenario() -> None:
@@ -384,7 +484,6 @@ def test_branching_from_an_older_answer_can_include_a_summary(
                 _answer("first answer"),
                 _answer("second answer"),
                 _answer("the old branch, summarized"),
-                _answer("third answer"),
             ],
         )
         try:
@@ -399,18 +498,13 @@ def test_branching_from_an_older_answer_can_include_a_summary(
             assert preview["can_summarize"] is True
             assert preview["count"] > 0
 
-            result = await service.branch(
-                first_assistant,
-                "third question",
-                summarize=True,
-            )
-            assert result["tree"]["summary_entry_id"] is not None
-            assert result["tree"]["run"]["output"] == "third answer"
+            result = await service.switch_branch(first_assistant, summarize=True)
+            assert result["summary_entry_id"] is not None
 
-            branched = await service.state()
-            kinds = [message["kind"] for message in branched["messages"]]
-            assert kinds == ["user", "assistant", "branch_summary", "user", "assistant"]
-            assert "the old branch, summarized" in branched["messages"][2]["summary"]
+            switched = await service.state()
+            kinds = [message["kind"] for message in switched["messages"]]
+            assert kinds == ["user", "assistant", "branch_summary"]
+            assert "the old branch, summarized" in switched["messages"][2]["summary"]
         finally:
             await service.close()
 
